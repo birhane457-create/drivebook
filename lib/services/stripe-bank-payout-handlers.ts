@@ -110,7 +110,7 @@ export async function handlePayoutFailed(event: Stripe.Event) {
       method: payout.method,
       type: payout.type,
       balanceTransactionId: payout.balance_transaction as string | null,
-      metadata: payout.metadata ? (payout.metadata as Prisma.JsonObject) : null,
+      ...(payout.metadata && { metadata: payout.metadata as Prisma.JsonObject }),
     },
   });
 
@@ -168,7 +168,7 @@ export async function handlePayoutCanceled(event: Stripe.Event) {
       method: payout.method,
       type: payout.type,
       balanceTransactionId: payout.balance_transaction as string | null,
-      metadata: payout.metadata ? (payout.metadata as Prisma.JsonObject) : null,
+      ...(payout.metadata && { metadata: payout.metadata as Prisma.JsonObject }),
     },
   });
 
