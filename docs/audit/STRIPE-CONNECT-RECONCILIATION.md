@@ -470,17 +470,19 @@ model Provider {
 
 ### This Week
 
-5. Implement PAYOUT-002/003/004 (settlement lifecycle)
-6. Policy decision on PAYOUT-001 (CONFIRMED vs COMPLETED)
-7. Write integration tests for new webhook handlers
-8. Deploy to staging
+5. ✅ **P0-A** — StripeBankPayout observability model (deployed: 54fd93c5)
+6. ✅ **P0-B** — PAY-QUERY-02 duplicate transaction protection (deployed: 278e3a6a, 3c2ff785)
+7. ✅ **P0-D** — StripeTransferReversal handler with immutable accounting (code complete, pending migration)
+8. ⏳ **P0-C** — Policy decision on PAYOUT-001 (CONFIRMED vs COMPLETED eligibility)
+9. ⏳ Write integration tests for new webhook handlers
+10. ⏳ Deploy to staging
 
 ### Next Week
 
-9. Fix ABN-001 (verification persistence)
-10. Add real-time status check (CONNECT-07)
-11. Add business onboarding or block (CON-001)
-12. Deploy to production with monitoring
+11. Fix ABN-001 (verification persistence)
+12. Add real-time status check (CONNECT-07)
+13. Add business onboarding or block (CON-001)
+14. Deploy to production with monitoring
 
 ---
 
