@@ -126,9 +126,20 @@ export async function buildPayout(
   const bufferHours = await getPayoutBufferHours();
   const bufferCutoff = new Date(Date.now() - bufferHours * 60 * 60 * 1000);
 
-  // Exclude transactions already covered by an active/paid payout
+  // Exclude transactions already covered by an active/paid payout.
+  // With PayoutTransaction.transactionId unique constraint (PAY-QUERY-02), this query
+  // is a performance optimization rather than the primary protection: transactions in
+  // ELIGIBLE or FAILED payouts are database-locked and cannot be double-claimed.
+  //
+  // However, we still exclude these statuses to avoid unnecessary P2002 conflicts:
   const coveredIds = await prisma.payoutTransaction.findMany({
-    where: { payout: { status: { in: ['PROCESSING', 'PAID', 'ON_HOLD', 'PENDING_TRANSFER', 'SENT'] } } },
+    where: { 
+      payout: { 
+        status: { 
+          in: ['ELIGIBLE', 'PROCESSING', 'PAID', 'ON_HOLD', 'PENDING_TRANSFER', 'SENT', 'FAILED'] 
+        } 
+      } 
+    },
     select: { transactionId: true },
   });
   const excludeIds = coveredIds.map((p: { transactionId: string }) => p.transactionId);
@@ -309,10 +320,22 @@ export async function buildPayout(
 
     return { payoutId: payout.id, idempotencyKey, alreadyPaid: false };
   } catch (err: unknown) {
-    // Unique constraint race - another request won, return theirs
+    // Unique constraint race on idempotencyKey - another request won, return theirs
     if ((err as { code?: string }).code === 'P2002') {
       const race = await prisma.payout.findUnique({ where: { idempotencyKey } });
       if (race) return { payoutId: race.id, idempotencyKey, alreadyPaid: race.status === 'PAID' };
+      
+      // P2002 on transactionId - one or more transactions are already claimed by another payout.
+      // This should be rare (covered query excludes most statuses), but can happen with:
+      // - Concurrent payout creation for same provider
+      // - ELIGIBLE or FAILED payout already exists with these transactions
+      //
+      // Do NOT create a second payout. Return error so admin can investigate the conflict.
+      throw new Error(
+        'PAY-QUERY-02: One or more transactions are already in another payout. ' +
+        'Check for ELIGIBLE or FAILED payouts for this provider and retry/recover those instead. ' +
+        `Attempted idempotency key: ${idempotencyKey}`
+      );
     }
     throw err;
   }
