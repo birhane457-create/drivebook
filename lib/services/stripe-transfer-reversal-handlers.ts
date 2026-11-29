@@ -137,7 +137,7 @@ export async function handleTransferReversed(
         data: {
           stripeReversalId: reversalId,
           stripeTransferId: transferId,
-          stripeAccountId: transfer?.destination as string | undefined,
+          stripeAccountId: null, // Not available without fetching full transfer from Stripe
           amount: reversal.amount, // Store in cents
           currency,
           reversalType: (reversal as any).type ?? null,
