@@ -160,7 +160,7 @@ export async function handleTransferReversed(
               currency: reversal.currency,
               created: reversal.created,
               id: reversal.id,
-              transfer: reversal.transfer,
+              transfer: typeof reversal.transfer === 'string' ? reversal.transfer : reversal.transfer?.id,
             },
           },
         },
