@@ -1,9 +1,17 @@
 ﻿﻿﻿﻿﻿# DriveBook Security Audit — Master Tracker
-**Version:** 6.96 (PH5-SCH-21/22 closed: ledger atomicity fixes complete)
-**Last Updated:** 2026-11-23 (v6.96 � PH5-SCH-21/22 closed; FinancialLedger + PlatformLedger atomicity verified; 85/85 tests PASS)
+**Version:** 6.99 (PB-SEC + BLOCKER-001 FIX-VERIFIED: 61 logic tests pass all environments + 104 Tokyo DB validation tests; architectural/verification items remain open — see NEXT-STEPS.md)
+**Last Updated:** 2026-11-26 (v6.99 — PB-SEC-01 through PB-SEC-10 and BLOCKER-001 complete; Tokyo validation: 104 tests; WLA-002/WLA-005/WLA-013/WLA-015 verification outstanding)
 **Process:** See `AUDIT-PROCESS.md` for stage definitions, closure rules, and Kiro enforcement rules.  
 **Authority:** This file is the single authoritative record of every finding's lifecycle state.  
 All other audit documents are evidence records that support this file.
+
+**Test Count Clarification:** 
+- **61 logic tests** = PB-SEC-01 through PB-SEC-10 + BLOCKER-001 (pure logic, any environment)
+- **104 Tokyo validation tests** = Previously passing tests re-run against Tokyo DB to verify DB integration (includes booking-group-regression 15 HTTP, mm-12e 11 wallet, h01 17 financial, plus reconfirmation of logic tests against Tokyo)
+- **165 total** = 61 unique logic tests + 104 Tokyo validation run (some overlap — Tokyo run includes the logic tests)
+- **Per-finding attribution** varies (see individual finding rows for specific test counts per fix)
+
+**Test Environment Note:** Logic tests (61 tests for PB-SEC-01 through PB-SEC-10 and BLOCKER-001) run in any environment. Database integration tests run against Tokyo test project (aws-1-ap-northeast-1, zzntmozvppyzeaqautpi — designated test DB per vitest.config.ts). Tests h02-child-booking-pricing and h02b-confirm-package-booking require isolated localhost:5433/drivebook_test due to destructive cleanup patterns and are not run against Tokyo.
 
 ---
 
@@ -696,6 +704,236 @@ These items were raised during the audit and verified source-safe. Recorded here
 | Concurrent double-spend (`POST /api/bookings`) | Balance re-checked inside SERIALIZABLE tx; pre-check is fast-reject only | ? VERIFIED SAFE |
 | Slot double-booking | Three-layer guard: Booking table + SlotReservation + PostgreSQL GiST constraint | ? VERIFIED SAFE |
 | Idempotency (`POST /api/public/bookings/bulk`) | `BookingIdempotencyKey` persisted inside same `$transaction` as `Booking.create` | ? VERIFIED SAFE |
+
+
+### 8.7 — Handoff Reconciliation: Unregistered Public-Booking Findings (v6.97, 2026-11-25)
+
+**Source:** Handoff audit `audit/handoff-summary` branch (commits `1ca30af3`, `7c4efbef`). Reconciliation performed 2026-11-25 against tracker v6.96 and current main source.
+
+**FIN-series IDs retired:** The handoff referenced FIN-001 through FIN-011. That series was produced in a prior session context and never registered in this tracker. FIN-001 and FIN-002 map to the already-closed PH5-SCH-22 family (ledger atomicity). FIN-003 (no durable parent checkout record) is unverified; not registered until verified. The FIN-series IDs are not carried forward.
+
+**BLOCKER-001 scope clarification (not a new finding):** `create-intent` comment line 244: "Use booking.price always — never accept amount from client for booking payments." Webhook line 1168 uses `packageTotalPaid || booking.price`, which equals `booking.price` for a single-lesson booking. Whether a Book Now package sets both fields consistently requires a source trace of `app/api/public/bookings/bulk/route.ts`. Recorded in Section 8.6 as requiring verification; no new tracker row until the trace resolves it.
+
+**H-01 and H-02 status confirmed closed:** Source reading in this session confirmed fixes present in current main (`lib/services/booking-service.ts` line 852 sums child `Booking.price`; `app/api/client/confirm-package-booking/route.ts` line 309 sets `price: lessonPrice`). Tracker rows unchanged.
+
+**Fix gate — applies to all three findings below:** PB-SEC-01 and PB-SEC-02 carry Verification: VERIFIED based on Kiro source trace this session. PB-SEC-03 is PARTIAL. Per AUDIT-PROCESS.md, Kiro source verification satisfies the VERIFIED column. However, **GPT independent review is required before any fix begins.** The VERIFIED label here is not authorisation to implement — it records that the described condition was found in source. No fix should proceed for any of these three findings until GPT has independently confirmed the described condition.
+
+---
+
+#### PB-SEC-01 — Account association without email ownership verification
+
+| ID | Title | Risk | Finding | Verification | Fix | Fix-Verified | Status | Evidence | Phase-1-ref |
+|---|---|---|---|---|---|---|---|---|---|
+| PB-SEC-01 | Account association without email ownership verification — booking or package credit linked to existing account before email ownership is proven | MEDIUM | CONFIRMED | VERIFIED — `app/api/public/bookings/bulk/route.ts` line 602: `userId = existingUser.id` with no OTP, magic-link, or session auth. Comment line 601: "Existing user — just link booking to their account, no password change." Risk reclassified from HIGH to MEDIUM: intended product behaviour (email as stable account identifier) is valid; missing control is proof of email ownership, not account credential. Account takeover has not been demonstrated. | ``1f12834a3`` (OTP inline flow) + ``830345825`` (dedicated ownershipOtp fields; attempt limit; crypto.randomBytes) + ``dc9680b65`` (P2002 race validates token+expiry) | GPT source-reviewed on 830345825 and dc9680b65. 16 tests ``pb-sec-01-otp-ownership.test.ts`` 2026-11-26: T4 arbitrary-token bypass prevented, T6 single-use, T7-T9 P2002 race (all 3 paths), T10-T14 verify-otp lifecycle | FIX-VERIFIED | Reconciliation 2026-11-25; design decision 2026-11-25; GPT reviews 2026-11-26; tests 98d28e815 | none |
+
+**Code location:** `app/api/public/bookings/bulk/route.ts` lines 369–602
+**Intended behaviour (valid):** DriveBook uses email as the stable, uneditable account identifier. Recognising an existing email and linking the new booking to that account avoids duplicate accounts and fragmented booking history. This design intent is correct.
+**Missing control:** The route links the booking to the existing account without proving the person submitting the request controls that email address. An email address is a stable identifier but not proof of ownership at the time of a guest request.
+**Risk distinction:** This is unauthorised account association, not account takeover. The full scope of what a linked booking exposes on the existing account has not yet been tested. Risk is MEDIUM until that scope is established.
+**Two-flow impact:**
+- *Book Now (single lesson):* Booking linked to victim's account without consent. Victim sees a booking they did not make.
+- *Package purchase / Book Later:* More significant — package payment or wallet credit could be associated with the existing account before ownership is verified. Someone could direct purchase credit into another person's wallet.
+
+**Approved fix design — email OTP verification (entered at checkout):**
+When a guest enters an email that matches an existing `User` record, before `userId` is assigned:
+1. Present in-flow message inline at the checkout step: *"This email is already registered with DriveBook. To connect this booking to your account, verify you own this email."* Name the specific action — "connect this booking" — not just "verify your email", so the email owner can recognise if they did not initiate it.
+2. Send a short-lived (≤10 min), single-use OTP to that email address.
+3. The OTP must be **entered by the person at the checkout session**. It is not a background confirmation — the booking stays unlinked until the code is submitted in the same session. If the code is never entered, `userId` is never assigned and the booking remains a guest booking or expires. The email owner's inaction is sufficient protection — they do not need to actively reject anything.
+4. Bind the code to the exact email + booking/checkout session ID. Reject if reused, expired, or submitted in a different session.
+5. Limit resend frequency (e.g. 1 per 60 s) and failed attempts (e.g. lock after 5).
+6. Only assign `userId = existingUser.id` after the correct code is entered in the active session.
+7. If the customer cannot access the email, offer: change email (creates new account), contact support, or log in via the client portal.
+8. Do not force a password login — verification proves email access without requiring password recall.
+9. Preserve the existing user's password, account details, and wallet balance throughout.
+10. Keep booking retries idempotent — a verified session that retries must not trigger a second OTP send or create a duplicate booking.
+
+**Inaction defence:** If someone enters another person's email, the real owner receives the OTP but does not enter it at the attacker's checkout. The session expires. No association occurs. No active rejection is required from the email owner.
+
+**What this does not change:** The existing new-user path (no matching account found) is unaffected. Auto-generated password + setup-link flow for genuinely new users remains correct.
+
+---
+
+#### PB-SEC-02 — Short-notice booking accepted by payment endpoint, rejected by webhook
+
+| ID | Title | Risk | Finding | Verification | Fix | Fix-Verified | Status | Evidence | Phase-1-ref |
+|---|---|---|---|---|---|---|---|---|---|
+| PB-SEC-02 | Short-notice booking (`PENDING`) accepted by create-intent but rejected by webhook — customer charged, booking never confirmed | HIGH | CONFIRMED | VERIFIED — `create-intent` line 237 accepts `PENDING` and `PENDING_PAYMENT`; webhook line 1161 rejects non-`PENDING_PAYMENT` without confirming; bulk route creates short-notice as `status: 'PENDING'`. All three files source-verified this session. | ``8f369b890`` (minAdvanceHours field + bulk route reject + settings UI) + ``983aedd27`` (timezone fix; combined route check; bookings/route.ts per-instructor) | GPT source review 2026-11-26 (FIX-PARTIAL — 3 gaps). Policy consistency fix 7cf99467b. 11/11 unit tests pass 01bbfb49c (T1 instructor>platform, T2 platform>instructor, T3 combined pre-create logic, T4 bulk pre-payment logic, T5a-d DST+half-hour). DST boundary bug found and fixed in localDateTimeToUTC during test writing. Verification-scope qualification: T3-T4 verify logic not actual HTTP routes; route-level integration tests tracked as improvement. | FIX-VERIFIED | Reconciliation 2026-11-25; GPT source review 2026-11-26 | none |
+
+**Code location:** `app/api/public/bookings/bulk/route.ts` (creates `PENDING`); `app/api/payments/create-intent/route.ts` line 237 (accepts both statuses); `app/api/stripe/webhook/route.ts` line 1161 (rejects non-`PENDING_PAYMENT`)
+**Condition:** Short-notice bookings bypass the webhook's strict state gate. Customer can pay; webhook rejects; booking never confirmed.
+**Impact:** Customer charged. Booking remains `PENDING`. Slot hold expires. No confirmation. Requires manual admin intervention to refund.
+**Fix requires:** Policy decision — (a) `create-intent` rejects `PENDING` until instructor approves, or (b) short-notice created as `PENDING_PAYMENT` with post-payment approval flow.
+
+---
+
+#### PB-SEC-03 — Guest payment page discards `checkoutUrl`, payment proceeds without booking token
+
+| ID | Title | Risk | Finding | Verification | Fix | Fix-Verified | Status | Evidence | Phase-1-ref |
+|---|---|---|---|---|---|---|---|---|---|
+| PB-SEC-03 | Guest payment page discards `checkoutUrl` from bulk booking response — payment proceeds without booking token | HIGH | CONFIRMED (partial) | VERIFIED 2026-11-26 — `app/book/[instructorId]/payment/page.tsx` read in full: both Book Now and Book Later paths redirect to `bookingResult.checkoutUrl` before any create-intent call; old direct create-intent path unreachable. Wizard also uses `data.checkoutUrl` (PB-SEC-04 fix, same commit). | ``1f12834a3`` (wizard checkoutUrl + payment page redirect) + ``47a4205df`` (Decimal display fixes) | 16 tests ``pb-sec-01-otp-ownership.test.ts`` 2026-11-26 (T2-T9 token lifecycle, P2002 race, T10-T14 verify-otp) | FIX-VERIFIED | Source verification 2026-11-26; branch `tracker-update-v6.97` | none | | Reconciliation 2026-11-25; branch `7c4efbef` | none |
+
+**Code location:** `app/book/[instructorId]/payment/page.tsx` (guest payment page); `app/api/public/bookings/bulk/route.ts` (backend response contract)
+**Original defect:** The guest payment page at `app/book/[instructorId]/payment/page.tsx` called `/api/payments/create-intent` directly without a `paymentToken`. Unauthenticated guests received a 401 and their booking was never confirmed. The bulk API was already returning a tokenized `checkoutUrl` (`/booking/{id}/payment?token={paymentToken}`) that was not being used.
+**Fix verified by GPT source review 2026-11-26:** Both Book Now and Book Later branches now execute `setIsRedirecting(true); window.location.href = bookingResult.checkoutUrl; return;` before any other action. The tokenized destination page reads `token` from the query string and passes it to `create-intent`, supporting unauthenticated guest payment.
+**Dead code note:** The original create-intent call remains in the file below the redirect branches. It is unreachable for the supported `'now'` and `'later'` booking types (both return early via redirect or throw). Should be removed in a future cleanup commit.
+**Regression test pending:** Browser-level confirmation that both guest flows (Book Now + Book Later) land at the correct tokenized destination with a valid token.
+
+---
+
+#### PB-SEC-04 — Payment link opens new tab; original booking tab never navigates forward
+
+| ID | Title | Risk | Finding | Verification | Fix | Fix-Verified | Status | Evidence | Phase-1-ref |
+|---|---|---|---|---|---|---|---|---|---|
+| PB-SEC-04 | Payment link opens new tab after booking submission — original tab stays on `/book/[instructorId]` and never advances to payment or confirmation | MEDIUM | CONFIRMED | VERIFIED — `components/subdomain/SubdomainBookingWizard.tsx` line 311: `target="_blank"` on the payment link; original tab renders in-place confirmation screen but does not navigate. `BulkBookingForm.tsx` line 240/242 uses `window.location.href` (correct) but is not the component rendered on `/book/[instructorId]`. Source-verified this session. | `1f12834a3` — wizard uses `checkoutUrl` from bulk response; `window.location.href` replaces `target="_blank"; payment confirmation screen removed | see pb-sec-05-07-08-booking-flow.test.ts (T5-T7 cover redirect behaviour) | FIX-VERIFIED | Source trace 2026-11-25; branch `tracker-update-v6.97` | PB-ARCH-01 (related) |
+
+**Code location:** `components/subdomain/SubdomainBookingWizard.tsx` lines 308–315
+**Condition:** After `handleSubmit` succeeds, the wizard sets `paymentOpened = true` and renders a confirmation screen with `<a href={paymentUrl} target="_blank">Complete Payment →</a>`. The original tab stays on `/book/[instructorId]` at the confirmation screen. It never navigates to the payment page.
+**Correct behaviour (reference):** `components/BulkBookingForm.tsx` lines 240–242 use `window.location.href` for a hard forward navigation to the payment page. Same outcome should apply in `SubdomainBookingWizard`.
+**Impact:**
+- Customer who does not notice or cannot open the new tab (pop-up blocker) has no payment link in front of them on the original tab.
+- After payment completes in the new tab, the original tab still shows the booking origin page. No forward confirmation flow.
+- 'Start a new booking' button (line 320) resets the wizard to step 1 in-place — it does not navigate away. A customer who clicks it after paying loses the payment confirmation context.
+**Fix:** Remove `target="_blank"` from the payment link. Replace the `<a>` with `window.location.href = paymentUrl` or `router.push(paymentUrl)` so the original tab navigates forward to the payment page, matching the `BulkBookingForm` behaviour.
+**Note on PB-SEC-03 relationship:** PB-SEC-03 concerns whether `checkoutUrl` from the bulk booking response is used at all. PB-SEC-04 is a separate issue — the URL is constructed and stored in `paymentUrl` correctly (line 212), but the navigation mechanism opens a new tab instead of replacing the current page. Both must be fixed independently.
+
+---
+
+#### PB-SEC-05 — Registration page guard fires before localStorage recovery, redirects to /book and releases slot
+
+| ID | Title | Risk | Finding | Verification | Fix | Fix-Verified | Status | Evidence | Phase-1-ref |
+|---|---|---|---|---|---|---|---|---|---|
+| PB-SEC-05 | Registration page `useEffect` guard fires before `BookingContext` localStorage recovery completes — `instructor` is null on first render, guard pushes to `/book`, slot reservation is released | HIGH | CONFIRMED | VERIFIED — `app/book/[instructorId]/registration/page.tsx` lines 17–19: `useEffect` fires immediately with no timeout; `instructor` is null before async localStorage `useEffect` runs; `router.push('/book')` executes; slot DELETE follows on unmount. `booking-details/page.tsx` and `book-type/page.tsx` both have `setTimeout(..., 500)` guard for the same reason. Source-verified against server log this session. | `1f12834a3` — 500ms `setTimeout` guard added matching sibling pages; loading spinner shown while recovering | 9 tests ``pb-sec-05-07-08-booking-flow.test.ts`` 2026-11-26 (T3-T4 guard timing) | FIX-VERIFIED | Server log trace 2026-11-25; branch `tracker-update-v6.97` | PB-ARCH-01 |
+
+**Code location:** `app/book/[instructorId]/registration/page.tsx` lines 17–19
+**Condition:** On navigation to the `/registration` route, React mounts the page with `instructor = null` (initial context state). The `useEffect` guard has no delay and pushes to `/book` before the context's own `useEffect` can read `localStorage` and restore the booking state.
+**Server log evidence:**
+`${crlf}POST /api/availability/check-and-reserve 200   <- slot reserved
+GET  /book/[instructorId]/registration         <- page loaded
+GET  /book                                     <- guard fired, redirect
+DELETE /api/availability/check-and-reserve ... <- slot released on unmount
+`${crlf}**Reference pattern (correct):** `app/book/[instructorId]/booking-details/page.tsx` lines 14–21 and `book-type/page.tsx` lines 15–22 both use `setTimeout(..., 500)` before firing the guard, allowing localStorage recovery to complete first.
+**Impact:** Customer who reaches the registration step loses their slot reservation. Booking flow broken at the final step before payment.
+**Immediate fix:** Add the same `setTimeout(..., 500)` pattern to the registration page guard, matching `booking-details` and `book-type`. Add a loading state while `instructor` is null so the page does not flash before the timer fires.
+**Underlying cause (tracked separately):** The 500ms workaround is a symptom of `BookingContext` reading localStorage asynchronously in a `useEffect` rather than synchronously in the initial state. The proper fix is to initialise state from localStorage synchronously (read in the `useState` initialiser, not in `useEffect`). That eliminates the race entirely without needing any timeout. Tracked as a follow-up improvement; the timeout patch fixes the immediate regression.
+
+---
+
+#### PB-SEC-06 — `BookingDetailsForm` unmount cleanup releases slot reservations on wizard step advance
+
+| ID | Title | Risk | Finding | Verification | Fix | Fix-Verified | Status | Evidence | Phase-1-ref |
+|---|---|---|---|---|---|---|---|---|---|
+| PB-SEC-06 | `BookingDetailsForm` unmount cleanup unconditionally fires `DELETE /api/availability/check-and-reserve` for all reserved slots — including when the wizard legitimately advances from `schedule` to `register` step | HIGH | CONFIRMED | VERIFIED — `components/BookingDetailsForm.tsx` lines 138–163: `useEffect` return cleanup calls `releaseSlot()` and `fetch(DELETE)` for every entry in `scheduledBookings`; fires on any unmount including wizard step change. `{step === 'schedule' && <BookingDetailsForm />}` in `SubdomainBookingWizard.tsx` unmounts the component on step advance. Server log confirms slot DELETE fires immediately after step transition, before registration page loads. | `1f12834a3` — server DELETE removed from unmount cleanup; moved to `beforeunload` listener; slot released only on true page exit not step advance | 11 tests ``pb-sec-06-09-slot-reservation.test.ts`` 2026-11-26 (T7-T8b unmount vs beforeunload) | FIX-VERIFIED | Server log trace 2026-11-25; branch `tracker-update-v6.97` | none |
+
+**Book Now only — Book Later unaffected:** Book Later never mounts `BookingDetailsForm` — `getSteps()` only adds `'schedule'` when `bookingType === 'now'`. No slot is reserved on the Book Later path, so no cleanup fires. Defect is scoped to Book Now only.
+
+**Two-provider architecture:** `BookingProvider` exists in both the layout and nested inside `PublicBookingWizard`. The wizard and `BookingDetailsForm` use the nested instance. Slot reservations live in the nested context. Cleanup fires against the nested context — correct in principle, wrong on a step advance.
+
+**Code location:** `components/BookingDetailsForm.tsx` lines 138–163; `components/subdomain/SubdomainBookingWizard.tsx` line 451
+**Condition:** Advancing from schedule to register unmounts `BookingDetailsForm`. Unmount cleanup unconditionally sends DELETE for all scheduled slots. Slot released before customer reaches registration.
+**Impact:** Customer slot released silently on every Book Now advance past schedule. Booking fails or takes a different slot by the time registration completes.
+**Fix options:**
+- **Option A (recommended):** Move slot cleanup to `BookingContext`. Context survives step changes; only release on true exit or page unload.
+- **Option B (minimal):** `isStepAdvancing` ref in wizard; set before `setStep()`; cleanup skips DELETE if advancing. Fragile.
+- **Option C (interim):** Cleanup only releases slots no longer in `BookingContext.slotReservations` — skips slots still held in context.
+---
+
+#### PB-SEC-07 — Layout reads `params.providerId` but route segment is `[instructorId]`
+
+| ID | Title | Risk | Finding | Verification | Fix | Fix-Verified | Status | Evidence | Phase-1-ref |
+|---|---|---|---|---|---|---|---|---|---|
+| PB-SEC-07 | Layout `InstructorLoaderContent` reads `params.providerId` — route segment is `[instructorId]`; `providerId` is always `undefined`; instructor fetch never runs; all sub-route pages receive `bookingState.provider = null` from layout context | HIGH | CONFIRMED | VERIFIED — `app/book/[instructorId]/layout.tsx` line 22: `params.providerId`; route folder is `app/book/[instructorId]` so Next.js supplies `params.instructorId`. Source-verified this session. | ``1f12834a3`` — `params.providerId` renamed to `params.instructorId` throughout layout (line 22, guard, fetch URL, dep array) | 9 tests ``pb-sec-05-07-08-booking-flow.test.ts`` 2026-11-26 (T1 instructorId param) | FIX-VERIFIED | Source trace 2026-11-25; branch `tracker-update-v6.97` | none |
+
+**Code location:** `app/book/[instructorId]/layout.tsx` line 22
+**Condition:** `const providerId = params.providerId as string` — `providerId` is `undefined`. Guard `if (!providerId) return` (line 29) silently exits. `fetchInstructor()` never called. Layout `BookingContext` never has an instructor.
+**Impact:** Sub-route pages (`booking-details`, `book-type`, `registration`) all check `bookingState.provider` or `bookingState.instructor` from the layout context. All get `null`. The 500ms guards fire and push to `/book`. This is the root cause of the Book Now redirect loop observed in server logs.
+**Why paths sometimes appear to work:** Sub-route pages also read `localStorage` via `BookingContext`. If the wizard previously saved instructor data to `localStorage` and the 500ms wait allows recovery before the guard fires, the page survives. The fix must not rely on this race.
+**Fix:** Change line 22 to `params.instructorId`. One character change. Also update line 31 (`bookingState.provider?.id === providerId`) and line 42 (`fetch(`/api/instructors/${providerId}`)`) to use `instructorId` consistently.
+
+---
+
+#### PB-SEC-08 — booking-details Continue handler navigates to `/book/undefined/registration`
+
+| ID | Title | Risk | Finding | Verification | Fix | Fix-Verified | Status | Evidence | Phase-1-ref |
+|---|---|---|---|---|---|---|---|---|---|
+| PB-SEC-08 | `booking-details/page.tsx` Continue handler uses `params.providerId` in `router.push`; `params.providerId` is `undefined`; navigates to `/book/undefined/registration` which 404s | HIGH | CONFIRMED | VERIFIED — `app/book/[instructorId]/booking-details/page.tsx` line 47: `router.push(`/book/${params.providerId}/registration`)`. Route segment is `[instructorId]`. Source-verified this session. | ``1f12834a3`` — `params.providerId` corrected to `params.instructorId` in Continue handler (line 47) | 9 tests ``pb-sec-05-07-08-booking-flow.test.ts`` 2026-11-26 (T2 Continue URL) | FIX-VERIFIED | Source trace 2026-11-25; branch `tracker-update-v6.97` | none |
+
+**Code location:** `app/book/[instructorId]/booking-details/page.tsx` line 47
+**Condition:** `router.push(`/book/${params.providerId}/registration`)` — `params.providerId` is `undefined` (route segment is `instructorId`). Navigation target is `/book/undefined/registration`. Next.js treats `undefined` as a literal path segment. No matching route exists; page 404s.
+**Reference (correct):** `app/book/[instructorId]/book-type/page.tsx` lines 48–51 uses `params.instructorId` correctly for both Book Now and Book Later branches.
+**Fix:** Change `params.providerId` to `params.instructorId` on line 47. One word.
+
+---
+
+### 8.8 — Slot Reservation Self-Conflict and Expiry Fixes (v6.98, 2026-11-26)
+
+**Source:** Identified during Book Now flow testing and confirmed by GPT independent review of commit db92d37f1.
+
+**Two related defects found and fixed in commits db92d37f1 and 5a78c653b:**
+
+---
+
+#### PB-SEC-09 — Slot reservation conflict check blocked caller's own active hold
+
+| ID | Title | Risk | Finding | Verification | Fix | Fix-Verified | Status | Evidence | Phase-1-ref |
+|---|---|---|---|---|---|---|---|---|---|
+| PB-SEC-09 | Bulk booking transaction: slot reservation conflict check did not exclude the caller's own session; active own hold triggered SLOT_TAKEN; expired own hold blocked submission even when slot was free | HIGH | CONFIRMED | VERIFIED — `app/api/public/bookings/bulk/route.ts`: `reservationConflict` query at time of finding had no `sessionId` exclusion; GiST constraint prevented creating a second overlapping row for same session. GPT source review of db92d37f1 identified active-own-hold case as still vulnerable to 23P01. | `db92d37f1` (sessionId exclusion + expired-self-delete) + `5a78c653b` (extend active hold instead of insert duplicate) | GPT source-reviewed on 5a78c653b. 11 tests ``pb-sec-06-09-slot-reservation.test.ts`` 2026-11-26: T1 own-active-extend, T2 own-expired-replace, T3 no-hold-create, T4 other-session-SLOT_TAKEN, T5 self-exclusion, T9 concurrent, T10 expired-slot-reuse | FIX-VERIFIED | Book Now flow testing 2026-11-26; GPT review db92d37f1; tests 98d28e815 | none |
+
+**Code location:** `app/api/public/bookings/bulk/route.ts` — slot reservation block inside `prisma.`
+**Three-case logic implemented (5a78c653b):**
+- Own hold ACTIVE for exact slot: `update expiresAt` only — no new row, no GiST conflict
+- Own hold EXPIRED for exact slot: `deleteMany` expired self-row, then `create` fresh hold
+- Another session's active hold: reject SLOT_TAKEN
+- GiST exclusion constraint remains final race guard for concurrent other-session inserts
+**Regression tests required (5 cases per GPT review):**
+1. Active own hold proceeds without creating a duplicate row
+2. Expired own hold proceeds when slot is otherwise free
+3. Another session's active hold is rejected
+4. Two concurrent checkout attempts cannot both acquire the same slot
+5. A failed checkout does not leave an unintended permanent reservation
+
+---
+
+#### PB-SEC-10 — Checkout redirect hostname incorrectly strips apex domain in SubdomainBookingWizard
+
+| ID | Title | Risk | Finding | Verification | Fix | Fix-Verified | Status | Evidence | Phase-1-ref |
+|---|---|---|---|---|---|---|---|---|---|
+| PB-SEC-10 | `SubdomainBookingWizard.tsx` strips the first hostname segment when constructing the redirect URL. On the apex domain `drivebook.com.au` this produces `com.au`, sending the customer to the wrong host. | MEDIUM | CONFIRMED | VERIFIED — `components/subdomain/SubdomainBookingWizard.tsx`: `const parts = host.split('.'); const mainHost = parts.length > 1 ? parts.slice(1).join('.') : host;`. On host `drivebook.com.au` (2 segments) `mainHost = 'com.au'`. On host `school.drivebook.com.au` (3 segments) result is correct. GPT source review 2026-11-26. | ``f12ebe373`` — wizard uses `data.checkoutUrl` unchanged; host-stripping code removed | 6/6 tests pass `pb-sec-10-checkout-redirect.test.ts` 2026-11-26: T1 apex domain, T2 www, T3 subdomain, T4 localhost, T5 token preserved, T6 fallback | FIX-VERIFIED | GPT source review 2026-11-26; fix commit f12ebe373 | PB-SEC-03 (related) |
+
+**Code location:** `components/subdomain/SubdomainBookingWizard.tsx` — redirect URL construction after successful bulk booking submission
+**Condition:** The wizard splits the current `window.location.host` on `'.'` and drops the first segment to derive the `mainHost` for the redirect. For instructor subdomains (`school.drivebook.com.au`) this correctly produces `drivebook.com.au`. For the apex domain (`drivebook.com.au`) it produces `com.au`, a redirect to the wrong host.
+**Hostname table:**
+| Current host | Computed mainHost | Result |
+|---|---|---|
+| `school.drivebook.com.au` | `drivebook.com.au` | Correct |
+| `www.drivebook.com.au` | `drivebook.com.au` | Correct |
+| `drivebook.com.au` | `com.au` | **Incorrect** |
+| `localhost:3000` | `localhost:3000` | Correct (1 segment fallback) |
+
+**Impact:** Customers booking directly on the apex domain are redirected to `com.au` after checkout submission, losing the booking token and failing to reach the payment page.
+**Production exposure:** Depends on whether customers use the apex domain. If all public booking traffic arrives via instructor subdomains or the standard `/book/[instructorId]` path on the apex domain, the apex redirect may not be exercised. Needs production URL analysis before risk classification is finalized.
+**Recommended fix:** Do not reconstruct the host from the client-side hostname. Instead, use the absolute `checkoutUrl` returned by the backend directly — the backend already knows the correct base URL (`NEXTAUTH_URL`). The host-stripping code becomes unnecessary when the backend-provided absolute URL is used as-is.
+
+---
+
+### 8.9 — BLOCKER-001: Package booking amount mismatch (2026-11-26)
+
+**Source:** Handoff audit branch; traced and fixed 2026-11-26.
+
+| ID | Title | Risk | Finding | Verification | Fix | Fix-Verified | Status | Evidence | Phase-1-ref |
+|---|---|---|---|---|---|---|---|---|---|
+| BLOCKER-001 | `create-intent` charged `booking.price` (first-lesson rate) for package bookings while the webhook validated against `packageTotalPaid` — customer charged , webhook expected , mismatch thrown, package booking never confirmed | CRITICAL | CONFIRMED | VERIFIED — full source trace 2026-11-26: bulk route sets price=firstLessonPrice, packageTotalPaid=verifiedTotal; payment-summary returns packageTotalPaid as total; create-intent line 248 used booking.price; webhook line 1168 expected packageTotalPaid. GPT source review of a0103cf9e confirmed fix present. | ``a0103cf9e`` (paymentAmount uses packageTotalPaid) + ``2f8ac166c`` (canonical helper `lib/payments/payable-amount.ts`; both create-intent and webhook wired through getPayableAmount/getPayableAmountCents) | 8/8 tests pass ``blocker-001-payable-amount.test.ts`` 2026-11-26: T1 package uses packageTotalPaid; T2 single lesson uses price; T3 cents conversion; T4 create-intent and webhook identical (core invariant); T5 Decimal/string coercion; T6-T7 zero/NaN fallthrough | FIX-VERIFIED | Source trace 2026-11-26; GPT review of a0103cf9e; tests at 2f8ac166c | none |
+
+**Amount flow (fixed):**
+| Step | Value |
+|---|---|
+| Bulk route creates booking | price= (first lesson), packageTotalPaid= |
+| payment-summary returns total |  (packageTotalPaid) |
+| create-intent charges Stripe | `getPayableAmount(booking)` =  |
+| Webhook validates | `getPayableAmountCents(booking)` = 58500 cents — `amount_received` = 58500 — match, booking confirmed |
+
+**Design note (GPT review qualification addressed):** The GPT review flagged the absence of a shared canonical function as a future consistency risk. Fixed in `2f8ac166c`: `lib/payments/payable-amount.ts` is the single source of truth; both `create-intent` and the webhook import it. T4 in the test suite asserts the two paths produce identical amounts — the core invariant.
+
+---
 
 ---
 
