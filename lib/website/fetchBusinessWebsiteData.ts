@@ -178,7 +178,7 @@ export async function fetchBusinessWebsiteData(
   if (!ENTITLED_TIERS.includes(biz.subscriptionTier ?? '')) return null;
 
   // Unpublished website → null (controlled not-found, not a 404 error)
-  const isPublished = biz.website?.publishedAt != null;
+  const isPublished = biz.website?.publishedAt !== null;
   if (!isPublished) return null;
 
   // WLA-012: load Providers that belong to this Business via raw SQL
