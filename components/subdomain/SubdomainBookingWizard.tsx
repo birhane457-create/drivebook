@@ -236,7 +236,10 @@ export default function SubdomainBookingWizard({ provider: instructor, primary, 
   // ── Wizard steps ──────────────────────────────────────────────────────────
   return (
     <div className="space-y-4">
+<<<<<<< HEAD
       {/* TODO: Add progress indicator */}
+=======
+>>>>>>> 062002e497895f2f9bf18cf301ed344a5536242b
       {/* <ProgressBar /> */}
 
       {error && (
