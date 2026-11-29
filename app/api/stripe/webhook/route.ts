@@ -16,6 +16,7 @@ import { appendLedgerEntry, incrementLedger } from '@/lib/services/ledger-servic
 import { sendAlert } from '@/lib/services/alert-service';
 import { withSerializableRetry } from '@/lib/utils/transaction-retry';
 import { handlePayoutPaid, handlePayoutFailed, handlePayoutCanceled } from '@/lib/services/stripe-bank-payout-handlers';
+import { handleTransferReversed } from '@/lib/services/stripe-transfer-reversal-handlers';
 import Stripe from 'stripe';
 import { Prisma } from '@prisma/client';
 import { getDisplayName } from '@/lib/utils/account';
@@ -271,6 +272,11 @@ async function handleStripeEvent(event: Stripe.Event, idempotencyKey: string): P
     // Sprint C: Stripe Connect transfer failure recovery
     case 'transfer.failed':
       await handleTransferFailed(event.data.object as Stripe.Transfer, idempotencyKey);
+      break;
+
+    // P0-D: Stripe Connect transfer reversal tracking
+    case 'transfer.reversed':
+      await handleTransferReversed(event.data.object as Stripe.TransferReversal, idempotencyKey);
       break;
 
     // P0-A: Connected account bank payout tracking
