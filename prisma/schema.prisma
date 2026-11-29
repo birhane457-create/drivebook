@@ -624,6 +624,41 @@ model PayoutTransaction {
   @@index([payoutId])
 }
 
+model StripeBankPayout {
+  id                  String    @id @default(cuid())
+  stripePayoutId      String    @unique  // po_...
+  stripeAccountId     String               // acct_... (connected account)
+  status              String               // 'pending' | 'in_transit' | 'paid' | 'failed' | 'canceled'
+  amount              Int                  // Amount in cents
+  currency            String    @default("AUD")
+  arrivalDate         DateTime?            // Expected arrival date
+  automatic           Boolean   @default(true)
+  method              String?              // 'standard' | 'instant'
+  type                String?              // 'bank_account' | 'card'
+  
+  // Timestamps
+  createdAt           DateTime  @default(now())
+  paidAt              DateTime?
+  failedAt            DateTime?
+  canceledAt          DateTime?
+  
+  // Failure information
+  failureCode         String?
+  failureMessage      String?
+  
+  // Balance transaction metadata (contains transfer IDs)
+  balanceTransactionId String?
+  metadata            Json?                // Store Stripe metadata and balance transaction details
+  
+  // Relations to DriveBook payouts (via transfer IDs in metadata)
+  // No direct foreign key - linked via stripeTransferId matching
+  
+  @@index([stripeAccountId])
+  @@index([stripePayoutId])
+  @@index([status])
+  @@index([createdAt])
+}
+
 model PlatformLedger {
   id               String   @id @default(cuid())
   key              String   @unique @default("default")
