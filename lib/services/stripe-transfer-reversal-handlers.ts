@@ -154,7 +154,14 @@ export async function handleTransferReversed(
             stripeTransferId: transferId,
             payoutId,
             providerId,
-            rawReversal: reversal,
+            // Store key reversal details as plain JSON (Stripe objects aren't directly serializable)
+            reversalDetails: {
+              amount: reversal.amount,
+              currency: reversal.currency,
+              created: reversal.created,
+              id: reversal.id,
+              transfer: reversal.transfer,
+            },
           },
         },
       });
