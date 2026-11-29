@@ -659,6 +659,47 @@ model StripeBankPayout {
   @@index([createdAt])
 }
 
+model StripeTransferReversal {
+  id                      String    @id @default(cuid())
+  stripeReversalId        String    @unique  // trr_... (Stripe transfer_reversal ID)
+  stripeTransferId        String               // tr_... (original transfer that was reversed)
+  stripeAccountId         String?              // Destination connected account
+  
+  // Reversal details
+  amount                  Int                  // Amount reversed in cents (can be partial)
+  currency                String    @default("AUD")
+  
+  // Reversal type and reason
+  reversalType            String?              // 'refund' | 'dispute' | 'reversal'
+  reason                  String?              // Stripe-provided reason
+  description             String?
+  
+  // Timestamps
+  createdAt               DateTime  @default(now())
+  reversedAt              DateTime             // When reversal occurred
+  
+  // Linked records
+  balanceTransactionId    String?
+  sourceTransactionId     String?              // Original balance transaction being reversed
+  
+  // Financial reconciliation
+  payoutId                String?              // DriveBook Payout affected
+  ledgerAdjustmentApplied Boolean   @default(false)
+  adminReviewed           Boolean   @default(false)
+  adminReviewedBy         String?
+  adminReviewedAt         DateTime?
+  adminNotes              String?
+  
+  // Metadata
+  metadata                Json?
+  
+  @@index([stripeTransferId])
+  @@index([stripeReversalId])
+  @@index([payoutId])
+  @@index([adminReviewed])
+  @@index([createdAt])
+}
+
 model PlatformLedger {
   id               String   @id @default(cuid())
   key              String   @unique @default("default")
