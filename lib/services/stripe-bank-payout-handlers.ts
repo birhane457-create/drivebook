@@ -60,7 +60,7 @@ export async function handlePayoutPaid(event: Stripe.Event) {
       method: payout.method,
       type: payout.type,
       balanceTransactionId: payout.balance_transaction as string | null,
-      metadata: payout.metadata ? (payout.metadata as Prisma.JsonObject) : null,
+      ...(payout.metadata && { metadata: payout.metadata as Prisma.JsonObject }),
     },
   });
 
