@@ -25,7 +25,7 @@ Admin executes B → transfers $250 (txns 2 & 3 paid TWICE)
 
 ---
 
-## Solution: Database-Level Protection
+## Solution: Database-Level Protection + Graceful P2002 Handling
 
 ### Schema Change
 
@@ -38,12 +38,17 @@ model PayoutTransaction {
   payout        Payout      @relation(fields: [payoutId], references: [id], onDelete: Cascade)
   transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
   
-  @@unique([transactionId])  // ← ADD THIS
+  @@unique([transactionId])  // ← DEPLOYED at 278e3a6a
   @@index([payoutId])
 }
 ```
 
 **Effect:** PostgreSQL enforces that each transaction can appear in at most ONE `PayoutTransaction` record.
+
+**Audit trail preserved:** `PayoutTransaction` records are NEVER deleted, even when payout becomes FAILED. This:
+- Preserves record of which transactions were attempted
+- Allows recovery via `recoverProcessingPayout()` on the same payout
+- Prevents creating second payout for uncertain Stripe outcomes (timeouts)
 
 ---
 
@@ -61,87 +66,47 @@ npx prisma migrate dev --name add-payout-transaction-unique-constraint
 CREATE UNIQUE INDEX "PayoutTransaction_transactionId_key" ON "PayoutTransaction"("transactionId");
 ```
 
-### 2. Update `buildPayout()` to Handle P2002
+### 2. Update `buildPayout()` to Handle P2002 + Exclude FAILED
 
 **File:** `lib/services/payout-service.ts`
 
-**Current behavior:** If a transaction is already in a `PayoutTransaction` record, Prisma throws P2002 error when trying to insert.
-
-**Required change:** Catch P2002 and exclude the conflicting transactions from the payout.
-
+**Change 1: Add ELIGIBLE and FAILED to covered-status exclusions (line ~131)**
 ```typescript
-// Around line 290 in buildPayout()
-try {
-  const payout = await prisma.payout.create({
-    data: {
-      // ... existing fields
-      transactions: {
-        create: transactions.map(t => ({
-          transactionId: t.id
-        }))
-      }
-    },
-    include: { transactions: { include: { transaction: true } } }
-  });
-  
-  return { payoutId: payout.id, idempotencyKey, alreadyPaid: false };
-  
-} catch (err) {
-  // Handle race condition where another payout was created with same idempotency key
+const coveredIds = await prisma.payoutTransaction.findMany({
+  where: { 
+    payout: { 
+      status: { 
+        in: ['ELIGIBLE', 'PROCESSING', 'PAID', 'ON_HOLD', 'PENDING_TRANSFER', 'SENT', 'FAILED'] 
+      } 
+    } 
+  },
+```
+
+**Rationale:** With unique constraint in place, this is a performance optimization (reduces P2002 conflicts). The database prevents double-claiming even if this query misses something.
+
+**Change 2: Distinguish idempotencyKey P2002 from transactionId P2002 (line ~313)**
+```typescript
+} catch (err: unknown) {
   if ((err as { code?: string }).code === 'P2002') {
     const race = await prisma.payout.findUnique({ where: { idempotencyKey } });
     if (race) return { payoutId: race.id, idempotencyKey, alreadyPaid: race.status === 'PAID' };
     
-    // NEW: If P2002 is on transactionId (not idempotencyKey), some transactions are already claimed
-    // This should not happen if covered-transaction query is correct, but catch it safely
+    // P2002 on transactionId - transactions already claimed by another payout
     throw new Error(
       'PAY-QUERY-02: One or more transactions are already in another payout. ' +
-      'This indicates a covered-transaction query bug. Contact engineering.'
+      'Check for ELIGIBLE or FAILED payouts for this provider and retry/recover those instead.'
     );
   }
   throw err;
 }
 ```
 
-**Note:** The unique constraint makes the existing covered-transaction exclusion query (`status IN [...]`) a redundancy layer, not the primary protection.
+**Admin response to this error:**
+1. Check if provider has ELIGIBLE payout → execute that one
+2. Check if provider has FAILED payout with uncertain outcome → use `recoverProcessingPayout()`
+3. Check if provider has FAILED payout with confirmed failure → manually investigate before releasing
 
-### 3. Retry Policy for FAILED Payouts
-
-**Decision made:** FAILED payouts release their transaction ownership.
-
-**Rationale:**
-- If a payout definitively fails (Stripe rejects, insufficient balance, provider blocked), transactions should return to ELIGIBLE pool
-- Admin can build a new payout containing those transactions
-- Preserves existing retry behavior without code changes
-
-**Implementation:** No change needed — when payout status becomes FAILED, its `PayoutTransaction` records remain in DB but are excluded by covered-status query.
-
-**Wait — this is wrong.** If `PayoutTransaction` records remain, the unique constraint prevents the transactions from entering a new payout!
-
-**Correct retry policy:**
-
-**Option A: Delete PayoutTransaction on FAILED**
-```typescript
-// In releasePayoutReservation() when marking FAILED
-await prisma.payoutTransaction.deleteMany({
-  where: { payoutId }
-});
-```
-
-**Option B: Keep PayoutTransaction, add FAILED to covered exclusions**
-```typescript
-// In buildPayout() covered query — REMOVE FAILED from exclusions
-where: { 
-  payout: { 
-    status: { 
-      in: ['PROCESSING', 'PAID', 'ON_HOLD', 'PENDING_TRANSFER', 'SENT']
-      // ELIGIBLE and FAILED intentionally excluded — allow retry
-    } 
-  } 
-}
-```
-
-**Recommendation:** Option A (delete on FAILED). Cleaner semantics — FAILED payout releases ownership completely.
+**DO NOT delete PayoutTransaction records.** Ownership is released only when the payout is definitively completed or admin manually resolves the conflict.
 
 ---
 
@@ -240,10 +205,25 @@ HAVING COUNT(*) > 1;
 
 ## Status
 
-- [x] Design approved
-- [ ] Migration created
-- [ ] `releasePayoutReservation()` updated
+- [x] Design corrected after source review
+- [x] Schema change deployed (278e3a6a)
+- [x] P2002 handling improved (transactionId vs idempotencyKey)
+- [x] Covered-status query includes ELIGIBLE and FAILED
+- [ ] Migration verified in production database
 - [ ] Test suite written
-- [ ] Tests passing
-- [ ] Deployed to staging
-- [ ] Deployed to production
+- [ ] Tests passing against PostgreSQL
+- [ ] Verified FAILED payout retry workflow
+
+---
+
+## Production Verification Required
+
+**Before marking FIX-VERIFIED:**
+
+1. Confirm migration ran: `\d "PayoutTransaction"` shows unique index
+2. Test concurrent payout creation (two admins, same transactions)
+3. Test FAILED payout → recovery attempt
+4. Test ELIGIBLE payout → cannot create overlapping payout
+5. Verify no existing production payouts have overlapping transactions
+
+**Current status:** Schema deployed, code updated, tests pending.
