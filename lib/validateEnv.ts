@@ -188,26 +188,35 @@ export function validateEnv(): { valid: boolean; errors: string[]; warnings: str
 }
 
 export function printEnvStatus(): void {
+  // eslint-disable-next-line no-console
   console.log('\n🔍 Checking Environment Variables...\n');
   
   const { valid, errors, warnings } = validateEnv();
   
   if (errors.length > 0) {
+    // eslint-disable-next-line no-console
     console.log('❌ ERRORS - Required variables missing:\n');
+    // eslint-disable-next-line no-console
     errors.forEach(error => console.log(error));
   }
   
   if (warnings.length > 0) {
+    // eslint-disable-next-line no-console
     console.log('\n⚠️  WARNINGS - Optional variables not set:\n');
+    // eslint-disable-next-line no-console
     warnings.forEach(warning => console.log(warning));
   }
   
   if (valid && warnings.length === 0) {
+    // eslint-disable-next-line no-console
     console.log('✅ All environment variables are configured!\n');
   } else if (valid) {
+    // eslint-disable-next-line no-console
     console.log('\n✅ All required environment variables are configured!');
+    // eslint-disable-next-line no-console
     console.log('   (Optional variables can be configured later)\n');
   } else {
+    // eslint-disable-next-line no-console
     console.log('\n❌ Please configure the missing required variables in your .env file\n');
     process.exit(1);
   }
