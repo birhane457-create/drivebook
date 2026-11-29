@@ -116,10 +116,10 @@ export async function handlePayoutFailed(event: Stripe.Event) {
 
   // Alert admin about failed payout
   await sendAlert({
+    type: 'PAYOUT_FAILED',
     severity: 'HIGH',
-    category: 'PAYOUT',
-    title: 'Instructor Bank Payout Failed',
     message: `Bank rejected payout ${payout.id} for account ${connectedAccountId}. Reason: ${payout.failure_message ?? payout.failure_code}`,
+    entityId: payout.id,
     metadata: {
       payoutId: payout.id,
       accountId: connectedAccountId,
