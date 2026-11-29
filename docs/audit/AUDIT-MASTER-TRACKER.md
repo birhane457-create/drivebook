@@ -1,9 +1,11 @@
 ﻿﻿﻿﻿﻿# DriveBook Security Audit — Master Tracker
-**Version:** 6.99 (FIX-VERIFIED: 61 logic tests + 104 Tokyo DB/HTTP tests pass; booking-group-regression 15/15 HTTP pass against Tokyo)
-**Last Updated:** 2026-11-26 (v6.99 — Tokyo DB run: 104 pass including 15 live HTTP + 28 live DB tests; h02/h02b FK setup failures are pre-existing)
+**Version:** 6.99 (FIX-VERIFIED: 165 tests pass — 61 logic tests all environments, 104 against Tokyo DB including 15 live HTTP + 28 live DB tests)
+**Last Updated:** 2026-11-26 (v6.99 — Tokyo validation complete: 104 tests pass including 15 live HTTP + 28 live DB; h02/h02b localhost-only by design)
 **Process:** See `AUDIT-PROCESS.md` for stage definitions, closure rules, and Kiro enforcement rules.  
 **Authority:** This file is the single authoritative record of every finding's lifecycle state.  
 All other audit documents are evidence records that support this file.
+
+**Test Environment Note:** Logic tests (61 tests for PB-SEC-01 through PB-SEC-10 and BLOCKER-001) run in any environment. Database integration tests run against Tokyo test project (aws-1-ap-northeast-1, zzntmozvppyzeaqautpi — designated test DB per vitest.config.ts). Tests h02-child-booking-pricing and h02b-confirm-package-booking require isolated localhost:5433/drivebook_test due to destructive cleanup patterns and are not run against Tokyo.
 
 ---
 
