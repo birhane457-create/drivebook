@@ -27,12 +27,39 @@
  * 6. Recovery is deliberate: admin creates new payout after resolving root cause
  */
 
-import { prisma } from '@/lib/db';
+import { prisma } from '@/lib/prisma';
 import { appendLedgerEntry, incrementLedger } from './ledger-service';
 import { logger } from '@/lib/logger';
-import { withSerializableRetry, SERIALIZABLE_TX } from '@/lib/utils/transaction-retry';
-import { recordWebhookEvent } from './webhook-service';
+import { withSerializableRetry } from '@/lib/utils/transaction-retry';
 import Stripe from 'stripe';
+
+// Serializable transaction config (matches webhook route pattern)
+const SERIALIZABLE_TX = {
+  isolationLevel: 'Serializable' as const,
+  timeout: 10000,
+};
+
+/**
+ * Record webhook event idempotently (inline implementation)
+ * Re-uses pattern from webhook/route.ts
+ */
+async function recordWebhookEvent(
+  tx: any,
+  idempotencyKey: string,
+  eventType: string,
+  stripeEventId: string,
+  metadata: any
+) {
+  await tx.webhookEvent.create({
+    data: {
+      idempotencyKey,
+      eventType,
+      stripeEventId,
+      metadata,
+      processedAt: new Date(),
+    },
+  });
+}
 
 interface TransferReversalMetadata {
   reversalId: string;
