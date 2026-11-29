@@ -91,10 +91,21 @@ export async function handleTransferReversed(
 
   logger.info(`[TRANSFER REVERSAL] Processing reversal ${reversalId} for transfer ${transferId} — $${amount.toFixed(2)}`);
 
-  // Fetch the original transfer to get metadata
-  const transfer = reversal.transfer_object as Stripe.Transfer | undefined;
-  const providerId = transfer?.metadata?.providerId ?? null;
-  const payoutId = transfer?.metadata?.payoutId ?? null;
+  // Try to get metadata from the reversal event itself
+  // Note: Stripe may not include full transfer object in reversal events
+  let providerId: string | null = null;
+  let payoutId: string | null = null;
+
+  // Check if we can find the payout in our database using the transfer ID
+  const existingPayout = await prisma.payout.findFirst({
+    where: { stripeTransferId: transferId },
+    select: { providerId: true, id: true },
+  });
+
+  if (existingPayout) {
+    providerId = existingPayout.providerId;
+    payoutId = existingPayout.id;
+  }
 
   const metadata: TransferReversalMetadata = {
     reversalId,
