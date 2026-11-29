@@ -236,7 +236,8 @@ export default function SubdomainBookingWizard({ provider: instructor, primary, 
   // ── Wizard steps ──────────────────────────────────────────────────────────
   return (
     <div className="space-y-4">
-      <ProgressBar />
+      {/* TODO: Add progress indicator */}
+      {/* <ProgressBar /> */}
 
       {error && (
         <div className={`p-3 border rounded-lg text-sm ${priceUpdated ? 'bg-amber-900/40 border-amber-500/40 text-amber-200' : 'bg-red-900/40 border-red-500/40 text-red-200'}`}>
