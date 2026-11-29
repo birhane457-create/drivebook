@@ -173,7 +173,7 @@ export async function handleTransferReversed(
         type: 'ADJUSTMENT',
         amount: amount, // Positive = crediting platform
         referenceId: reversalId,
-        referenceType: 'TRANSFER_REVERSAL',
+        referenceType: 'ADJUSTMENT',
         providerId: providerId ?? undefined,
         description: `Transfer reversal ${reversalId} — $${amount.toFixed(2)} returned to platform, payout ${payoutId ?? 'unknown'} affected`,
         metadata: {
@@ -214,12 +214,17 @@ export async function handleTransferReversed(
         actorRole: 'SYSTEM',
         targetType: 'PAYOUT',
         targetId: payoutId ?? 'unknown',
-        description: `Stripe reversed transfer ${transferId} (reversal ${reversalId}) — $${amount.toFixed(2)}. Admin review required.`,
-        metadata: metadata as any,
+        metadata: {
+          ...metadata,
+          description: `Stripe reversed transfer ${transferId} (reversal ${reversalId}) — $${amount.toFixed(2)}. Admin review required.`,
+        } as any,
       },
     });
   } catch (err) {
-    logger.error(`[TRANSFER REVERSAL] Failed to create audit log for ${reversalId}:`, err);
+    logger.error(`[TRANSFER REVERSAL] Failed to create audit log for ${reversalId}:`, {
+      error: err instanceof Error ? err.message : String(err),
+      reversalId,
+    });
   }
 
   logger.info(`[TRANSFER REVERSAL] Processing complete for ${reversalId}`);
