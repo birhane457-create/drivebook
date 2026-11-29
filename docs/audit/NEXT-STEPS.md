@@ -1,13 +1,70 @@
 # Audit Next Steps — 2026-11-26
 
-## Status Summary
+## Release Impact Classification
 
-**Completed (v6.99):**
-- ✅ All PB-SEC-01 through PB-SEC-10 findings: FIX-VERIFIED (165 tests pass)
-- ✅ BLOCKER-001: FIX-VERIFIED (8 tests pass)
-- ✅ Tokyo DB validation: 104 tests pass against remote database
+### ✅ **Release/Security Closure Ready**
+**PB-SEC-01 through PB-SEC-10 + BLOCKER-001**  
+- All findings: FIX-VERIFIED
+- 61 logic tests pass (all environments)
+- 104 Tokyo DB validation tests pass (includes 15 live HTTP + 11 wallet + 17 financial)
+- Evidence: Consistent across test files, tracker entries, and execution logs
+- **Status:** Ready for security audit closure. No open security findings in this group.
 
-**What's Next:**
+---
+
+### 🚫 **Payment Capability Blocker**
+**WLA-002 — Provider Settlement for SaaS Mode**  
+- **Status:** OPEN — payment model options under research
+- **Impact:** Blocks enabling direct payments for white-label SaaS
+- **Current state:** DIRECT mode disabled; PLATFORM unchanged; production unaffected
+- **Action required:** Written Stripe confirmation on 6 questions (see below)
+- **Priority:** HIGH for SaaS feature; does NOT block current production release
+
+---
+
+### ⚠️ **Verification Debt**
+Items marked FIX-VERIFIED but with outstanding independent verification:
+
+1. **WLA-013 — Custom Domain Metadata Isolation (P2)**
+   - Status: ✓ FIX-VERIFIED — SOURCE (28 tests reported)
+   - Outstanding: Server-rendered HTML runtime verification not performed
+   - Reviewer: Did not independently re-run tests
+   - Action: Runtime HTML check on staging/production deployment
+
+2. **WLA-015 — Customer Communications Sender Identity (P2)**
+   - Status: ✓ FIX-VERIFIED — SOURCE (20 tests reported)
+   - Outstanding: Independent test execution not performed by reviewer
+   - Tests are: S01–S09b pure functions; S10–S19 source-presence checks (not route execution)
+   - Action: Independent test re-run + actual email send verification
+
+3. **MM-05-B — Lost-Refund Gap on Public Cancel Route**
+   - Status: ✅ FIXED (idempotency key added)
+   - Outstanding: No dedicated integration test for lost-refund scenario
+   - Action: Add targeted test that exercises Stripe failure after DB commit
+
+4. **WLA-005 — Wallet Multi-Provider Attribution Runtime Testing**
+   - Status: Source FIX-VERIFIED (8 sub-items, payout security requirements PASS)
+   - Outstanding: End-to-end runtime payout flow not tested
+   - Action: Execute actual payout on Tokyo/staging before production reliance
+
+---
+
+### 📋 **Design or Operational Decisions**
+Not blocking release; require documented decisions:
+
+1. **MM-05-E — Webhook Observability Gap**
+   - Status: SUPERSEDED → MM-05-E-R
+   - Outstanding: FIX DECISION PENDING
+   - Action: Record clear decision and rationale (close or reopen with specific requirements)
+
+2. **PAY-H-02 — Transaction Multiplicity Invariant**
+   - Status: ✅ FIX-VERIFIED (35 tests, exit 0)
+   - Open note: Multiplicity not independently proven impossible
+   - Action: Monitoring acceptable; invariant proof test is follow-up (not blocker)
+
+3. **WLA-005 FIFO Phase 2 + Admin UI**
+   - Status: Deferred (operational improvements)
+   - Action: Backlog items; current behavior safe and documented
 
 ---
 
@@ -118,13 +175,36 @@
 
 ---
 
+## Recommended Merge Strategy
+
+### ❌ **Do NOT merge tracker-update-v6.97 directly into main yet**
+
+**Reason:** Branch is divergent (22 commits ahead, 18 behind main). Direct merge could overwrite newer audit state.
+
+**Correct process:**
+1. Create PR: `tracker-update-v6.97` → `main`
+2. Review tracker diff against current main version
+3. Reconcile any conflicts with newer main commits
+4. Verify that net changes are documentation-only:
+   - `docs/audit/AUDIT-MASTER-TRACKER.md`
+   - `docs/audit/NEXT-STEPS.md`
+5. Confirm no code changes are concealed in the merge
+6. Merge after review confirms documentation consistency
+
+---
+
 ## What Can Be Closed Now
 
-**All PB-SEC and BLOCKER findings are complete.**  
-165 tests pass (61 logic + 104 Tokyo DB/HTTP).  
-No open security findings in this group.
+**PB-SEC-01 through PB-SEC-10 and BLOCKER-001 are complete.**  
+✅ 61 logic tests + 104 Tokyo DB validation tests pass  
+✅ Evidence consistency verified  
+✅ No open security findings in this group
 
-**Recommendation:** Create PR for tracker-update-v6.97 branch → main merge.
+**Recommendation:** 
+- Record PB-SEC + BLOCKER-001 closure as completed audit group in tracker
+- Keep verification debt items (WLA-013/015, MM-05-B, WLA-005 runtime) explicitly outstanding
+- Treat WLA-002 as payment capability blocker (not general production blocker)
+- Document design decisions (MM-05-E, PAY-H-02) with clear rationale
 
 ---
 

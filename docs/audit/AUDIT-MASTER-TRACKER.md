@@ -1,9 +1,15 @@
 ﻿﻿﻿﻿﻿# DriveBook Security Audit — Master Tracker
-**Version:** 6.99 (FIX-VERIFIED: 165 tests pass — 61 logic tests all environments, 104 against Tokyo DB including 15 live HTTP + 28 live DB tests)
-**Last Updated:** 2026-11-26 (v6.99 — Tokyo validation complete: 104 tests pass including 15 live HTTP + 28 live DB; h02/h02b localhost-only by design)
+**Version:** 6.99 (PB-SEC + BLOCKER-001 FIX-VERIFIED: 61 logic tests pass all environments + 104 Tokyo DB validation tests; architectural/verification items remain open — see NEXT-STEPS.md)
+**Last Updated:** 2026-11-26 (v6.99 — PB-SEC-01 through PB-SEC-10 and BLOCKER-001 complete; Tokyo validation: 104 tests; WLA-002/WLA-005/WLA-013/WLA-015 verification outstanding)
 **Process:** See `AUDIT-PROCESS.md` for stage definitions, closure rules, and Kiro enforcement rules.  
 **Authority:** This file is the single authoritative record of every finding's lifecycle state.  
 All other audit documents are evidence records that support this file.
+
+**Test Count Clarification:** 
+- **61 logic tests** = PB-SEC-01 through PB-SEC-10 + BLOCKER-001 (pure logic, any environment)
+- **104 Tokyo validation tests** = Previously passing tests re-run against Tokyo DB to verify DB integration (includes booking-group-regression 15 HTTP, mm-12e 11 wallet, h01 17 financial, plus reconfirmation of logic tests against Tokyo)
+- **165 total** = 61 unique logic tests + 104 Tokyo validation run (some overlap — Tokyo run includes the logic tests)
+- **Per-finding attribution** varies (see individual finding rows for specific test counts per fix)
 
 **Test Environment Note:** Logic tests (61 tests for PB-SEC-01 through PB-SEC-10 and BLOCKER-001) run in any environment. Database integration tests run against Tokyo test project (aws-1-ap-northeast-1, zzntmozvppyzeaqautpi — designated test DB per vitest.config.ts). Tests h02-child-booking-pricing and h02b-confirm-package-booking require isolated localhost:5433/drivebook_test due to destructive cleanup patterns and are not run against Tokyo.
 
