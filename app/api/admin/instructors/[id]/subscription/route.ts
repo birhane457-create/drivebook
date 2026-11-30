@@ -18,6 +18,33 @@ import Stripe from 'stripe';
 
 export const dynamic = 'force-dynamic';
 
+/**
+ * Helper: Safely convert Stripe Unix timestamp to ISO 8601 string
+ * @param timestamp - Stripe timestamp (seconds since epoch) or null/undefined
+ * @returns ISO 8601 string or null
+ */
+function stripeTimestampToIso(timestamp: number | null | undefined): string | null {
+  if (!timestamp || typeof timestamp !== 'number' || timestamp <= 0) return null;
+  try {
+    const date = new Date(timestamp * 1000);
+    if (isNaN(date.getTime())) return null;
+    return date.toISOString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Helper: Extract currentPeriodEnd from Stripe subscription object
+ * @param stripeSub - Stripe subscription object (any shape)
+ * @returns Unix timestamp (seconds) or null
+ */
+function getStripePeriodEnd(stripeSub: any): number | null {
+  const periodEnd = stripeSub?.current_period_end;
+  if (!periodEnd || typeof periodEnd !== 'number' || periodEnd <= 0) return null;
+  return periodEnd;
+}
+
 export async function GET(
   req: NextRequest,
   { params }: { params: { id: string } }
@@ -384,10 +411,21 @@ export async function POST(
       case 'cancel': {
         const instructorForCancel = await prisma.provider.findUnique({
           where: { id: params.id },
-          select: { id: true, stripeSubscriptionId: true },
+          select: { 
+            id: true,
+            subscriptions: { 
+              where: { status: { in: ['ACTIVE', 'TRIAL', 'PAST_DUE'] } }, 
+              orderBy: { createdAt: 'desc' }, 
+              take: 1,
+              select: { stripeSubscriptionId: true }
+            } 
+          },
         }  as any) as any;
 
-        if (!instructorForCancel?.stripeSubscriptionId) {
+        const activeSubscriptionForCancel = instructorForCancel?.subscriptions?.[0] ?? null;
+        const cancelStripeSubId = activeSubscriptionForCancel?.stripeSubscriptionId ?? null;
+
+        if (!cancelStripeSubId) {
           // No Stripe sub â€” delegate to cancelSubscription service (handles local-only path)
           const { cancelSubscription } = await import('@/lib/services/subscription-cancel');
           await cancelSubscription({
@@ -414,7 +452,7 @@ export async function POST(
           actorId:    session!.user.id!,
           actorRole:  'ADMIN',
           targetType: 'TRANSACTION',
-          targetId:   instructorForCancel.stripeSubscriptionId ?? params.id,
+          targetId:   cancelStripeSubId ?? params.id,
           metadata:   { adminAction: 'cancel_at_period_end', adminEmail, reason },
         });
 
@@ -425,10 +463,21 @@ export async function POST(
       case 'cancel_immediately': {
         const instructorForImmediateCancel = await prisma.provider.findUnique({
           where: { id: params.id },
-          select: { id: true, stripeSubscriptionId: true },
+          select: { 
+            id: true,
+            subscriptions: { 
+              where: { status: { in: ['ACTIVE', 'TRIAL', 'PAST_DUE'] } }, 
+              orderBy: { createdAt: 'desc' }, 
+              take: 1,
+              select: { stripeSubscriptionId: true }
+            } 
+          },
         }  as any) as any;
 
-        if (!instructorForImmediateCancel?.stripeSubscriptionId) {
+        const activeSubscriptionForImmediateCancel = instructorForImmediateCancel?.subscriptions?.[0] ?? null;
+        const immediateCancelStripeSubId = activeSubscriptionForImmediateCancel?.stripeSubscriptionId ?? null;
+
+        if (!immediateCancelStripeSubId) {
           return NextResponse.json({ error: 'No Stripe subscription found' }, { status: 400 });
         }
 
@@ -449,7 +498,7 @@ export async function POST(
           actorId:    session!.user.id!,
           actorRole:  'ADMIN',
           targetType: 'TRANSACTION',
-          targetId:   instructorForImmediateCancel.stripeSubscriptionId ?? params.id,
+          targetId:   immediateCancelStripeSubId ?? params.id,
           metadata:   { adminAction: 'cancel_immediately', adminEmail, reason },
         });
 
