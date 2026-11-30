@@ -24,6 +24,15 @@ interface PayoutSettings {
   name: string;
 }
 
+interface StripeAccountStatus {
+  connected: boolean;
+  chargesEnabled: boolean;
+  payoutsEnabled: boolean;
+  currentlyDue: string[];
+  eventuallyDue: string[];
+  disabledReason?: string;
+}
+
 interface AbnVerifyResult {
   valid: boolean;
   abnStatus?: string;
@@ -71,6 +80,8 @@ export default function PayoutSettingsPage() {
   const [verifyResult, setVerifyResult] = useState<AbnVerifyResult | null>(null);
   const [toast, setToast] = useState<Toast>(null);
   const [connectingStripe, setConnectingStripe] = useState(false);
+  const [checkingStatus, setCheckingStatus] = useState(false);
+  const [stripeStatus, setStripeStatus] = useState<StripeAccountStatus | null>(null);
   const abnDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchParams = useSearchParams();
 
@@ -78,10 +89,23 @@ export default function PayoutSettingsPage() {
   useEffect(() => {
     const stripeParam = searchParams?.get('stripe');
     if (stripeParam === 'success') {
-      showToast('success', 'Stripe account connected — payouts will be processed automatically');
-      // Refresh settings to pick up the new stripeAccountId
-      fetch('/api/instructor/payout-settings').then(r => r.json()).then(data => {
-        setS(prev => ({ ...prev, ...data, abn: data.abn ?? '', bankBsb: data.bankBsb ?? '', bankAccount: data.bankAccount ?? '', bankAccountName: data.bankAccountName ?? '', abnHolderName: data.abnHolderName ?? data.abnEntityName ?? '' }));
+      // Refresh settings and check real-time Stripe status
+      Promise.all([
+        fetch('/api/instructor/payout-settings').then(r => r.json()),
+        fetch('/api/instructor/stripe-connect/status').then(r => r.json())
+      ]).then(([settingsData, statusData]) => {
+        setS(prev => ({ ...prev, ...settingsData, abn: settingsData.abn ?? '', bankBsb: settingsData.bankBsb ?? '', bankAccount: settingsData.bankAccount ?? '', bankAccountName: settingsData.bankAccountName ?? '', abnHolderName: settingsData.abnHolderName ?? settingsData.abnEntityName ?? '' }));
+        
+        if (statusData.connected && statusData.chargesEnabled && statusData.payoutsEnabled) {
+          showToast('success', 'Stripe account connected — payouts will be processed automatically');
+        } else if (statusData.connected && statusData.currentlyDue?.length > 0) {
+          setStripeStatus(statusData);
+          showToast('error', 'Stripe setup incomplete — additional information required');
+        } else {
+          setStripeStatus(statusData);
+        }
+      }).catch(() => {
+        showToast('error', 'Failed to verify Stripe status — please refresh');
       });
     } else if (stripeParam === 'refresh') {
       showToast('error', 'Stripe setup was not completed. Click "Connect with Stripe" to try again.');
@@ -205,7 +229,9 @@ export default function PayoutSettingsPage() {
   async function handleStripeConnect() {
     setConnectingStripe(true);
     try {
-      const res = await fetch('/api/instructor/stripe-connect/onboard', { method: 'POST' });
+      // If already connected, use continue-setup flow
+      const endpoint = s.stripeAccountId ? '/api/instructor/stripe-connect/status' : '/api/instructor/stripe-connect/onboard';
+      const res = await fetch(endpoint, { method: 'POST' });
       const data = await res.json();
       if (res.ok && data.url) {
         window.location.href = data.url;
@@ -216,6 +242,36 @@ export default function PayoutSettingsPage() {
       showToast('error', 'Network error — please try again');
     } finally {
       setConnectingStripe(false);
+    }
+  }
+
+  async function checkStripeStatus() {
+    if (!s.stripeAccountId) return;
+    
+    setCheckingStatus(true);
+    try {
+      const res = await fetch('/api/instructor/stripe-connect/status');
+      const data = await res.json();
+      if (res.ok) {
+        setStripeStatus(data);
+        
+        // Also update local state with latest Stripe flags
+        setS(prev => ({
+          ...prev,
+          chargesEnabled: data.chargesEnabled,
+          payoutsEnabled: data.payoutsEnabled,
+        }));
+        
+        if (data.chargesEnabled && data.payoutsEnabled) {
+          showToast('success', 'Stripe account verified — payouts active');
+        }
+      } else {
+        showToast('error', data.error || 'Failed to check Stripe status');
+      }
+    } catch {
+      showToast('error', 'Network error — please try again');
+    } finally {
+      setCheckingStatus(false);
     }
   }
 
@@ -320,10 +376,21 @@ export default function PayoutSettingsPage() {
             <div className="space-y-3">
               {s.stripeAccountId ? (
                 (() => {
-                  const fullyOnboarded = s.chargesEnabled && s.payoutsEnabled;
+                  // Use real-time status if available, otherwise fall back to database flags
+                  const status = stripeStatus ?? {
+                    connected: true,
+                    chargesEnabled: s.chargesEnabled,
+                    payoutsEnabled: s.payoutsEnabled,
+                    currentlyDue: [],
+                    eventuallyDue: [],
+                  };
+                  
+                  const fullyOnboarded = status.chargesEnabled && status.payoutsEnabled;
+                  const hasRequirements = status.currentlyDue.length > 0;
+
                   return (
                     <div className="space-y-3">
-                      {fullyOnboarded ? (
+                      {fullyOnboarded && !hasRequirements ? (
                         <div className="flex items-start gap-3 p-4 rounded-lg bg-green-900/30 border border-green-700/50">
                           <CheckCircle className="h-5 w-5 text-emerald-400 flex-shrink-0 mt-0.5" />
                           <div>
@@ -336,17 +403,35 @@ export default function PayoutSettingsPage() {
                         <div className="space-y-2">
                           <div className="flex items-start gap-3 p-4 rounded-lg bg-amber-900/30 border border-amber-700/50">
                             <AlertTriangle className="h-5 w-5 text-amber-400 flex-shrink-0 mt-0.5" />
-                            <div>
+                            <div className="flex-1">
                               <p className="text-sm font-semibold text-amber-300">Stripe setup incomplete — payouts are on hold</p>
                               <p className="text-xs text-amber-400 mt-1">Stripe needs a bit more information before you can receive payments. This usually takes 2–3 minutes to complete.</p>
+                              {status.disabledReason && (
+                                <p className="text-xs text-amber-300 mt-2 font-medium">Reason: {status.disabledReason}</p>
+                              )}
                             </div>
                           </div>
+                          
+                          {hasRequirements && (
+                            <div className="bg-background rounded-lg border border-border p-4 space-y-3">
+                              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Requirements needed</p>
+                              <ul className="space-y-2">
+                                {status.currentlyDue.map((req) => (
+                                  <li key={req} className="flex items-center gap-2 text-sm text-foreground">
+                                    <div className="h-1.5 w-1.5 rounded-full bg-amber-400 flex-shrink-0" />
+                                    {req.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          
                           <div className="bg-background rounded-lg border border-border p-4 space-y-3">
                             <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Onboarding progress</p>
                             {[
                               { label: 'Account created', done: true },
-                              { label: 'Identity verified (charges enabled)', done: s.chargesEnabled },
-                              { label: 'Bank account linked (payouts enabled)', done: s.payoutsEnabled },
+                              { label: 'Identity verified (charges enabled)', done: status.chargesEnabled },
+                              { label: 'Bank account linked (payouts enabled)', done: status.payoutsEnabled },
                             ].map((step) => (
                               <div key={step.label} className="flex items-center gap-3">
                                 {step.done ? <CheckCircle className="h-4 w-4 text-emerald-400 flex-shrink-0" /> : <div className="h-4 w-4 rounded-full border-2 border-border flex-shrink-0" />}
@@ -354,10 +439,17 @@ export default function PayoutSettingsPage() {
                               </div>
                             ))}
                           </div>
-                          <button type="button" onClick={handleStripeConnect} disabled={connectingStripe}
-                            className="flex items-center gap-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-foreground px-5 py-2.5 rounded-lg font-medium text-sm transition-colors">
-                            {connectingStripe ? <><Loader2 className="h-4 w-4 animate-spin" /> Opening Stripe…</> : <><ExternalLink className="h-4 w-4" /> Continue Stripe setup →</>}
-                          </button>
+                          
+                          <div className="flex items-center gap-3">
+                            <button type="button" onClick={handleStripeConnect} disabled={connectingStripe}
+                              className="flex items-center gap-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-foreground px-5 py-2.5 rounded-lg font-medium text-sm transition-colors">
+                              {connectingStripe ? <><Loader2 className="h-4 w-4 animate-spin" /> Opening Stripe…</> : <><ExternalLink className="h-4 w-4" /> Continue Stripe setup →</>}
+                            </button>
+                            <button type="button" onClick={checkStripeStatus} disabled={checkingStatus}
+                              className="flex items-center gap-2 bg-secondary hover:bg-secondary/80 disabled:opacity-50 text-foreground px-4 py-2.5 rounded-lg font-medium text-sm transition-colors">
+                              {checkingStatus ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Refresh status'}
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>
