@@ -214,7 +214,7 @@ function SubscriptionTab({ providerId }: { providerId: string }) {
             <div className="space-y-2 text-sm">
               <div className="flex justify-between"><span className="text-muted-foreground">Status</span><span className={`font-semibold ${stripeData.status === 'active' ? 'text-emerald-400' : 'text-amber-400'}`}>{stripeData.status}</span></div>
               <div className="flex justify-between"><span className="text-muted-foreground">Amount</span><span className="text-foreground">${stripeData.amount}/{stripeData.interval}</span></div>
-              <div className="flex justify-between"><span className="text-muted-foreground">Period ends</span><span className="text-foreground">{new Date(stripeData.currentPeriodEnd).toLocaleDateString('en-AU')}</span></div>
+              <div className="flex justify-between"><span className="text-muted-foreground">Period ends</span><span className="text-foreground">{stripeData.currentPeriodEnd ? new Date(stripeData.currentPeriodEnd).toLocaleDateString('en-AU') : 'Unknown'}</span></div>
               <div className="flex justify-between"><span className="text-muted-foreground">Cancel at end</span><span className={stripeData.cancelAtPeriodEnd ? 'text-destructive' : 'text-muted-foreground'}>{stripeData.cancelAtPeriodEnd ? 'Yes' : 'No'}</span></div>
               {stripeData.latestInvoice && (
                 <div className="flex justify-between items-center">
