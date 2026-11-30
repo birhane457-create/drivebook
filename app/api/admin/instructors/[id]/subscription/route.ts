@@ -62,13 +62,20 @@ export async function GET(
       return NextResponse.json({ error: 'Instructor not found' }, { status: 404 });
     }
 
+    // Get the active subscription's Stripe IDs (not from Provider table which is deprecated)
+    const activeSubscription = instructor.subscriptions.find((s: any) => 
+      ['TRIAL', 'ACTIVE', 'PAST_DUE'].includes(s.status)
+    );
+
     // Fetch live Stripe data if subscription ID exists
     let stripeData: any = null;
     let stripeError: string | null = null;
-    if (instructor.stripeSubscriptionId) {
+    const stripeSubscriptionId = activeSubscription?.stripeSubscriptionId || instructor.stripeSubscriptionId;
+    
+    if (stripeSubscriptionId) {
       try {
         const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, { apiVersion: '2026-02-25.clover' as any });
-        const stripeSubRaw = await stripe.subscriptions.retrieve(instructor.stripeSubscriptionId, {
+        const stripeSubRaw = await stripe.subscriptions.retrieve(stripeSubscriptionId, {
           expand: ['items.data.price', 'latest_invoice'],
         });
         const stripeSub = stripeSubRaw as any;
@@ -115,7 +122,7 @@ export async function GET(
         subscriptionTier: instructor.subscriptionTier,
         subscriptionStatus: instructor.subscriptionStatus,
         stripeCustomerId: instructor.stripeCustomerId,
-        stripeSubscriptionId: instructor.stripeSubscriptionId,
+        stripeSubscriptionId: stripeSubscriptionId, // Use active subscription's ID, not Provider.stripeSubscriptionId
         trialEndsAt: instructor.trialEndsAt,
       },
       subscriptions: instructor.subscriptions,
