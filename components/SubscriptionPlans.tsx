@@ -9,6 +9,7 @@ interface SubscriptionPlansProps {
   currentTier: string;
   currentStatus: string;
   providerId: string;
+  hasUsedTrial?: boolean; // SUB-01 fix: prevent trial reset exploit
 }
 
 type DialogType = 'upgrade-trial' | 'downgrade-trial' | 'active-change' | null;
@@ -188,6 +189,7 @@ export default function SubscriptionPlans({
   currentTier,
   currentStatus,
   providerId,
+  hasUsedTrial = false, // SUB-01 fix
 }: SubscriptionPlansProps) {
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>('monthly');
   const [loading, setLoading] = useState(false);
@@ -530,7 +532,11 @@ export default function SubscriptionPlans({
                       ${billingCycle === 'monthly' ? plan!.monthlyPrice : plan!.annualPrice}
                     </span>
                     <span className="text-muted-foreground/60 text-sm">/{billingCycle === 'monthly' ? 'mo' : 'yr'}</span>
-                    <p className="mt-1 text-xs text-muted-foreground">{plan!.trialDays}-day free trial</p>
+                    {!hasUsedTrial ? (
+                      <p className="mt-1 text-xs text-muted-foreground">{plan!.trialDays}-day free trial</p>
+                    ) : (
+                      <p className="mt-1 text-xs text-gray-500">Trial already used</p>
+                    )}
                   </div>
                 )}
 

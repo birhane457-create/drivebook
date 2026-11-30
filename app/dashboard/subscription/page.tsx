@@ -21,6 +21,10 @@ export default async function SubscriptionPage() {
         where: { status: { in: ['TRIAL', 'ACTIVE', 'EXPIRED'] } },
         orderBy: { createdAt: 'desc' },
       },
+      // Check if provider ever had ANY subscription (for trial-used detection)
+      _count: {
+        select: { subscriptions: true },
+      },
     },
   });
 
@@ -193,6 +197,7 @@ export default async function SubscriptionPage() {
           currentTier={instructor.subscriptionTier}
           currentStatus={instructor.subscriptionStatus}
           providerId={instructor.id}
+          hasUsedTrial={instructor._count.subscriptions > 0}
         />
 
         {/* Current Plan Details */}
