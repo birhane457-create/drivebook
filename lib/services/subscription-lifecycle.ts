@@ -118,27 +118,38 @@ export async function createOrReuseTrialSubscription(
   const lockedProvider = await lockProvider(tx, providerId);
 
   // Step 2: Find CURRENT/ELIGIBLE subscription for this Provider
-  // CRITICAL: Use explicit "NOT CANCELLED" predicate to distinguish current from historical
-  // This prevents findFirst from accidentally returning an archived CANCELLED subscription
-  const existingSubscription = await tx.subscription.findFirst({
+  // CRITICAL SECURITY FIX (SUB-01): Check if provider has EVER had a subscription
+  // If ANY subscription exists (including CANCELLED), trial has already been used
+  // This prevents trial reset exploit via tier changes
+  const anyPastSubscription = await tx.subscription.findFirst({
+    where: { providerId: lockedProvider.id },
+    orderBy: { createdAt: 'asc' }, // Oldest first
+  });
+
+  const existingActiveSubscription = await tx.subscription.findFirst({
     where: {
       providerId: lockedProvider.id,
-      status: { not: 'CANCELLED' }, // Current/eligible lifecycle (TRIAL, ACTIVE, PAST_DUE)
+      status: { notIn: ['CANCELLED', 'INCOMPLETE', 'EXPIRED'] },
     },
   });
 
-  if (existingSubscription) {
+  if (existingActiveSubscription) {
     // Current subscription already exists (may be TRIAL awaiting webhook, or ACTIVE if webhook won race)
     logger.info('Reusing existing subscription for Provider', {
       providerId: lockedProvider.id,
-      subscriptionId: existingSubscription.id,
-      status: existingSubscription.status,
-      hasStripeId: !!existingSubscription.stripeSubscriptionId,
+      subscriptionId: existingActiveSubscription.id,
+      status: existingActiveSubscription.status,
+      hasStripeId: !!existingActiveSubscription.stripeSubscriptionId,
     });
-    return existingSubscription;
+    return existingActiveSubscription;
   }
 
-  // Step 3: No current subscription exists - create new TRIAL
+  // Step 3: Check if trial has already been used
+  if (anyPastSubscription) {
+    throw new Error('TRIAL_ALREADY_USED: This provider has already used their trial period');
+  }
+
+  // Step 4: No current subscription exists and trial never used - create new TRIAL
   const trialDays = Number(process.env.BASIC_TRIAL_DAYS) || 14;
   const trialEndsAt = new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000);
 

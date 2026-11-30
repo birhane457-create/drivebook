@@ -109,11 +109,11 @@ export async function POST(req: NextRequest) {
 
     const plan = SUBSCRIPTION_PLANS[tier as keyof typeof SUBSCRIPTION_PLANS];
 
-    // Check if subscription exists
+    // Check if subscription exists (exclude CANCELLED, INCOMPLETE, EXPIRED)
     const existingSubscription = await prisma.subscription.findFirst({
       where: {
         providerId: user.provider?.id,
-        status: { in: ['TRIAL', 'ACTIVE', 'PAST_DUE'] },
+        status: { notIn: ['CANCELLED', 'INCOMPLETE', 'EXPIRED'] },
       },
     });
 
