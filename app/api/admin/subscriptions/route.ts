@@ -39,6 +39,7 @@ export async function GET(req: NextRequest) {
             monthlyAmount: true,
             currentPeriodEnd: true,
             cancelAtPeriodEnd: true,
+            stripeSubscriptionId: true, // Add this to get the actual subscription ID
           },
         },
       }  as any,
@@ -55,7 +56,7 @@ export async function GET(req: NextRequest) {
       subscriptionTier: i.subscriptionTier ?? 'BASIC',
       subscriptionStatus: i.subscriptionStatus ?? 'TRIAL',
       stripeCustomerId: i.stripeCustomerId,
-      stripeSubscriptionId: (i as any).stripeSubscriptionId ?? null,
+      stripeSubscriptionId: i.subscriptions[0]?.stripeSubscriptionId ?? null, // Read from Subscription table, not Provider
       trialEndsAt: i.trialEndsAt?.toISOString() ?? null,
       bookingCount: i._count.bookings,
       monthlyAmount: i.subscriptions[0]?.monthlyAmount ?? null,
