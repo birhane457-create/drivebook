@@ -7,7 +7,7 @@ import { SUBSCRIPTION_PLANS, isTrialExpired, SubscriptionTier } from '@/lib/conf
 import { getCommissionRate } from '@/lib/services/platform-pricing';
 import DashboardPageLayout from '@/components/ui/page-layout'
 
-export default async function SubscriptionPage() {
+export default async function SubscriptionPage({ searchParams }: { searchParams?: { success?: string } }) {
   const session = await getServerSession(authOptions);
 
   if (!session || session!.user!.role !== 'provider') {
@@ -33,6 +33,13 @@ export default async function SubscriptionPage() {
   }
 
   const currentSubscription = instructor.subscriptions[0];
+
+  // isLapsed: provider whose trial ended naturally without ever paying — needs paid checkout path
+  const isLapsed = (instructor as any).subscriptionStatus === 'EXPIRED' && instructor._count.subscriptions > 0;
+
+  // Suppress the read-only banner while Stripe Checkout is processing (?success=true)
+  // The webhook fires seconds later and updates the status; don't alarm the user mid-flight.
+  const checkoutJustCompleted = searchParams?.success === 'true';
   const trialExpired = instructor.trialEndsAt ? isTrialExpired(instructor.trialEndsAt) : false;
   const daysLeftInTrial = instructor.trialEndsAt
     ? Math.max(0, Math.ceil((new Date(instructor.trialEndsAt).getTime() - Date.now()) / (1000 * 60 * 60 * 24)))
@@ -80,22 +87,20 @@ export default async function SubscriptionPage() {
         </div>
 
         {/* EXPIRED — trial ended without payment, or subscription lapsed */}
-        {instructor.subscriptionStatus === 'EXPIRED' && (
+        {instructor.subscriptionStatus === 'EXPIRED' && !checkoutJustCompleted && (
           <div className="mb-8 bg-destructive/10 border-2 border-red-300 rounded-lg p-6">
             <div className="flex items-start gap-3">
               <svg className="h-6 w-6 text-destructive shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
               </svg>
               <div>
-                <h3 className="text-sm font-semibold text-destructive">Your account is in read-only mode</h3>
+                <h3 className="text-sm font-semibold text-destructive">Your trial has ended</h3>
                 <p className="mt-1 text-sm text-destructive">
-                  {currentSubscription?.tier && currentSubscription.tier !== 'BASIC'
-                    ? `You previously selected the ${SUBSCRIPTION_PLANS[currentSubscription.tier as SubscriptionTier]?.name ?? currentSubscription.tier} plan but payment was not completed.`
-                    : 'Your trial has ended and no payment method was added.'}
-                  {' '}Select a plan below and complete checkout to restore full access.
+                  Your free trial ended on {instructor.trialEndsAt ? new Date(instructor.trialEndsAt).toLocaleDateString('en-AU') : 'an earlier date'} and no payment method was added.
+                  {' '}Select a plan below to restore full access.
                 </p>
                 <p className="mt-2 text-xs text-destructive">
-                  Once you subscribe, billing renews automatically each month or year — you only need to do this once.
+                  Once you subscribe, billing renews automatically — you only need to do this once.
                 </p>
               </div>
             </div>
@@ -198,6 +203,7 @@ export default async function SubscriptionPage() {
           currentStatus={instructor.subscriptionStatus}
           providerId={instructor.id}
           hasUsedTrial={instructor._count.subscriptions > 0}
+          isLapsed={isLapsed}
         />
 
         {/* Current Plan Details */}

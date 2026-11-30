@@ -31,12 +31,13 @@ const STATUS_COLOR: Record<string, string> = {
   ACTIVE:    'text-emerald-400',
   TRIAL:     'text-amber-400',
   PAST_DUE:  'text-destructive',
+  EXPIRED:   'text-orange-400',
   CANCELLED: 'text-muted-foreground/60',
   SUSPENDED: 'text-orange-400',
 };
 
 const TIERS   = ['ALL', 'BASIC', 'PRO', 'STUDIO', 'PREMIUM'];
-const STATUSES = ['ALL', 'ACTIVE', 'TRIAL', 'PAST_DUE', 'CANCELLED'];
+const STATUSES = ['ALL', 'ACTIVE', 'TRIAL', 'EXPIRED', 'PAST_DUE', 'CANCELLED'];
 
 export default function AdminSubscriptionsPage() {
   const [rows, setRows] = useState<SubRow[]>([]);
@@ -109,13 +110,14 @@ export default function AdminSubscriptionsPage() {
         </div>
 
         {/* Summary cards */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-6">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-6">
           {[
-            { label: 'Active',   key: 'ACTIVE',   color: 'text-emerald-400',  bg: 'bg-green-900/20 border-green-800' },
-            { label: 'Trial',    key: 'TRIAL',    color: 'text-amber-400',  bg: 'bg-amber-900/20 border-amber-800' },
-            { label: 'Past Due', key: 'PAST_DUE', color: 'text-destructive',    bg: 'bg-red-900/20 border-red-800' },
-            { label: 'Cancelled',key: 'CANCELLED',color: 'text-muted-foreground/60',  bg: 'bg-secondary border-border' },
-            { label: 'Total',    key: 'ALL',      color: 'text-foreground',  bg: 'bg-secondary border-border' },
+            { label: 'Active',   key: 'ACTIVE',   color: 'text-emerald-400',        bg: 'bg-green-900/20 border-green-800' },
+            { label: 'Trial',    key: 'TRIAL',    color: 'text-amber-400',          bg: 'bg-amber-900/20 border-amber-800' },
+            { label: 'Expired',  key: 'EXPIRED',  color: 'text-orange-400',         bg: 'bg-orange-900/20 border-orange-800' },
+            { label: 'Past Due', key: 'PAST_DUE', color: 'text-destructive',        bg: 'bg-red-900/20 border-red-800' },
+            { label: 'Cancelled',key: 'CANCELLED',color: 'text-muted-foreground/60',bg: 'bg-secondary border-border' },
+            { label: 'Total',    key: 'ALL',      color: 'text-foreground',          bg: 'bg-secondary border-border' },
           ].map(({ label, key, color, bg }) => (
             <button
               key={key}

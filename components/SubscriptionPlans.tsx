@@ -10,6 +10,7 @@ interface SubscriptionPlansProps {
   currentStatus: string;
   providerId: string;
   hasUsedTrial?: boolean; // SUB-01 fix: prevent trial reset exploit
+  isLapsed?: boolean;     // Provider whose trial ended without payment — needs paid checkout, not trial
 }
 
 type DialogType = 'upgrade-trial' | 'downgrade-trial' | 'active-change' | null;
@@ -190,6 +191,7 @@ export default function SubscriptionPlans({
   currentStatus,
   providerId,
   hasUsedTrial = false, // SUB-01 fix
+  isLapsed = false,     // trial ended without payment
 }: SubscriptionPlansProps) {
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>('monthly');
   const [loading, setLoading] = useState(false);
@@ -208,8 +210,7 @@ export default function SubscriptionPlans({
     const portalReturn = searchParams.get('portal_return');
 
     if (success === 'true' && paymentAdded === 'true') {
-      // Payment method added — sync subscription state from Stripe immediately
-      // (webhook may not have arrived yet by the time the page loads)
+      // Payment method added (trial provider) — sync subscription state from Stripe immediately
       setSyncing(true);
       const url = new URL(window.location.href);
       url.searchParams.delete('success');
@@ -231,6 +232,26 @@ export default function SubscriptionPlans({
         .catch(() => {
           setSuccessMsg('Payment method added. Your subscription will activate shortly.');
           setTimeout(() => window.location.reload(), 2000);
+        })
+        .finally(() => setSyncing(false));
+    } else if (success === 'true' && !paymentAdded) {
+      // Lapsed provider returning from Stripe Checkout — sync and reload
+      setSyncing(true);
+      const url = new URL(window.location.href);
+      url.searchParams.delete('success');
+      window.history.replaceState({}, '', url.toString());
+
+      fetch('/api/instructor/subscription/sync', { method: 'POST' })
+        .then(r => r.json())
+        .then(data => {
+          setSuccessMsg(data.synced && data.tierChanged
+            ? `Subscription activated — welcome to ${data.tier}!`
+            : 'Subscription activated. Your account is now fully active.');
+          setTimeout(() => window.location.reload(), 2000);
+        })
+        .catch(() => {
+          setSuccessMsg('Subscription activated. Your account will update shortly.');
+          setTimeout(() => window.location.reload(), 3000);
         })
         .finally(() => setSyncing(false));
     } else if (portalReturn === 'true') {
@@ -278,8 +299,11 @@ export default function SubscriptionPlans({
     } else if (isActive || isPastDue) {
       // Active paid: route to Stripe Billing Portal
       setDialog({ type: 'active-change', targetTier: tier });
+    } else if (isLapsed) {
+      // Lapsed provider: trial already used — go straight to paid Stripe Checkout
+      executeLapsedCheckout(tier);
     } else {
-      // No subscription yet: start trial
+      // Brand-new provider: start trial
       executeTrialStart(tier);
     }
   };
@@ -299,6 +323,26 @@ export default function SubscriptionPlans({
         else { setSuccessMsg(data.message || 'Trial started!'); setTimeout(() => window.location.reload(), 1500); }
       } else {
         setErrorMsg(data.error || 'Failed to start trial');
+      }
+    } catch { setErrorMsg('Something went wrong. Please try again.'); }
+    finally { setLoading(false); }
+  };
+
+  // Lapsed providers: trial already used — POST sends them to paid Stripe Checkout
+  const executeLapsedCheckout = async (tier: string) => {
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const res = await fetch('/api/instructor/subscription', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tier, billingCycle }),
+      });
+      const data = await res.json();
+      if (res.ok && data.checkoutUrl) {
+        window.location.href = data.checkoutUrl;
+      } else {
+        setErrorMsg(data.error || 'Failed to start checkout. Please try again.');
       }
     } catch { setErrorMsg('Something went wrong. Please try again.'); }
     finally { setLoading(false); }
@@ -390,6 +434,7 @@ export default function SubscriptionPlans({
     if (currentTier === tier && isOnTrial) return 'Current Plan (Trial)';
     if (isActive || isPastDue) return isUpgrade(currentTier, tier) ? 'Upgrade' : 'Downgrade';
     if (isOnTrial) return isUpgrade(currentTier, tier) ? 'Upgrade' : 'Downgrade';
+    if (isLapsed) return 'Subscribe Now';
     return 'Start Free Trial';
   };
 
@@ -534,6 +579,8 @@ export default function SubscriptionPlans({
                     <span className="text-muted-foreground/60 text-sm">/{billingCycle === 'monthly' ? 'mo' : 'yr'}</span>
                     {!hasUsedTrial ? (
                       <p className="mt-1 text-xs text-muted-foreground">{plan!.trialDays}-day free trial</p>
+                    ) : isLapsed ? (
+                      <p className="mt-1 text-xs text-gray-500">No free trial</p>
                     ) : (
                       <p className="mt-1 text-xs text-gray-500">Trial already used</p>
                     )}

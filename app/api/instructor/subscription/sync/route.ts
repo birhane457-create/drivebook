@@ -49,18 +49,34 @@ export async function POST(req: NextRequest) {
     const instructor = (user as any).provider;
     const activeSubscription = instructor.subscriptions[0];
 
-    // Nothing to sync if no Stripe subscription exists
-    if (!activeSubscription?.stripeSubscriptionId) {
-      return NextResponse.json({ synced: false, reason: 'No Stripe subscription to sync' });
-    }
-
     const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
       apiVersion: '2026-01-28.clover' as any,
     });
 
+    let stripeSubId: string | null = activeSubscription?.stripeSubscriptionId ?? null;
+
+    // Lapsed provider path: no active DB subscription row yet (webhook not arrived),
+    // but they just completed Stripe Checkout. Look up the live subscription by customer ID.
+    if (!stripeSubId && instructor.stripeCustomerId) {
+      const customerSubs = await stripe.subscriptions.list({
+        customer: instructor.stripeCustomerId,
+        status: 'active',
+        limit: 1,
+        expand: ['data.items.data.price'],
+      });
+      if (customerSubs.data.length > 0) {
+        stripeSubId = customerSubs.data[0].id;
+      }
+    }
+
+    // Nothing to sync if still no Stripe subscription found
+    if (!stripeSubId) {
+      return NextResponse.json({ synced: false, reason: 'No Stripe subscription to sync' });
+    }
+
     // Fetch live subscription from Stripe
     const stripeSub = await stripe.subscriptions.retrieve(
-      activeSubscription.stripeSubscriptionId,
+      stripeSubId,
       { expand: ['items.data.price'] }
     ) as any;
 
@@ -169,7 +185,7 @@ export async function POST(req: NextRequest) {
       // If A is absent from the post-lock set, do NOT fall back to B. Return a reconciliation
       // result so the caller can re-sync after the concurrent operation settles.
       const lockedSubscription = currentSubscriptions.find(
-        s => (s as any).stripeSubscriptionId === activeSubscription.stripeSubscriptionId
+        s => (s as any).stripeSubscriptionId === stripeSubId
       ) ?? null;
 
       if (!lockedSubscription) {

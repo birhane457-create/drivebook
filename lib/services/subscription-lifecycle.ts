@@ -558,6 +558,16 @@ export async function processSubscriptionEvent(
       data: updateData,
     });
 
+    // Sync Provider status/tier to match the updated subscription
+    await tx.provider.update({
+      where: { id: provider.id },
+      data: {
+        subscriptionStatus: newStatus as any,
+        subscriptionTier: (updateData.tier ?? targetSubscription.tier) as any,
+        stripeCustomerId: stripeCustomerId,
+      },
+    });
+
     logger.info('Subscription updated', {
       subscriptionId: targetSubscription.id,
       stripeSubscriptionId,
@@ -582,7 +592,7 @@ export async function processSubscriptionEvent(
 
     const newSubscription = await tx.subscription.create({
       data: {
-        providerId: provider.id, // ← Explicit: uses locked Provider's ID
+        providerId: provider.id,
         stripeSubscriptionId: subscription.id,
         stripeCustomerId: subscription.customer as string,
         tier,
@@ -594,6 +604,16 @@ export async function processSubscriptionEvent(
         lastWebhookEventId: event.id,
         lastWebhookEventTimestamp: event.created,
         cancelledAt: newStatus === 'CANCELLED' ? new Date() : null,
+      },
+    });
+
+    // Sync Provider status/tier to match the newly created subscription
+    await tx.provider.update({
+      where: { id: provider.id },
+      data: {
+        subscriptionStatus: newStatus as any,
+        subscriptionTier: tier as any,
+        stripeCustomerId: subscription.customer as string,
       },
     });
 
