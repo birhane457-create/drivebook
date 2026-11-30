@@ -35,11 +35,21 @@ function stripeTimestampToIso(timestamp: number | null | undefined): string | nu
 }
 
 /**
- * Helper: Extract currentPeriodEnd from Stripe subscription object
+ * Helper: Extract currentPeriodEnd from Stripe subscription object.
+ * Stripe guarantees current_period_end on the subscription root for most API
+ * versions, but some older serialisations (and subscription items) carry it
+ * on items.data[0].current_period_end instead. Check the item first so we
+ * never return null when the value is present but just in a different field.
  * @param stripeSub - Stripe subscription object (any shape)
  * @returns Unix timestamp (seconds) or null
  */
 function getStripePeriodEnd(stripeSub: any): number | null {
+  // Prefer the per-item period end (subscription items API)
+  const itemPeriodEnd = stripeSub?.items?.data?.[0]?.current_period_end;
+  if (itemPeriodEnd && typeof itemPeriodEnd === 'number' && itemPeriodEnd > 0) {
+    return itemPeriodEnd;
+  }
+  // Fall back to the top-level field (older API versions / compatibility)
   const periodEnd = stripeSub?.current_period_end;
   if (!periodEnd || typeof periodEnd !== 'number' || periodEnd <= 0) return null;
   return periodEnd;
@@ -111,7 +121,7 @@ export async function GET(
           status: stripeSub.status,
           currentPeriodEnd: stripeTimestampToIso(getStripePeriodEnd(stripeSub)),
           cancelAtPeriodEnd: stripeSub.cancel_at_period_end,
-          trialEnd: stripeSub.trial_end ? new Date(stripeSub.trial_end * 1000).toISOString() : null,
+          trialEnd: stripeTimestampToIso(stripeSub.trial_end),
           priceId: stripeSub.items?.data?.[0]?.price?.id,
           amount: (stripeSub.items?.data?.[0]?.price?.unit_amount ?? 0) / 100,
           interval: stripeSub.items?.data?.[0]?.price?.recurring?.interval,
