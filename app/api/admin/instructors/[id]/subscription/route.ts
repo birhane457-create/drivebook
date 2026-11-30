@@ -25,9 +25,10 @@ export const dynamic = 'force-dynamic';
  */
 function stripeTimestampToIso(timestamp: number | null | undefined): string | null {
   if (!timestamp || typeof timestamp !== 'number' || timestamp <= 0) return null;
+  if (!Number.isFinite(timestamp)) return null;  // rejects Infinity / -Infinity / NaN-as-number
   try {
     const date = new Date(timestamp * 1000);
-    if (isNaN(date.getTime())) return null;
+    if (!Number.isFinite(date.getTime())) return null;  // rejects Infinity ms result
     return date.toISOString();
   } catch {
     return null;
@@ -46,12 +47,12 @@ function stripeTimestampToIso(timestamp: number | null | undefined): string | nu
 function getStripePeriodEnd(stripeSub: any): number | null {
   // Prefer the per-item period end (subscription items API)
   const itemPeriodEnd = stripeSub?.items?.data?.[0]?.current_period_end;
-  if (itemPeriodEnd && typeof itemPeriodEnd === 'number' && itemPeriodEnd > 0) {
+  if (itemPeriodEnd && typeof itemPeriodEnd === 'number' && itemPeriodEnd > 0 && Number.isFinite(itemPeriodEnd)) {
     return itemPeriodEnd;
   }
   // Fall back to the top-level field (older API versions / compatibility)
   const periodEnd = stripeSub?.current_period_end;
-  if (!periodEnd || typeof periodEnd !== 'number' || periodEnd <= 0) return null;
+  if (!periodEnd || typeof periodEnd !== 'number' || periodEnd <= 0 || !Number.isFinite(periodEnd)) return null;
   return periodEnd;
 }
 
