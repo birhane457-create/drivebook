@@ -330,7 +330,61 @@ export async function POST(req: NextRequest) {
           : `Switched to ${plan.name} plan`,
       });
     } else {
-      // SUB-06-A Writer #4: First-ever subscription â€” use lifecycle helper
+      // No active subscription. Determine whether this is a brand-new provider
+      // (trial eligible) or a lapsed provider (trial already consumed - needs paid checkout).
+      const anyPastSubscription = await prisma.subscription.findFirst({
+        where: { providerId: user.provider!.id },
+        orderBy: { createdAt: 'asc' },
+      });
+
+      if (anyPastSubscription) {
+        // Lapsed provider: trial already used - go straight to paid Stripe Checkout.
+        // These providers trialled, never paid, and their trial expired naturally.
+        // Sending them through createOrReuseTrialSubscription throws TRIAL_ALREADY_USED
+        // and permanently blocks them from subscribing.
+        const Stripe = require('stripe');
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
+          apiVersion: '2026-01-28.clover',
+        });
+
+        const priceId = getStripePriceId(tier as any, billingCycle);
+
+        // Get or create Stripe customer
+        let customerId = user.provider!.stripeCustomerId;
+        if (!customerId) {
+          const customer = await stripe.customers.create({
+            email: user.email,
+            name: user.provider!.name || user.name || undefined,
+            metadata: { providerId: user.provider!.id },
+          });
+          customerId = customer.id;
+          await prisma.provider.update({
+            where: { id: user.provider!.id },
+            data: { stripeCustomerId: customerId },
+          });
+        }
+
+        const checkoutSession = await stripe.checkout.sessions.create({
+          customer: customerId,
+          line_items: [{ price: priceId, quantity: 1 }],
+          mode: 'subscription',
+          success_url: `${getAppUrl()}/dashboard/subscription?success=true`,
+          cancel_url: `${getAppUrl()}/dashboard/subscription?cancelled=true`,
+          metadata: { providerId: user.provider!.id, tier, billingCycle },
+          subscription_data: {
+            metadata: { providerId: user.provider!.id, tier, billingCycle },
+          },
+        });
+
+        return NextResponse.json({
+          success: true,
+          checkoutUrl: checkoutSession.url,
+          message: 'Redirecting to payment setup...',
+        });
+      }
+
+      // Brand-new provider: no prior subscription - start trial.
+      // SUB-06-A Writer #4: First-ever subscription - use lifecycle helper
       // This implements Provider-first locking (Provider FOR UPDATE â†’ subscription FOR UPDATE)
       const subscription = await prisma.$transaction(async (tx) => {
         const sub = await createOrReuseTrialSubscription(tx, user.provider!.id);
