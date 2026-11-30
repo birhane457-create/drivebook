@@ -259,7 +259,7 @@ export async function POST(
             data: {
               subscriptionTier: tier as any,
               subscriptionStatus: normalStatus as any,
-              trialEndsAt: stripeSub.trial_end ? stripeTimestampToIso(stripeSub.trial_end) ? new Date(stripeTimestampToIso(stripeSub.trial_end)!) : null,
+              trialEndsAt: stripeTimestampToIso(stripeSub.trial_end) ? new Date(stripeTimestampToIso(stripeSub.trial_end)!) : null,
               stripeCustomerId: stripeSub.customer as string,
               ...(plan && { maxProviders: (plan.limits as any).providers ?? (plan.limits as any).providers }),
             } as any,
