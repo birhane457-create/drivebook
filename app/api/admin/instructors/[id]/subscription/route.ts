@@ -18,6 +18,27 @@ import Stripe from 'stripe';
 
 export const dynamic = 'force-dynamic';
 
+// Helper: Safely convert Stripe timestamp to ISO string
+function stripeTimestampToIso(timestamp: number | null | undefined): string | null {
+  if (!timestamp || typeof timestamp !== 'number') return null;
+  try {
+    const date = new Date(timestamp * 1000);
+    return isNaN(date.getTime()) ? null : date.toISOString();
+  } catch {
+    return null;
+  }
+}
+
+// Helper: Get billing period end from Stripe subscription (checks multiple sources)
+function getStripePeriodEnd(stripeSub: any): number | null {
+  // Try subscription item first (more reliable for updated subscriptions)
+  const itemPeriodEnd = stripeSub.items?.data?.[0]?.current_period_end;
+  if (itemPeriodEnd) return itemPeriodEnd;
+  
+  // Fallback to top-level field
+  return stripeSub.current_period_end || null;
+}
+
 export async function GET(
   req: NextRequest,
   { params }: { params: { id: string } }
@@ -79,12 +100,20 @@ export async function GET(
           expand: ['items.data.price', 'latest_invoice'],
         });
         const stripeSub = stripeSubRaw as any;
+        
+        // Safe date conversion with fallback
+        const periodEnd = stripeTimestampToIso(getStripePeriodEnd(stripeSub));
+        const trialEnd = stripeTimestampToIso(stripeSub.trial_end);
+        const invoiceCreated = stripeSub.latest_invoice 
+          ? stripeTimestampToIso((stripeSub.latest_invoice as any).created)
+          : null;
+        
         stripeData = {
           id: stripeSub.id,
           status: stripeSub.status,
-          currentPeriodEnd: new Date(stripeSub.current_period_end * 1000).toISOString(),
+          currentPeriodEnd: periodEnd || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
           cancelAtPeriodEnd: stripeSub.cancel_at_period_end,
-          trialEnd: stripeSub.trial_end ? new Date(stripeSub.trial_end * 1000).toISOString() : null,
+          trialEnd: trialEnd,
           priceId: stripeSub.items?.data?.[0]?.price?.id,
           amount: (stripeSub.items?.data?.[0]?.price?.unit_amount ?? 0) / 100,
           interval: stripeSub.items?.data?.[0]?.price?.recurring?.interval,
@@ -94,10 +123,11 @@ export async function GET(
                 id: (stripeSub.latest_invoice as any).id,
                 status: (stripeSub.latest_invoice as any).status,
                 amountPaid: ((stripeSub.latest_invoice as any).amount_paid ?? 0) / 100,
-                created: new Date((stripeSub.latest_invoice as any).created * 1000).toISOString(),
+                created: invoiceCreated || new Date().toISOString(),
                 hostedUrl: (stripeSub.latest_invoice as any).hosted_invoice_url,
               }
             : null,
+        };
         };
       } catch (err: any) {
         stripeError = err.message ?? 'Failed to fetch Stripe data';
