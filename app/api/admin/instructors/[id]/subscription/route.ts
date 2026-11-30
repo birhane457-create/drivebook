@@ -18,6 +18,33 @@ import Stripe from 'stripe';
 
 export const dynamic = 'force-dynamic';
 
+/**
+ * Helper: Safely convert Stripe Unix timestamp to ISO 8601 string
+ * @param timestamp - Stripe timestamp (seconds since epoch) or null/undefined
+ * @returns ISO 8601 string or null
+ */
+function stripeTimestampToIso(timestamp: number | null | undefined): string | null {
+  if (!timestamp || typeof timestamp !== 'number' || timestamp <= 0) return null;
+  try {
+    const date = new Date(timestamp * 1000);
+    if (isNaN(date.getTime())) return null;
+    return date.toISOString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Helper: Extract currentPeriodEnd from Stripe subscription object
+ * @param stripeSub - Stripe subscription object (any shape)
+ * @returns Unix timestamp (seconds) or null
+ */
+function getStripePeriodEnd(stripeSub: any): number | null {
+  const periodEnd = stripeSub?.current_period_end;
+  if (!periodEnd || typeof periodEnd !== 'number' || periodEnd <= 0) return null;
+  return periodEnd;
+}
+
 export async function GET(
   req: NextRequest,
   { params }: { params: { id: string } }
@@ -70,7 +97,7 @@ export async function GET(
     // Fetch live Stripe data if subscription ID exists
     let stripeData: any = null;
     let stripeError: string | null = null;
-    const stripeSubscriptionId = activeSubscription?.stripeSubscriptionId || instructor.stripeSubscriptionId;
+    const stripeSubscriptionId = activeSubscription?.stripeSubscriptionId ?? null;
     
     if (stripeSubscriptionId) {
       try {
@@ -82,7 +109,7 @@ export async function GET(
         stripeData = {
           id: stripeSub.id,
           status: stripeSub.status,
-          currentPeriodEnd: new Date(stripeSub.current_period_end * 1000).toISOString(),
+          currentPeriodEnd: stripeTimestampToIso(getStripePeriodEnd(stripeSub)),
           cancelAtPeriodEnd: stripeSub.cancel_at_period_end,
           trialEnd: stripeSub.trial_end ? new Date(stripeSub.trial_end * 1000).toISOString() : null,
           priceId: stripeSub.items?.data?.[0]?.price?.id,
@@ -94,14 +121,14 @@ export async function GET(
                 id: (stripeSub.latest_invoice as any).id,
                 status: (stripeSub.latest_invoice as any).status,
                 amountPaid: ((stripeSub.latest_invoice as any).amount_paid ?? 0) / 100,
-                created: new Date((stripeSub.latest_invoice as any).created * 1000).toISOString(),
+                created: stripeTimestampToIso((stripeSub.latest_invoice as any).created),
                 hostedUrl: (stripeSub.latest_invoice as any).hosted_invoice_url,
               }
             : null,
         };
       } catch (err: any) {
         stripeError = err.message ?? 'Failed to fetch Stripe data';
-        logger.error(`Admin sub GET: Stripe fetch failed for ${instructor.stripeSubscriptionId}`, { error: err.message });
+        logger.error(`Admin sub GET: Stripe fetch failed for ${stripeSubscriptionId}`, { error: err.message });
       }
     }
 
@@ -156,22 +183,24 @@ export async function POST(
           where: { id: params.id },
           select: { 
             id: true,
-            stripeSubscriptionId: true,
             subscriptions: { 
               where: { status: { in: ['ACTIVE', 'TRIAL', 'PAST_DUE'] } }, 
               orderBy: { createdAt: 'desc' }, 
-              take: 1 
+              take: 1,
+              select: { id: true, stripeSubscriptionId: true, providerId: true }
             } 
           },
         }  as any) as any;
 
-        if (!instructor?.stripeSubscriptionId) {
+        const syncSubscription = instructor?.subscriptions?.[0] ?? null;
+        const syncStripeSubscriptionId = syncSubscription?.stripeSubscriptionId ?? null;
+        if (!syncSubscription || !syncStripeSubscriptionId) {
           return NextResponse.json({ error: 'No Stripe subscription ID on record â€” cannot sync' }, { status: 400 });
         }
 
         // Step 1: Fetch live Stripe state (outside transaction - immutable Stripe identity)
         const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, { apiVersion: '2026-02-25.clover' as any });
-        const stripeSub = await stripe.subscriptions.retrieve(instructor.stripeSubscriptionId, {
+        const stripeSub = await stripe.subscriptions.retrieve(syncStripeSubscriptionId, {
           expand: ['items.data.price'],
         }) as any;
 
@@ -234,7 +263,7 @@ export async function POST(
           // Applying A's Stripe state to B would corrupt B's lifecycle identity.
           // If A is absent from the post-lock set, do NOT fall back to B.
           const lockedSubscription = currentSubscriptions.find(
-            s => (s as any).stripeSubscriptionId === instructor.stripeSubscriptionId
+            s => (s as any).stripeSubscriptionId === syncStripeSubscriptionId
           ) ?? null;
 
           if (!lockedSubscription && currentSubscriptions.length > 0) {
@@ -242,7 +271,7 @@ export async function POST(
             // A concurrent operation replaced it. Do not mutate. Throw so the caller sees a
             // clear reconciliation failure rather than silently writing stale state.
             throw new Error(
-              `TOCTOU: Stripe subscription ${instructor.stripeSubscriptionId} is no longer the current subscription for provider ${lockedProvider.id} â€” a concurrent operation replaced it. Admin should re-sync after the concurrent operation settles.`
+              `TOCTOU: Stripe subscription ${syncStripeSubscriptionId} is no longer the current subscription for provider ${lockedProvider.id} â€” a concurrent operation replaced it. Admin should re-sync after the concurrent operation settles.`
             );
           }
 
@@ -257,7 +286,7 @@ export async function POST(
             data: {
               subscriptionTier: tier as any,
               subscriptionStatus: normalStatus as any,
-              trialEndsAt: stripeSub.trial_end ? new Date(stripeSub.trial_end * 1000) : null,
+              trialEndsAt: stripeTimestampToIso(stripeSub.trial_end) ? new Date(stripeTimestampToIso(stripeSub.trial_end)!) : null,
               stripeCustomerId: stripeSub.customer as string,
               ...(plan && { maxProviders: (plan.limits as any).providers ?? (plan.limits as any).providers }),
             } as any,
@@ -270,8 +299,8 @@ export async function POST(
               data: {
                 tier: tier as any,
                 status: normalStatus as any,
-                stripeSubscriptionId: instructor.stripeSubscriptionId,
-                currentPeriodEnd: new Date(stripeSub.current_period_end * 1000),
+                stripeSubscriptionId: syncStripeSubscriptionId,
+                currentPeriodEnd: getStripePeriodEnd(stripeSub) ? new Date(getStripePeriodEnd(stripeSub)! * 1000) : lockedSubscription.currentPeriodEnd,
                 cancelAtPeriodEnd: stripeSub.cancel_at_period_end,
               },
             });
@@ -283,7 +312,7 @@ export async function POST(
             actorId:    session!.user.id!,
             actorRole:  'ADMIN',
             targetType: 'TRANSACTION',
-            targetId:   instructor.stripeSubscriptionId ?? params.id,
+            targetId:   syncStripeSubscriptionId ?? params.id,
             metadata:   { adminAction: 'force_sync', adminEmail, tier, status: normalStatus, reason },
           });
         }, { timeout: 30000 });
@@ -382,10 +411,21 @@ export async function POST(
       case 'cancel': {
         const instructorForCancel = await prisma.provider.findUnique({
           where: { id: params.id },
-          select: { id: true, stripeSubscriptionId: true },
+          select: { 
+            id: true,
+            subscriptions: { 
+              where: { status: { in: ['ACTIVE', 'TRIAL', 'PAST_DUE'] } }, 
+              orderBy: { createdAt: 'desc' }, 
+              take: 1,
+              select: { stripeSubscriptionId: true }
+            } 
+          },
         }  as any) as any;
 
-        if (!instructorForCancel?.stripeSubscriptionId) {
+        const activeSubscriptionForCancel = instructorForCancel?.subscriptions?.[0] ?? null;
+        const cancelStripeSubId = activeSubscriptionForCancel?.stripeSubscriptionId ?? null;
+
+        if (!cancelStripeSubId) {
           // No Stripe sub â€” delegate to cancelSubscription service (handles local-only path)
           const { cancelSubscription } = await import('@/lib/services/subscription-cancel');
           await cancelSubscription({
@@ -412,7 +452,7 @@ export async function POST(
           actorId:    session!.user.id!,
           actorRole:  'ADMIN',
           targetType: 'TRANSACTION',
-          targetId:   instructorForCancel.stripeSubscriptionId ?? params.id,
+          targetId:   cancelStripeSubId ?? params.id,
           metadata:   { adminAction: 'cancel_at_period_end', adminEmail, reason },
         });
 
@@ -423,10 +463,21 @@ export async function POST(
       case 'cancel_immediately': {
         const instructorForImmediateCancel = await prisma.provider.findUnique({
           where: { id: params.id },
-          select: { id: true, stripeSubscriptionId: true },
+          select: { 
+            id: true,
+            subscriptions: { 
+              where: { status: { in: ['ACTIVE', 'TRIAL', 'PAST_DUE'] } }, 
+              orderBy: { createdAt: 'desc' }, 
+              take: 1,
+              select: { stripeSubscriptionId: true }
+            } 
+          },
         }  as any) as any;
 
-        if (!instructorForImmediateCancel?.stripeSubscriptionId) {
+        const activeSubscriptionForImmediateCancel = instructorForImmediateCancel?.subscriptions?.[0] ?? null;
+        const immediateCancelStripeSubId = activeSubscriptionForImmediateCancel?.stripeSubscriptionId ?? null;
+
+        if (!immediateCancelStripeSubId) {
           return NextResponse.json({ error: 'No Stripe subscription found' }, { status: 400 });
         }
 
@@ -447,7 +498,7 @@ export async function POST(
           actorId:    session!.user.id!,
           actorRole:  'ADMIN',
           targetType: 'TRANSACTION',
-          targetId:   instructorForImmediateCancel.stripeSubscriptionId ?? params.id,
+          targetId:   immediateCancelStripeSubId ?? params.id,
           metadata:   { adminAction: 'cancel_immediately', adminEmail, reason },
         });
 
