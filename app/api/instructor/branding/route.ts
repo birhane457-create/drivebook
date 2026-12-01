@@ -211,7 +211,11 @@ export async function PUT(req: NextRequest) {
             brandColorSecondary: brandColorSecondary || null,
             showBrandingOnBookingPage: showBrandingOnBookingPage === true,
             ...(slugIsBeingChanged && { customSlug: customSlug || null }),
-            ...(customDomain !== undefined && {
+            // V-06/reset guard: only touch the domain fields when the domain is
+            // actually CHANGING. Previously every branding save that included the
+            // same customDomain reset domainVerified to false — wiping a verified
+            // domain and making the custom-domain page 404.
+            ...(customDomain !== undefined && customDomain !== (instructor.customDomain ?? null) && {
               customDomain: customDomain || null,
               domainVerified: false,
               domainVerifiedAt: null,
