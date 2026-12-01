@@ -4,6 +4,7 @@ import { validateMobileToken } from '@/lib/mobile-auth';
 import { prisma } from '@/lib/prisma';
 import { getDisplayName } from '@/lib/utils/account';
 import { toBookingDurationMinutes } from '@/lib/utils/booking-duration';
+import { DEFAULT_TIMEZONE, getLocalDateKey, formatLocalTime } from '@/lib/utils/timezone';
 
 
 export const dynamic = 'force-dynamic';
@@ -49,6 +50,7 @@ export async function GET(req: NextRequest) {
             subscriptionTier: true,
             phone: true,
             profileImage: true,
+            timezone: true,
             averageRating: true,
             totalReviews: true,
           },
@@ -104,12 +106,13 @@ export async function GET(req: NextRequest) {
         ? reviews.reduce((sum: number, r: { rating: number }) => sum + r.rating, 0) / reviews.length
         : 0;
 
-    // Format upcoming lessons
+    // Format upcoming lessons — times in the provider's timezone (raw UTC
+    // slicing previously showed UTC times, 8h off in Perth)
     const formattedLessons = upcomingBookings.map((booking: typeof upcomingBookings[number]) => ({
       id: booking.id,
       instructorName: getDisplayName(booking.provider),
-      date: booking.startTime.toISOString().split('T')[0],
-      time: booking.startTime.toISOString().split('T')[1].substring(0, 5),
+      date: getLocalDateKey(booking.startTime, booking.provider?.timezone || DEFAULT_TIMEZONE),
+      time: formatLocalTime(booking.startTime, booking.provider?.timezone || DEFAULT_TIMEZONE),
       location: booking.pickupAddress || 'Location TBD',
       duration: toBookingDurationMinutes(booking.duration, booking.createdBy, booking.bookingType),
     }));

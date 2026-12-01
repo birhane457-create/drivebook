@@ -32,6 +32,7 @@ interface Booking {
   id: string;
   date: string;
   time: string;
+  startAt?: string | null;      // raw UTC ISO — rendered in the viewer's local timezone
   duration: number;
   price: number | string;  // Prisma Decimal serialises as string
   status: string;
@@ -667,11 +668,15 @@ export default function ClientDashboard() {
                               <div className="flex items-center gap-4 mt-2 text-sm text-muted-foreground">
                                 <span className="flex items-center gap-1">
                                   <Calendar className="w-4 h-4" />
-                                  {new Date(booking.date).toLocaleDateString()}
+                                  {booking.startAt
+                                    ? new Date(booking.startAt).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' })
+                                    : new Date(booking.date).toLocaleDateString()}
                                 </span>
                                 <span className="flex items-center gap-1">
                                   <Clock className="w-4 h-4" />
-                                  {booking.time}
+                                  {booking.startAt
+                                    ? new Date(booking.startAt).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit', hour12: true })
+                                    : booking.time}
                                 </span>
                                 <span className="flex items-center gap-1">
                                   <BookOpen className="w-4 h-4" />
@@ -773,11 +778,15 @@ export default function ClientDashboard() {
                               <div className="flex items-center gap-4 mt-2 text-sm text-muted-foreground">
                                 <span className="flex items-center gap-1">
                                   <Calendar className="w-4 h-4" />
-                                  {new Date(booking.date).toLocaleDateString()}
+                                  {booking.startAt
+                                    ? new Date(booking.startAt).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' })
+                                    : new Date(booking.date).toLocaleDateString()}
                                 </span>
                                 <span className="flex items-center gap-1">
                                   <Clock className="w-4 h-4" />
-                                  {booking.time}
+                                  {booking.startAt
+                                    ? new Date(booking.startAt).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit', hour12: true })
+                                    : booking.time}
                                 </span>
                                 <span className="flex items-center gap-1">
                                   <BookOpen className="w-4 h-4" />
