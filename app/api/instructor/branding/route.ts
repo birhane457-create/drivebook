@@ -78,7 +78,9 @@ export async function PUT(req: NextRequest) {
       where: session!.user!.providerId
         ? { id: session!.user!.providerId }
         : { userId: session!.user!.id },
-      select: { id: true, subscriptionTier: true, subscriptionStatus: true, trialEndsAt: true },
+      // customDomain/domainVerified needed for the Vercel detach logic after
+      // the transaction: the OLD domain must be known before the update overwrites it.
+      select: { id: true, subscriptionTier: true, subscriptionStatus: true, trialEndsAt: true, customDomain: true, domainVerified: true },
     });
 
     if (!instructor) {
