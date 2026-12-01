@@ -25,8 +25,15 @@ async function loadFromDB(businessId?: string, providerId?: string): Promise<Bus
   try {
     let bizId = businessId
     if (!bizId && providerId) {
-      // Derive the deterministic business ID used in the migration script
-      bizId = `biz_${providerId}`
+      // WLA-014 v4 business identity resolution:
+      //   1. Provider.businessId (explicit FK — canonical, used by ALL newer records)
+      //   2. biz_${providerId}   (legacy convention — pre-migration records only)
+      // Previously this ONLY used the biz_ convention, so any provider whose
+      // Business record was created by upsertBusinessBranding (independent cuid
+      // + Provider.businessId FK) resolved to a non-existent biz_ ID → null →
+      // template fallback → saved BusinessBranding colours were never read.
+      const { resolveBusinessId } = await import('@/lib/branding/resolution')
+      bizId = (await resolveBusinessId(providerId)) ?? undefined
     }
     if (!bizId) return null
 
@@ -187,7 +194,7 @@ function assembleConfig(
  *   1. DB lookup — Business tables populated by migrate-business-config.ts
  *   2. Driving template fallback (Phase 1 compatibility)
  *
- * @param options.providerId  Provider (Instructor) ID — derives businessId as `biz_{providerId}`
+ * @param options.providerId  Provider (Instructor) ID — resolves businessId via Provider.businessId FK, then biz_{providerId} legacy fallback
  * @param options.businessId  Direct Business record ID
  */
 export async function getBusinessConfig(
