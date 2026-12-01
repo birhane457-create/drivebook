@@ -243,9 +243,12 @@ export default async function CustomDomainPage({
       const websiteData = await fetchProviderWebsiteData(slug, rootDomain);
       if (websiteData) {
         const { config } = websiteData;
+        // Use the same isCustomised gate as the subdomain page so both surfaces
+        // route to the same renderer for the same provider configuration.
         const isCustomised =
           config.terminology.provider !== 'provider' ||
-          config.terminology.booking !== 'Lesson';
+          config.terminology.booking !== 'Lesson' ||
+          (config.services.length > 0 && config.services.some((s: any) => !s.name.toLowerCase().includes('lesson')));
         if (isCustomised) {
           return (
             <BusinessWebsitePage {...websiteData} canonicalUrl={`https://${customDomain}`} />
