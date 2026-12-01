@@ -375,6 +375,11 @@ export default async function DashboardPage() {
         providerId: resolvedProviderId,
         startTime: { gte: startOfToday, lte: endOfToday },
         deletedAt: null,
+        // Only real bookings belong on Today's Schedule. EXPIRED (unpaid
+        // abandoned holds) and CANCELLED must not appear — previously every
+        // status was shown, so an expired payment hold from days ago still
+        // rendered on the instructor's schedule for its (never-paid) slot.
+        status: { in: ['CONFIRMED', 'COMPLETED', 'NO_SHOW'] },
       } as any,
       select: {
         id: true, startTime: true, endTime: true, duration: true, status: true,
