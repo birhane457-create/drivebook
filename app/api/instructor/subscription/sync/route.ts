@@ -16,6 +16,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { SUBSCRIPTION_PLANS } from '@/lib/config/subscriptions';
+import { readStripePeriodEnd, readStripePeriodStart } from '@/lib/utils/stripe-dates';
 import Stripe from 'stripe';
 
 export const dynamic = 'force-dynamic';
@@ -102,15 +103,17 @@ export async function POST(req: NextRequest) {
 
     const plan = SUBSCRIPTION_PLANS[tier as keyof typeof SUBSCRIPTION_PLANS];
 
-    // Normalize Stripe status
+    // Normalize Stripe status to the DB enum (same mapping as the lifecycle writer)
     const normalizeStatus = (s: string): string => {
       const upper = s.toUpperCase();
-      return upper === 'CANCELED' ? 'CANCELLED' : upper;
+      if (upper === 'CANCELED') return 'CANCELLED';
+      if (upper === 'TRIALING') return 'TRIAL';   // access validator expects TRIAL, not TRIALING
+      return upper;
     };
 
     const stripeStatus = normalizeStatus(stripeSub.status);
-    const currentPeriodEnd = new Date(stripeSub.current_period_end * 1000);
-    const currentPeriodStart = new Date(stripeSub.current_period_start * 1000);
+    const currentPeriodEnd = readStripePeriodEnd(stripeSub) ?? new Date();
+    const currentPeriodStart = readStripePeriodStart(stripeSub) ?? new Date();
     const trialEnd = stripeSub.trial_end ? new Date(stripeSub.trial_end * 1000) : null;
     const monthlyAmount = stripeSub.items.data[0].price.unit_amount! / 100;
     const billingCycle = stripeSub.items.data[0].price.recurring?.interval === 'year' ? 'annual' : 'monthly';
@@ -155,13 +158,16 @@ export async function POST(req: NextRequest) {
         throw new Error('Provider not found during sync');
       }
 
-      // Step 2: Lock ALL current/eligible subscriptions FOR UPDATE (Rev7: full inventory)
-      // CRITICAL: Must lock the complete set, not just the pre-transaction snapshot.
-      // The pre-transaction activeSubscription read can become stale while Stripe is queried.
+      // Step 2: Lock ALL current subscriptions FOR UPDATE (Rev7: full inventory)
+      // Uses the SHARED definition (CURRENT_SUBSCRIPTION_STATUSES): TRIAL, ACTIVE,
+      // PAST_DUE. EXPIRED/CANCELLED history never enters the current set, so a
+      // lapsed provider's EXPIRED row cannot block this sync.
+      const { Prisma } = await import('@prisma/client');
+      const { CURRENT_SUBSCRIPTION_STATUSES } = await import('@/lib/services/subscription-lifecycle');
       const currentSubscriptionsRaw = await tx.$queryRaw<any[]>`
         SELECT * FROM "Subscription"
         WHERE "providerId" = ${lockedProvider.id}
-          AND "status" != 'CANCELLED'
+          AND "status" IN (${Prisma.join(CURRENT_SUBSCRIPTION_STATUSES)})
         FOR UPDATE
       `;
 

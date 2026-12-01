@@ -251,7 +251,7 @@ export async function POST(
           const currentSubscriptionsRaw = await tx.$queryRaw<any[]>`
             SELECT * FROM "Subscription"
             WHERE "providerId" = ${lockedProvider.id}
-              AND "status" != 'CANCELLED'
+              AND "status" IN ('TRIAL', 'ACTIVE', 'PAST_DUE')
             FOR UPDATE
           `;
 
@@ -569,7 +569,7 @@ export async function POST(
           const currentSubscriptionsRaw = await tx.$queryRaw<any[]>`
             SELECT * FROM "Subscription"
             WHERE "providerId" = ${lockedProvider.id}
-              AND "status" != 'CANCELLED'
+              AND "status" IN ('TRIAL', 'ACTIVE', 'PAST_DUE')
             FOR UPDATE
           `;
 

@@ -173,13 +173,16 @@ export async function cancelSubscription(
       throw new Error('Provider not found during cancellation');
     }
 
-    // Step 2: Lock ALL current/eligible subscriptions FOR UPDATE (Rev7: full inventory)
-    // CRITICAL: Must lock the complete set — the pre-tx findFirst snapshot can become
-    // stale during the Stripe API call window above.
+    // Step 2: Lock ALL current subscriptions FOR UPDATE (Rev7: full inventory)
+    // Uses the SHARED definition (CURRENT_SUBSCRIPTION_STATUSES): TRIAL, ACTIVE,
+    // PAST_DUE. EXPIRED history never enters this set, so a provider with lapsed
+    // history cannot trip the multiple-current-subscriptions invariant here.
+    const { Prisma } = await import('@prisma/client');
+    const { CURRENT_SUBSCRIPTION_STATUSES } = await import('@/lib/services/subscription-lifecycle');
     const currentSubscriptionsRaw = await tx.$queryRaw<any[]>`
       SELECT * FROM "Subscription"
       WHERE "providerId" = ${lockedProvider.id}
-        AND "status" != 'CANCELLED'
+        AND "status" IN (${Prisma.join(CURRENT_SUBSCRIPTION_STATUSES)})
       FOR UPDATE
     `;
 
