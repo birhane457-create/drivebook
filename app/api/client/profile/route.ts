@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { getProfileBookingCounts } from '@/lib/services/profile-counts';
 import { toBookingDurationMinutes } from '@/lib/utils/booking-duration';
+import { DEFAULT_TIMEZONE, getLocalDateKey, formatLocalTime } from '@/lib/utils/timezone';
 import { z } from 'zod';
 
 
@@ -124,6 +125,7 @@ export async function GET(req: NextRequest) {
             hourlyRate: true,
             phone: true,
             whatsapp: true,
+            timezone: true,
           }
         }
       },
@@ -199,10 +201,23 @@ export async function GET(req: NextRequest) {
             displayStatus = 'upcoming';
         }
 
+        // Lesson times in the PROVIDER's timezone (where the lesson happens);
+        // startAt + providerTimezone included so the client can also convert
+        // to the viewer's own local timezone.
+        const bookingTz = b.provider?.timezone || DEFAULT_TIMEZONE;
+
         return {
           id: b.id,
-          date: b.startTime ? b.startTime.toISOString().split('T')[0] : null,
-          time: b.startTime ? b.startTime.toISOString().split('T')[1].substring(0, 5) : null,
+          // Date/time in the provider's timezone, NOT raw UTC.
+          // Previously this sliced the UTC ISO string directly — a 10:30 AWST
+          // lesson (02:30Z) displayed as "02:30" on the client dashboard, and
+          // late-evening lessons shifted to the previous day's date.
+          // getLocalDateKey returns YYYY-MM-DD (en-CA format) — the same
+          // shape the reschedule API expects.
+          date: b.startTime ? getLocalDateKey(b.startTime, bookingTz) : null,
+          time: b.startTime ? formatLocalTime(b.startTime, bookingTz, { hour: '2-digit', minute: '2-digit', hour12: false }) : null,
+          startAt: b.startTime ? b.startTime.toISOString() : null,
+          providerTimezone: bookingTz,
           duration: durationMinutes,
           status: displayStatus,
           dbStatus: b.status,
@@ -233,6 +248,7 @@ export async function GET(req: NextRequest) {
             hourlyRate: b.provider.hourlyRate,
             phone: (b.provider as any).phone || null,
             whatsapp: (b.provider as any).whatsapp || null,
+            timezone: (b.provider as any).timezone || null,
           }
         };
       }),

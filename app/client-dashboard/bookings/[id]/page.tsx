@@ -255,19 +255,20 @@ export default function ClientBookingDetailPage() {
             <FileText className="w-4 h-4 text-muted-foreground" />Lesson Details
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-            {booking.date && (
+            {booking.startTime && (
               <div className="flex items-center gap-2 text-muted-foreground">
                 <Calendar className="w-4 h-4 shrink-0" />
                 <span className="text-foreground font-medium">
-                  {new Date(booking.date).toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
+                  {new Date(booking.startTime).toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
                 </span>
               </div>
             )}
-            {booking.time && (
+            {booking.startTime && (
               <div className="flex items-center gap-2 text-muted-foreground">
                 <Clock className="w-4 h-4 shrink-0" />
                 <span className="text-foreground font-medium">
-                  {booking.time}{booking.duration ? ` · ${booking.duration >= 60 ? `${Math.floor(booking.duration / 60)}h${booking.duration % 60 ? ` ${booking.duration % 60}m` : ''}` : `${booking.duration}min`}` : ''}
+                  {new Date(booking.startTime).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit', hour12: true })}{booking.duration ? ` · ${booking.duration >= 60 ? `${Math.floor(booking.duration / 60)}h${booking.duration % 60 ? ` ${booking.duration % 60}m` : ''}` : `${booking.duration}min`}` : ''}
+                  <span className="text-xs text-muted-foreground ml-1">(your local time)</span>
                 </span>
               </div>
             )}

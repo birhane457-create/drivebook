@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { mergeLessonOutcome } from '@/lib/extensions/driving/lessonOutcome';
 import { toBookingDurationMinutes } from '@/lib/utils/booking-duration';
+import { DEFAULT_TIMEZONE, getLocalDateKey, formatLocalTime } from '@/lib/utils/timezone';
 
 export const dynamic = 'force-dynamic';
 
@@ -41,6 +42,7 @@ export async function GET(
             hourlyRate: true,
             phone: true,
             whatsapp: true,
+            timezone: true,
           },
         },
       },
@@ -88,13 +90,19 @@ export async function GET(
     // Merge outcome fields from extension table (falls back to Booking cols)
     const outcome = await mergeLessonOutcome(booking.id, raw)
 
+    // Lesson times are rendered in the PROVIDER's timezone (where the lesson
+    // physically happens), with the raw UTC startAt included so the client can
+    // additionally convert to the viewer's own local timezone.
+    const providerTz = booking.provider?.timezone || DEFAULT_TIMEZONE;
+
     return NextResponse.json({
       bookingType: raw.bookingType || null,
       id: booking.id,
-      date: booking.startTime ? booking.startTime.toISOString().split('T')[0] : null,
-      time: booking.startTime ? booking.startTime.toISOString().split('T')[1].substring(0, 5) : null,
+      date: booking.startTime ? getLocalDateKey(booking.startTime, providerTz) : null,
+      time: booking.startTime ? formatLocalTime(booking.startTime, providerTz, { hour: '2-digit', minute: '2-digit', hour12: false }) : null,
       endTime: booking.endTime ? booking.endTime.toISOString() : null,
       startTime: booking.startTime ? booking.startTime.toISOString() : null,
+      providerTimezone: providerTz,
       duration: toBookingDurationMinutes(booking.duration, booking.createdBy, booking.bookingType),
       status: displayStatus,
       dbStatus: booking.status,
