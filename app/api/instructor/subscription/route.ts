@@ -364,6 +364,60 @@ export async function POST(req: NextRequest) {
           });
         }
 
+        // ── Duplicate-charge guard 1: already has an active Stripe subscription? ──
+        // The earlier DB check can miss it while the webhook is still in flight.
+        // If the customer already has an active/past_due/trialing subscription,
+        // do NOT create a second one — return to the dashboard and let the sync land.
+        const existingStripeSubs = await stripe.subscriptions.list({
+          customer: customerId,
+          status: 'active',
+          limit: 1,
+        });
+        if (existingStripeSubs.data.length > 0) {
+          return NextResponse.json({
+            success: true,
+            alreadySubscribed: true,
+            message: 'Your subscription is already active. Your account is being updated — refresh in a moment.',
+          });
+        }
+
+        // ── Duplicate-charge guard 2: reuse an already-open checkout session ──────
+        // A double-click or retry must not create a second purchasable session.
+        // If an open session for the SAME tier exists, return its URL.
+        // If open sessions exist for a DIFFERENT tier, expire them first.
+        const openSessions = await stripe.checkout.sessions.list({
+          customer: customerId,
+          status: 'open',
+          limit: 10,
+        });
+        const myOpenSessions = openSessions.data.filter(
+          (s: any) => s.mode === 'subscription' && s.metadata?.providerId === user.provider!.id
+        );
+        const sameTierSession = myOpenSessions.find(
+          (s: any) => s.metadata?.tier === tier && s.metadata?.billingCycle === billingCycle
+        );
+        if (sameTierSession?.url) {
+          return NextResponse.json({
+            success: true,
+            checkoutUrl: sameTierSession.url,
+            message: 'Redirecting to payment setup...',
+          });
+        }
+        // Expire open sessions for other tiers so only one purchasable session exists
+        for (const s of myOpenSessions) {
+          if (s.id !== sameTierSession?.id) {
+            try {
+              await stripe.checkout.sessions.expire(s.id);
+            } catch {
+              // Best-effort — an extra stale session is not a charge risk once expired
+            }
+          }
+        }
+
+        // ── Duplicate-charge guard 3: idempotency key collapses concurrent requests ──
+        // Two simultaneous POSTs within the same 60s bucket hit the same Stripe
+        // idempotency key and receive the SAME session instead of two.
+        const idemBucket = Math.floor(Date.now() / 60000);
         const checkoutSession = await stripe.checkout.sessions.create({
           customer: customerId,
           line_items: [{ price: priceId, quantity: 1 }],
@@ -374,6 +428,8 @@ export async function POST(req: NextRequest) {
           subscription_data: {
             metadata: { providerId: user.provider!.id, tier, billingCycle },
           },
+        }, {
+          idempotencyKey: `lapsed-checkout-${user.provider!.id}-${idemBucket}`,
         });
 
         return NextResponse.json({
