@@ -29,6 +29,7 @@ interface Booking {
   id: string;
   date: string;
   time: string;
+  startAt?: string | null;   // raw UTC ISO — rendered in the viewer's local timezone
   startTime?: string;
   duration: number;
   price: number;
@@ -252,10 +253,12 @@ export default function ClientBookingsPage() {
                   </div>
 
                   <div className="flex flex-wrap gap-4 mt-4 text-sm text-muted-foreground">
-                    {booking.time && (
+                    {(booking.startAt || booking.time) && (
                       <div className="flex items-center gap-1.5">
                         <Clock className="w-4 h-4 text-primary" />
-                        {booking.time}{booking.duration ? ` · ${booking.duration >= 60 ? `${booking.duration / 60}h` : `${booking.duration}min`}` : ''}
+                        {booking.startAt
+                          ? new Date(booking.startAt).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit', hour12: true })
+                          : booking.time}{booking.duration ? ` · ${booking.duration >= 60 ? `${booking.duration / 60}h` : `${booking.duration}min`}` : ''}
                       </div>
                     )}
                     {booking.pickupAddress && (
