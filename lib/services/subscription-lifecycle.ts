@@ -600,6 +600,19 @@ export async function processSubscriptionEvent(
       },
     });
 
+    // Keep the linked Business record's tier in sync with the Provider.
+    // getBusinessConfig derives the Business's entitlement surface from
+    // Business.subscriptionTier — if this goes stale, UI gates (like the
+    // Business Setup custom-domain "Studio+ required" block) show the wrong
+    // state even though the Provider is entitled.
+    const effectiveTier = (updateData.tier ?? targetSubscription.tier) as string;
+    if (provider.businessId) {
+      await (tx as any).business.update({
+        where: { id: provider.businessId },
+        data: { subscriptionTier: effectiveTier as any },
+      }).catch(() => { /* Business row may not exist for some providers — non-fatal */ });
+    }
+
     logger.info('Subscription updated', {
       subscriptionId: targetSubscription.id,
       stripeSubscriptionId,
@@ -646,6 +659,14 @@ export async function processSubscriptionEvent(
         stripeCustomerId: subscription.customer as string,
       },
     });
+
+    // Keep the linked Business record's tier in sync (see update-path comment)
+    if (provider.businessId) {
+      await (tx as any).business.update({
+        where: { id: provider.businessId },
+        data: { subscriptionTier: tier as any },
+      }).catch(() => { /* Business row may not exist — non-fatal */ });
+    }
 
     logger.info('Subscription created', {
       subscriptionId: newSubscription.id,
