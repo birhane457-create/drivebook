@@ -1,5 +1,16 @@
 // @ts-nocheck
-import { NextRequest, NextResponse } from 'next/server';
+/**
+ * RETIRED — this route is no longer called by any client.
+ *
+ * The DriveBook Android app is a Capacitor WebView loading the live web app
+ * (https://drivebook.com.au). It uses the same routes as the browser:
+ *   - /api/instructor/subscription          (web subscription route)
+ *   - /api/instructor/subscription/billing-portal
+ *
+ * This file is kept for historical reference only. Do not add new logic here.
+ * If the mobile app ever becomes a native client with its own API layer,
+ * start fresh rather than reactivating this route.
+ */
 import { prisma } from '@/lib/prisma';
 import { SUBSCRIPTION_PLANS, getTrialEndDate } from '@/lib/config/subscriptions';
 import { cancelSubscription } from '@/lib/services/subscription-cancel';
