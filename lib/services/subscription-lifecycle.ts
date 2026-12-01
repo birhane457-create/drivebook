@@ -47,6 +47,10 @@ export interface SubscriptionEventResult {
   allowed: boolean;
   reason: string;
   subscriptionId?: string;
+  /** Set when a tier downgrade detached the provider's verified custom domain.
+   *  The webhook handler must remove this domain from the Vercel project
+   *  (external API call — cannot run inside the DB transaction). */
+  detachedDomain?: string;
 }
 
 /**
@@ -613,6 +617,34 @@ export async function processSubscriptionEvent(
       }).catch(() => { /* Business row may not exist for some providers — non-fatal */ });
     }
 
+    // Entitlement enforcement: a custom domain requires STUDIO or PREMIUM.
+    // If this event moved the provider below that line (downgrade), detach
+    // the verified domain inside the transaction and report it so the
+    // webhook handler can remove it from the Vercel project (external API
+    // call — cannot run inside the DB transaction).
+    let detachedDomain: string | undefined;
+    if (
+      !['STUDIO', 'PREMIUM'].includes(effectiveTier) &&
+      provider.customDomain &&
+      provider.domainVerified
+    ) {
+      await tx.provider.update({
+        where: { id: provider.id },
+        data: {
+          customDomain: null,
+          domainVerified: false,
+          domainVerifiedAt: null,
+        },
+      });
+      detachedDomain = provider.customDomain;
+      logger.info('Custom domain detached on downgrade below STUDIO', {
+        providerId: provider.id,
+        detachedDomain,
+        effectiveTier,
+        eventId: event.id,
+      });
+    }
+
     logger.info('Subscription updated', {
       subscriptionId: targetSubscription.id,
       stripeSubscriptionId,
@@ -624,6 +656,7 @@ export async function processSubscriptionEvent(
       allowed: true,
       reason: 'updated',
       subscriptionId: targetSubscription.id,  // targetSubscription = lockedSubscription ?? currentSubscription
+      ...(detachedDomain && { detachedDomain }),
     };
   } else {
     // Create new subscription

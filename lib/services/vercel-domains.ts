@@ -17,6 +17,60 @@ export interface VercelDomainResult {
 }
 
 /**
+ * Remove a domain from the configured Vercel project via the Vercel API.
+ *
+ * Called when a provider clears or changes their custom domain, so the
+ * released domain stops routing to this project and the project's domain
+ * list does not accumulate dead entries.
+ *
+ * 404 (domain not on this project) is treated as success — the desired
+ * end state (domain absent) already holds. This keeps the call idempotent.
+ *
+ * @param domain  The domain to detach (e.g. "example.com")
+ */
+export async function removeDomainFromVercel(domain: string): Promise<VercelDomainResult> {
+  const token = process.env.VERCEL_API_TOKEN;
+  const projectId = process.env.VERCEL_PROJECT_ID;
+  const teamId = process.env.VERCEL_TEAM_ID;
+
+  if (!token || !projectId) {
+    const missing = [!token && 'VERCEL_API_TOKEN', !projectId && 'VERCEL_PROJECT_ID'].filter(Boolean).join(', ');
+    console.warn(`[vercel-domains] Skipping Vercel auto-remove — missing env vars: ${missing}`);
+    return { success: false, error: `Missing env vars: ${missing}` };
+  }
+
+  const url = `https://api.vercel.com/v10/projects/${projectId}/domains/${encodeURIComponent(domain)}${teamId ? `?teamId=${teamId}` : ''}`;
+  console.log(`[vercel-domains] Calling Vercel API: DELETE ${url}`);
+
+  try {
+    const res = await fetch(url, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+
+    if (res.ok) {
+      console.log(`[vercel-domains] Domain ${domain} removed from project`);
+      return { success: true };
+    }
+
+    // 404 — not on this project; the desired state already holds
+    if (res.status === 404) {
+      console.log(`[vercel-domains] Domain ${domain} not on this project (already absent)`);
+      return { success: true };
+    }
+
+    const data = await res.json().catch(() => ({} as any));
+    console.error(`[vercel-domains] Vercel API DELETE failed ${res.status}:`, JSON.stringify(data));
+    return { success: false, error: data?.error?.message || `Vercel API error ${res.status}` };
+  } catch (err) {
+    console.error('[vercel-domains] Vercel API delete call failed:', err);
+    return { success: false, error: 'Vercel API unreachable' };
+  }
+}
+
+/**
  * Add a domain to the configured Vercel project via the Vercel API.
  *
  * @param domain  The domain to attach (e.g. "example.com")
