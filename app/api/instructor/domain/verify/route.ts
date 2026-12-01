@@ -8,7 +8,20 @@ import { addDomainToVercel, removeDomainFromVercel } from '@/lib/services/vercel
 
 export const dynamic = 'force-dynamic';
 
+// Accepts both Vercel CNAME forms:
+//   - the generic shared target we instruct providers to use
+//   - the per-domain recommended target Vercel shows in its dashboard
+//     (e.g. a19f0656a2e55ca3.vercel-dns-017.com)
+// V-02 security note: this is still exact-shape validation, not substring
+// matching — an attacker domain like 'attacker-vercel.example.com' or
+// 'fake.vercel-dns.com.evil.io' does not match this pattern.
 const VERCEL_CNAME_TARGET = 'cname.vercel-dns.com';
+const VERCEL_CNAME_PATTERN = /^[a-z0-9][a-z0-9-]*\.vercel-dns(-[0-9]+)?\.com$/;
+
+function isVercelCname(value: string): boolean {
+  const v = value.toLowerCase().replace(/\.$/, '');  // tolerate trailing dot
+  return v === VERCEL_CNAME_TARGET || VERCEL_CNAME_PATTERN.test(v);
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -84,7 +97,7 @@ export async function POST(req: NextRequest) {
       // The previous check used .includes('vercel') which accepted any CNAME
       // containing the substring (e.g. attacker-vercel.example.com would pass).
       // Exact equality against the constant prevents this.
-      verified = dnsValue.toLowerCase() === VERCEL_CNAME_TARGET;
+      verified = isVercelCname(dnsValue);
     } catch {
       // CNAME not found — try A record (ANAME/ALIAS resolves this way)
       try {
