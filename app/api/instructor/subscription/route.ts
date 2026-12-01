@@ -364,90 +364,101 @@ export async function POST(req: NextRequest) {
           });
         }
 
-        // ── Duplicate-charge guard 1: already has a live Stripe subscription? ─────
-        // The earlier DB check can miss it while the webhook is still in flight.
-        // Covers active, past_due, AND trialing — any of these means the customer
-        // already has a billing relationship and must not get a second subscription.
-        const existingSubStatuses = ['active', 'past_due', 'trialing'] as const;
-        for (const subStatus of existingSubStatuses) {
-          const existing = await stripe.subscriptions.list({
-            customer: customerId,
-            status: subStatus as any,
-            limit: 1,
-          });
-          if (existing.data.length > 0) {
-            return NextResponse.json({
-              success: true,
-              alreadySubscribed: true,
-              message: subStatus === 'active'
-                ? 'Your subscription is already active. Your account is being updated — refresh in a moment.'
-                : 'You already have a subscription on your account. Please contact support before purchasing another.',
-            });
-          }
-        }
+        // ── Provider-scoped checkout lock + guards 1-3, ATOMIC ─────────────────────
+        // A Postgres advisory lock serialises the lookup-and-create section per
+        // provider. Without it, two concurrent requests for different plans both
+        // pass the open-session check and both create purchasable sessions.
+        // With it, the second request waits, then sees the first request's session
+        // and reuses/expires instead of creating a second one.
+        // The transaction holds no DB writes — only the advisory lock — so the
+        // Stripe API calls inside it are safe (lock hold time ~2-4s worst case).
+        const outcome = await prisma.$transaction(async (tx) => {
+          // Advisory xact lock, released automatically at transaction end
+          await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${'lapsed-checkout-' + user.provider!.id}::text))`;
 
-        // ── Duplicate-charge guard 2: reuse an already-open checkout session ──────
-        // A double-click or retry must not create a second purchasable session.
-        // If an open session for the SAME tier exists, return its URL.
-        // If open sessions exist for a DIFFERENT tier, expire them first.
-        // Paginated: every open session for this customer is inspected, not
-        // just the first page of 10.
-        const myOpenSessions: any[] = [];
-        for await (const session of stripe.checkout.sessions.list({
-          customer: customerId,
-          status: 'open',
-          limit: 100,
-        })) {
-          if ((session as any).mode === 'subscription' &&
-              (session as any).metadata?.providerId === user.provider!.id) {
-            myOpenSessions.push(session);
-          }
-        }
-        const sameTierSession = myOpenSessions.find(
-          (s: any) => s.metadata?.tier === tier && s.metadata?.billingCycle === billingCycle
-        );
-        if (sameTierSession?.url) {
-          return NextResponse.json({
-            success: true,
-            checkoutUrl: sameTierSession.url,
-            message: 'Redirecting to payment setup...',
-          });
-        }
-        // Expire open sessions for other tiers so only one purchasable session exists
-        for (const s of myOpenSessions) {
-          if (s.id !== sameTierSession?.id) {
-            try {
-              await stripe.checkout.sessions.expire(s.id);
-            } catch {
-              // Best-effort — an extra stale session is not a charge risk once expired
+          // ── Guard 1: existing live Stripe subscription? ────────────────────────
+          // Covers active, past_due, trialing, unpaid — any of these means the
+          // customer already has a billing relationship and must not get a second.
+          // 'incomplete' is a pending attempt (never charged, auto-expires in ~23h):
+          // cancel it, then allow a fresh checkout so the provider is not stranded.
+          for (const subStatus of ['active', 'past_due', 'trialing', 'unpaid'] as const) {
+            const existing = await stripe.subscriptions.list({
+              customer: customerId,
+              status: subStatus as any,
+              limit: 1,
+            });
+            if (existing.data.length > 0) {
+              return { kind: 'alreadySubscribed' as const, status: subStatus };
             }
           }
-        }
+          const incomplete = await stripe.subscriptions.list({
+            customer: customerId,
+            status: 'incomplete' as any,
+            limit: 10,
+          });
+          for (const s of incomplete.data) {
+            try { await stripe.subscriptions.cancel(s.id, { proration_behavior: 'none' }); }
+            catch { /* best-effort: incomplete subs never charged */ }
+          }
 
-        // ── Duplicate-charge guard 3: idempotency key collapses concurrent requests ──
-        // Two simultaneous POSTs for the SAME plan within the same 60s bucket hit
-        // the same Stripe idempotency key and receive the SAME session.
-        // The key includes tier + billingCycle: concurrent requests for DIFFERENT
-        // plans use different keys, so they cannot collide into an idempotency
-        // parameter-mismatch error (guard 2 expires the losing session instead).
-        const idemBucket = Math.floor(Date.now() / 60000);
-        const checkoutSession = await stripe.checkout.sessions.create({
-          customer: customerId,
-          line_items: [{ price: priceId, quantity: 1 }],
-          mode: 'subscription',
-          success_url: `${getAppUrl()}/dashboard/subscription?success=true`,
-          cancel_url: `${getAppUrl()}/dashboard/subscription?cancelled=true`,
-          metadata: { providerId: user.provider!.id, tier, billingCycle },
-          subscription_data: {
+          // ── Guard 2: reuse an open checkout session (fully paginated) ───────────
+          const myOpenSessions: any[] = [];
+          for await (const session of stripe.checkout.sessions.list({
+            customer: customerId,
+            status: 'open',
+            limit: 100,
+          })) {
+            if ((session as any).mode === 'subscription' &&
+                (session as any).metadata?.providerId === user.provider!.id) {
+              myOpenSessions.push(session);
+            }
+          }
+          const sameTierSession = myOpenSessions.find(
+            (s: any) => s.metadata?.tier === tier && s.metadata?.billingCycle === billingCycle
+          );
+          if (sameTierSession?.url) {
+            return { kind: 'reuse' as const, url: sameTierSession.url };
+          }
+          // Expire open sessions for other tiers so only one purchasable session exists
+          for (const s of myOpenSessions) {
+            try { await stripe.checkout.sessions.expire(s.id); }
+            catch { /* best-effort */ }
+          }
+
+          // ── Guard 3: create the session, still under the advisory lock ─────────
+          // Concurrent same-plan requests within the same 60s bucket additionally
+          // share a Stripe idempotency key and receive the SAME session.
+          const idemBucket = Math.floor(Date.now() / 60000);
+          const checkoutSession = await stripe.checkout.sessions.create({
+            customer: customerId,
+            line_items: [{ price: priceId, quantity: 1 }],
+            mode: 'subscription',
+            success_url: `${getAppUrl()}/dashboard/subscription?success=true`,
+            cancel_url: `${getAppUrl()}/dashboard/subscription?cancelled=true`,
             metadata: { providerId: user.provider!.id, tier, billingCycle },
-          },
-        }, {
-          idempotencyKey: `lapsed-checkout-${user.provider!.id}-${tier}-${billingCycle}-${idemBucket}`,
-        });
+            subscription_data: {
+              metadata: { providerId: user.provider!.id, tier, billingCycle },
+            },
+          }, {
+            idempotencyKey: `lapsed-checkout-${user.provider!.id}-${tier}-${billingCycle}-${idemBucket}`,
+          });
 
+          return { kind: 'created' as const, url: checkoutSession.url };
+        }, { timeout: 30000 });
+
+        // Act on the atomic outcome (outside the transaction)
+        if (outcome.kind === 'alreadySubscribed') {
+          return NextResponse.json({
+            success: true,
+            alreadySubscribed: true,
+            message: outcome.status === 'active'
+              ? 'Your subscription is already active. Your account is being updated — refresh in a moment.'
+              : `You already have a subscription on your account (status: ${outcome.status}). Please contact support before purchasing another.`,
+          });
+        }
         return NextResponse.json({
           success: true,
-          checkoutUrl: checkoutSession.url,
+          checkoutUrl: outcome.url,
           message: 'Redirecting to payment setup...',
         });
       }
