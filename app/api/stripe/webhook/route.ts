@@ -810,26 +810,47 @@ async function handleCheckoutCompleted(
                 },
               });
             } else {
-              // No trial row exists and not yet linked - use broad update as fallback
-              // This handles legacy data or edge cases
-              logger.warn(`No trial row found for providerId=${providerId} customerId=${customer} - using fallback`);
-              await tx.subscription.updateMany({
-                where: { providerId },
-                data: {
-                  tier: tier as any,
-                  status: 'ACTIVE',
-                  stripeCustomerId: customer as string,
-                  stripeSubscriptionId: stripeSubId,
+              // No trial row claimed and not yet linked. Attach to the single
+              // most recent CURRENT row (TRIAL/ACTIVE/PAST_DUE) that has no Stripe
+              // ID — never to EXPIRED/CANCELLED history, and never via a broad
+              // updateMany that would stamp the same unique Stripe ID onto
+              // multiple rows (unique-constraint failure / history corruption).
+              const { CURRENT_SUBSCRIPTION_STATUSES } = await import('@/lib/services/subscription-lifecycle');
+              const targetRow = await tx.subscription.findFirst({
+                where: {
+                  providerId,
+                  status: { in: [...CURRENT_SUBSCRIPTION_STATUSES] },
+                  stripeSubscriptionId: null,
                 },
+                orderBy: { createdAt: 'desc' },
               });
+              if (targetRow) {
+                await tx.subscription.update({
+                  where: { id: targetRow.id },
+                  data: {
+                    tier: tier as any,
+                    status: 'ACTIVE',
+                    stripeCustomerId: customer as string,
+                    stripeSubscriptionId: stripeSubId,
+                  },
+                });
+              } else {
+                // No current unlinked row exists — the lifecycle webhook's
+                // create path owns this. Do nothing here; do NOT touch history.
+                logger.warn(`No current unlinked subscription row for providerId=${providerId} — leaving creation to lifecycle webhook`, {
+                  checkoutSessionId: checkoutSession.id,
+                });
+              }
             }
           } else {
             logger.info(`✓ Successfully claimed trial row for subscription ${stripeSubId} (count: ${claimResult.count})`);
           }
         } else {
-          // No tier in metadata yet â€” just update customer ID for now
+          // No tier in metadata yet — just update customer ID on CURRENT rows
+          // (never on history) for now
+          const { CURRENT_SUBSCRIPTION_STATUSES } = await import('@/lib/services/subscription-lifecycle');
           await tx.subscription.updateMany({
-            where: { providerId },
+            where: { providerId, status: { in: [...CURRENT_SUBSCRIPTION_STATUSES] } },
             data: { stripeCustomerId: customer as string }
           });
         }
@@ -1940,11 +1961,15 @@ async function handleSubscriptionEvent(
         timeout: 30000,
       }
     );
+  }, { operationName: 'webhook-subscription-event' });
 
-    // ── Duplicate-subscription cancellation (outside the transaction) ─────────
-    // If a provider somehow completed TWO checkout sessions, the invariant
-    // rejects the second subscription's webhook — but the Stripe subscription
-    // still exists and would charge the customer. Cancel the duplicate now.
+  // ── Duplicate-subscription cancellation (REACHABLE — outside retry AND transaction) ─
+  // If a provider somehow completed TWO checkout sessions, the invariant
+  // rejects the second subscription's webhook — but the Stripe subscription
+  // still exists and would charge the customer. Cancel the duplicate now.
+  // NOTE: this only fires for a TRUE duplicate (current subscription already
+  // holds a DIFFERENT live Stripe ID). An unlinked TRIAL row's first event
+  // is now allowed by the lifecycle and never reaches this path.
     if (!txResult?.allowed && txResult?.reason === 'one-current-subscription-invariant-new-stripe-id-rejected') {
       try {
         const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, { apiVersion: '2026-01-28.clover' as any });
@@ -2002,7 +2027,6 @@ async function handleSubscriptionEvent(
         }).catch(() => {});
       }
     }
-  }, { operationName: 'webhook-subscription-event' });
 }
 
 // ============================================================================

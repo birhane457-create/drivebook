@@ -15,12 +15,30 @@
 import { Prisma } from '@prisma/client';
 import Stripe from 'stripe';
 import { logger } from '@/lib/logger';
+import { readStripePeriodEnd, readStripePeriodStart } from '@/lib/utils/stripe-dates';
 
 // Type for Prisma transaction client
 type PrismaTransaction = Prisma.TransactionClient;
 
 // Subscription states
-type SubscriptionStatus = 'TRIAL' | 'ACTIVE' | 'PAST_DUE' | 'CANCELLED' | 'INCOMPLETE' | 'INCOMPLETE_EXPIRED' | 'UNPAID';
+type SubscriptionStatus = 'TRIAL' | 'ACTIVE' | 'PAST_DUE' | 'CANCELLED' | 'EXPIRED' | 'INCOMPLETE' | 'INCOMPLETE_EXPIRED' | 'UNPAID';
+
+/**
+ * THE single definition of a "current" subscription.
+ *
+ * Every query that decides whether a subscription can be created, attached,
+ * synced, cancelled, or reconciled MUST use this set. Historical rows
+ * (EXPIRED, CANCELLED, INCOMPLETE, INCOMPLETE_EXPIRED, UNPAID) are history:
+ * they never block a new subscription, are never counted as current, and are
+ * never overwritten by a new lifecycle.
+ *
+ * - TRIAL:   current trial, may or may not have a Stripe ID yet
+ * - ACTIVE:  paid, live in Stripe
+ * - PAST_DUE: paid, payment retrying
+ *
+ * Exported so routes, sync, and admin reconciliation share ONE definition.
+ */
+export const CURRENT_SUBSCRIPTION_STATUSES: readonly string[] = ['TRIAL', 'ACTIVE', 'PAST_DUE'];
 
 /**
  * Result of processSubscriptionEvent
@@ -129,7 +147,7 @@ export async function createOrReuseTrialSubscription(
   const existingActiveSubscription = await tx.subscription.findFirst({
     where: {
       providerId: lockedProvider.id,
-      status: { notIn: ['CANCELLED', 'INCOMPLETE', 'EXPIRED'] },
+      status: { in: [...CURRENT_SUBSCRIPTION_STATUSES] },
     },
   });
 
@@ -209,14 +227,16 @@ export async function lockProviderAndSubscription(
   // Step 1: Lock Provider first (universal locking primitive)
   const provider = await lockProvider(tx, undefined, stripeCustomerId);
 
-  // Step 2: Lock ALL current/eligible subscriptions for Provider (ownership boundary)
+  // Step 2: Lock ALL current subscriptions for Provider (ownership boundary)
   // CRITICAL: This establishes the Provider's subscription ownership BEFORE we lock
   // or act on the incoming Stripe ID subscription. Per Rev 7: LOCK → RE-READ → VALIDATE.
-  // Uses explicit NOT CANCELLED predicate per Rev 7 lifecycle semantics
+  // Uses the SINGLE shared definition of "current" (CURRENT_SUBSCRIPTION_STATUSES):
+  // TRIAL, ACTIVE, PAST_DUE. EXPIRED and CANCELLED are history — they must never
+  // block a new subscription's first webhook.
   const currentSubscriptionsRaw = await tx.$queryRaw<any[]>`
     SELECT * FROM "Subscription"
     WHERE "providerId" = ${provider.id}
-      AND "status" != 'CANCELLED'
+      AND "status" IN (${Prisma.join(CURRENT_SUBSCRIPTION_STATUSES)})
     FOR UPDATE
   `;
 
@@ -457,11 +477,19 @@ export async function processSubscriptionEvent(
   // Determine target subscription for validation/mutation
   const currentSubscription = currentCount === 1 ? currentSubscriptions[0] : null;
 
-  // CRITICAL: NEW Stripe ID cannot create second lifecycle when current exists
-  if (currentSubscription && !lockedSubscription && currentSubscription.status !== 'CANCELLED') {
-    // Provider has ONE existing current subscription, but incoming Stripe ID is NEW
-    // This would create a SECOND current subscription → violates invariant
-    logger.error('CRITICAL: Cannot create second current subscription (new Stripe ID)', {
+  // Guard: reject a NEW incoming Stripe ID only when the current subscription
+  // already has a DIFFERENT Stripe ID attached — meaning this is a genuinely
+  // second, competing subscription.
+  //
+  // An unlinked TRIAL row (stripeSubscriptionId: null) must NOT trigger this
+  // guard — it is awaiting its first legitimate webhook attachment.
+  //
+  // EXPIRED/CANCELLED rows never reach here: they are excluded from
+  // currentSubscriptions by CURRENT_SUBSCRIPTION_STATUSES.
+  if (currentSubscription && !lockedSubscription && currentSubscription.stripeSubscriptionId !== null) {
+    // Current subscription has a Stripe ID, but it doesn't match the incoming one.
+    // This is a genuine second subscription attempt — reject it.
+    logger.error('CRITICAL: Cannot create second current subscription (conflicting Stripe ID)', {
       providerId: provider.id,
       existingSubscriptionId: currentSubscription.id,
       existingStripeId: currentSubscription.stripeSubscriptionId,
@@ -531,6 +559,10 @@ export async function processSubscriptionEvent(
   const newStatus = normalizeStripeStatus(subscription.status);
   const priceItem = subscription.items.data[0];
 
+  // Billing period via the single safe reader (item-level first, root fallback)
+  const periodEnd = readStripePeriodEnd(subscription);
+  const periodStart = readStripePeriodStart(subscription);
+
   if (targetSubscription) {
     // Update existing subscription
     // CRITICAL: Attach stripeSubscriptionId if transitioning from TRIAL (NULL → Stripe ID)
@@ -540,7 +572,7 @@ export async function processSubscriptionEvent(
       lastWebhookEventTimestamp: event.created,
       monthlyAmount: priceItem.price.unit_amount ? priceItem.price.unit_amount / 100 : targetSubscription.monthlyAmount,
       billingCycle: priceItem.price.recurring?.interval === 'year' ? 'annual' : 'monthly',
-      currentPeriodEnd: new Date((subscription as any).current_period_end * 1000),
+      currentPeriodEnd: periodEnd ?? targetSubscription.currentPeriodEnd,   // never write Invalid Date
       cancelledAt: newStatus === 'CANCELLED' ? new Date() : targetSubscription.cancelledAt,
     };
 
@@ -578,14 +610,12 @@ export async function processSubscriptionEvent(
     return {
       allowed: true,
       reason: 'updated',
-      subscriptionId: lockedSubscription.id,
+      subscriptionId: targetSubscription.id,  // targetSubscription = lockedSubscription ?? currentSubscription
     };
   } else {
     // Create new subscription
     // CRITICAL: Ownership invariant established at creation time
     // providerId MUST use locked Provider's ID (Stripe customer→Provider validated)
-    const current_period_start = (subscription as any).current_period_start;
-    const current_period_end = (subscription as any).current_period_end;
 
     // Derive tier from metadata or price ID
     const tier = await deriveTierFromSubscription(subscription);
@@ -599,8 +629,8 @@ export async function processSubscriptionEvent(
         status: newStatus,
         monthlyAmount: priceItem.price.unit_amount ? priceItem.price.unit_amount / 100 : 0,
         billingCycle: priceItem.price.recurring?.interval === 'year' ? 'annual' : 'monthly',
-        currentPeriodStart: new Date(current_period_start * 1000),
-        currentPeriodEnd: new Date(current_period_end * 1000),
+        currentPeriodStart: periodStart ?? new Date(),            // never write Invalid Date
+        currentPeriodEnd:   periodEnd  ?? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
         lastWebhookEventId: event.id,
         lastWebhookEventTimestamp: event.created,
         cancelledAt: newStatus === 'CANCELLED' ? new Date() : null,
