@@ -1963,6 +1963,48 @@ async function handleSubscriptionEvent(
     );
   }, { operationName: 'webhook-subscription-event' });
 
+  // ── Downgrade domain detach (outside the transaction — external API) ────────
+  // If the lifecycle detached the provider's verified custom domain (tier fell
+  // below STUDIO), remove it from the Vercel project so it stops routing.
+  if (txResult?.allowed && txResult.detachedDomain) {
+    try {
+      const { removeDomainFromVercel } = await import('@/lib/services/vercel-domains');
+      const detachResult = await removeDomainFromVercel(txResult.detachedDomain);
+      if (detachResult.success) {
+        logger.info('Detached domain removed from Vercel after downgrade', {
+          domain: txResult.detachedDomain,
+          eventId: event.id,
+        });
+      } else {
+        logger.error('FAILED to remove detached domain from Vercel after downgrade — manual cleanup required', {
+          domain: txResult.detachedDomain,
+          error: detachResult.error,
+          eventId: event.id,
+        });
+      }
+      await prisma.auditLog.create({
+        data: {
+          action: 'CUSTOM_DOMAIN_DETACHED_DOWNGRADE',
+          actorId: 'system',
+          actorRole: 'SYSTEM',
+          targetType: 'provider',
+          targetId: stripeCustomerId,
+          success: detachResult.success,
+          metadata: {
+            domain: txResult.detachedDomain,
+            vercelRemoved: detachResult.success,
+            eventId: event.id,
+            note: detachResult.success
+              ? 'Domain detached and removed from Vercel after downgrade below STUDIO.'
+              : 'Domain detached in DB but Vercel removal failed — remove manually in Vercel Dashboard.',
+          } as any,
+        },
+      }).catch(() => {});
+    } catch (detachErr: any) {
+      logger.error('Domain detach handling failed', { error: detachErr?.message, eventId: event.id });
+    }
+  }
+
   // ── Duplicate-subscription cancellation (REACHABLE — outside retry AND transaction) ─
   // If a provider somehow completed TWO checkout sessions, the invariant
   // rejects the second subscription's webhook — but the Stripe subscription

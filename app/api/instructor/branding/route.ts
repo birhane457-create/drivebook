@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
+import { removeDomainFromVercel } from '@/lib/services/vercel-domains';
 
 export const dynamic = 'force-dynamic';
 
@@ -250,6 +251,24 @@ export async function PUT(req: NextRequest) {
         }
       }
       throw txErr
+    }
+
+    // Vercel cleanup (outside the transaction — external API call):
+    // If the customDomain field was updated and a previously-VERIFIED domain
+    // was cleared or changed, detach the old domain from the Vercel project
+    // so it stops routing. Only verified domains were ever added; a pending
+    // unverified one was never attached. Best-effort — failure is logged and
+    // left for manual cleanup (safe: an attached stale domain still 404s).
+    if (customDomain !== undefined) {
+      const oldDomain = instructor.customDomain;
+      const oldWasVerified = instructor.domainVerified === true;
+      const newDomain = customDomain || null;
+      if (oldDomain && oldWasVerified && oldDomain !== newDomain) {
+        const removeResult = await removeDomainFromVercel(oldDomain);
+        if (!removeResult.success) {
+          console.warn(`[branding] Failed to remove detached domain ${oldDomain} from Vercel:`, removeResult.error);
+        }
+      }
     }
 
     return NextResponse.json({ success: true, branding: updated });

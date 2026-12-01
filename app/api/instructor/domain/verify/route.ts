@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import dns from 'dns/promises';
 // WLA-006 FIX: extracted to lib/services/vercel-domains.ts for testability
-import { addDomainToVercel } from '@/lib/services/vercel-domains';
+import { addDomainToVercel, removeDomainFromVercel } from '@/lib/services/vercel-domains';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,7 +21,7 @@ export async function POST(req: NextRequest) {
       where: session!.user!.providerId
         ? { id: session!.user!.providerId }
         : { userId: session!.user!.id },
-      select: { id: true, subscriptionTier: true, subscriptionStatus: true, trialEndsAt: true, customDomain: true },
+      select: { id: true, subscriptionTier: true, subscriptionStatus: true, trialEndsAt: true, customDomain: true, domainVerified: true },
     });
 
     if (!instructor) {
@@ -137,6 +137,18 @@ export async function POST(req: NextRequest) {
           );
         }
         throw err;
+      }
+
+      // If this replaced a previously-verified domain, detach the old one from
+      // Vercel so it stops routing to this project. Only verified domains were
+      // ever added, so only verified ones need removal. Best-effort: a failure
+      // leaves the old domain attached (safe) and is logged for cleanup.
+      const oldDomain = instructor.customDomain;
+      if (oldDomain && instructor.domainVerified && oldDomain !== domain) {
+        const removeResult = await removeDomainFromVercel(oldDomain);
+        if (!removeResult.success) {
+          console.warn(`[domain-verify] Failed to remove replaced domain ${oldDomain} from Vercel:`, removeResult.error);
+        }
       }
 
       return NextResponse.json({
