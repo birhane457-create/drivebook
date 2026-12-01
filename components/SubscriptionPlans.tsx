@@ -235,23 +235,38 @@ export default function SubscriptionPlans({
         })
         .finally(() => setSyncing(false));
     } else if (success === 'true' && !paymentAdded) {
-      // Lapsed provider returning from Stripe Checkout — sync and reload
+      // Lapsed provider returning from Stripe Checkout.
+      // The webhook may not have landed yet — treat synced:false as PENDING,
+      // never as activation. Retry the sync once, then reload.
       setSyncing(true);
       const url = new URL(window.location.href);
       url.searchParams.delete('success');
       window.history.replaceState({}, '', url.toString());
 
-      fetch('/api/instructor/subscription/sync', { method: 'POST' })
-        .then(r => r.json())
-        .then(data => {
-          setSuccessMsg(data.synced && data.tierChanged
-            ? `Subscription activated — welcome to ${data.tier}!`
-            : 'Subscription activated. Your account is now fully active.');
-          setTimeout(() => window.location.reload(), 2000);
-        })
+      const runSync = (attempt: number): Promise<void> =>
+        fetch('/api/instructor/subscription/sync', { method: 'POST' })
+          .then(r => r.json())
+          .then(data => {
+            if (data.synced) {
+              setSuccessMsg(data.tierChanged
+                ? `Subscription activated — welcome to ${data.tier}!`
+                : 'Subscription is active. Your account is fully restored.');
+              setTimeout(() => window.location.reload(), 1500);
+            } else if (attempt < 2) {
+              // Webhook not landed yet — wait 4s and retry
+              setSuccessMsg('Payment received — updating your account, one moment…');
+              return new Promise(resolve => setTimeout(resolve, 4000)).then(() => runSync(attempt + 1));
+            } else {
+              // Still not synced after retries — reload; webhook will land shortly
+              setSuccessMsg('Payment received. Your account will activate within a minute or two — this page will refresh.');
+              setTimeout(() => window.location.reload(), 6000);
+            }
+          });
+
+      runSync(0)
         .catch(() => {
-          setSuccessMsg('Subscription activated. Your account will update shortly.');
-          setTimeout(() => window.location.reload(), 3000);
+          setSuccessMsg('Payment received. Your account will update shortly — this page will refresh.');
+          setTimeout(() => window.location.reload(), 4000);
         })
         .finally(() => setSyncing(false));
     } else if (portalReturn === 'true') {
