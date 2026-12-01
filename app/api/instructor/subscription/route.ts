@@ -364,35 +364,45 @@ export async function POST(req: NextRequest) {
           });
         }
 
-        // ── Duplicate-charge guard 1: already has an active Stripe subscription? ──
+        // ── Duplicate-charge guard 1: already has a live Stripe subscription? ─────
         // The earlier DB check can miss it while the webhook is still in flight.
-        // If the customer already has an active/past_due/trialing subscription,
-        // do NOT create a second one — return to the dashboard and let the sync land.
-        const existingStripeSubs = await stripe.subscriptions.list({
-          customer: customerId,
-          status: 'active',
-          limit: 1,
-        });
-        if (existingStripeSubs.data.length > 0) {
-          return NextResponse.json({
-            success: true,
-            alreadySubscribed: true,
-            message: 'Your subscription is already active. Your account is being updated — refresh in a moment.',
+        // Covers active, past_due, AND trialing — any of these means the customer
+        // already has a billing relationship and must not get a second subscription.
+        const existingSubStatuses = ['active', 'past_due', 'trialing'] as const;
+        for (const subStatus of existingSubStatuses) {
+          const existing = await stripe.subscriptions.list({
+            customer: customerId,
+            status: subStatus as any,
+            limit: 1,
           });
+          if (existing.data.length > 0) {
+            return NextResponse.json({
+              success: true,
+              alreadySubscribed: true,
+              message: subStatus === 'active'
+                ? 'Your subscription is already active. Your account is being updated — refresh in a moment.'
+                : 'You already have a subscription on your account. Please contact support before purchasing another.',
+            });
+          }
         }
 
         // ── Duplicate-charge guard 2: reuse an already-open checkout session ──────
         // A double-click or retry must not create a second purchasable session.
         // If an open session for the SAME tier exists, return its URL.
         // If open sessions exist for a DIFFERENT tier, expire them first.
-        const openSessions = await stripe.checkout.sessions.list({
+        // Paginated: every open session for this customer is inspected, not
+        // just the first page of 10.
+        const myOpenSessions: any[] = [];
+        for await (const session of stripe.checkout.sessions.list({
           customer: customerId,
           status: 'open',
-          limit: 10,
-        });
-        const myOpenSessions = openSessions.data.filter(
-          (s: any) => s.mode === 'subscription' && s.metadata?.providerId === user.provider!.id
-        );
+          limit: 100,
+        })) {
+          if ((session as any).mode === 'subscription' &&
+              (session as any).metadata?.providerId === user.provider!.id) {
+            myOpenSessions.push(session);
+          }
+        }
         const sameTierSession = myOpenSessions.find(
           (s: any) => s.metadata?.tier === tier && s.metadata?.billingCycle === billingCycle
         );
@@ -415,8 +425,11 @@ export async function POST(req: NextRequest) {
         }
 
         // ── Duplicate-charge guard 3: idempotency key collapses concurrent requests ──
-        // Two simultaneous POSTs within the same 60s bucket hit the same Stripe
-        // idempotency key and receive the SAME session instead of two.
+        // Two simultaneous POSTs for the SAME plan within the same 60s bucket hit
+        // the same Stripe idempotency key and receive the SAME session.
+        // The key includes tier + billingCycle: concurrent requests for DIFFERENT
+        // plans use different keys, so they cannot collide into an idempotency
+        // parameter-mismatch error (guard 2 expires the losing session instead).
         const idemBucket = Math.floor(Date.now() / 60000);
         const checkoutSession = await stripe.checkout.sessions.create({
           customer: customerId,
@@ -429,7 +442,7 @@ export async function POST(req: NextRequest) {
             metadata: { providerId: user.provider!.id, tier, billingCycle },
           },
         }, {
-          idempotencyKey: `lapsed-checkout-${user.provider!.id}-${idemBucket}`,
+          idempotencyKey: `lapsed-checkout-${user.provider!.id}-${tier}-${billingCycle}-${idemBucket}`,
         });
 
         return NextResponse.json({

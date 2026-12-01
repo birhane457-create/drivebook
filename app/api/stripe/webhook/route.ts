@@ -1885,8 +1885,8 @@ async function handleSubscriptionEvent(
   });
 
   // Step 2-5: Transaction with subscription lifecycle processing
-  await withSerializableRetry(async () => {
-    await prisma.$transaction(
+  const txResult = await withSerializableRetry(async () => {
+    return await prisma.$transaction(
       async (tx) => {
         // Record webhook event for idempotency
         await recordWebhookEvent(tx, idempotencyKey, event.type, event.id, {
@@ -1898,38 +1898,41 @@ async function handleSubscriptionEvent(
         const { processSubscriptionEvent } = await import('@/lib/services/subscription-lifecycle');
         const result = await processSubscriptionEvent(tx, event, stripeCustomerId);
 
-        if (!result.allowed) {
+        if (result.allowed) {
+          // Audit logging
+          await tx.auditLog.create({
+            data: {
+              action: `subscription.${event.type.split('.').pop()}`,
+              actorId: 'system',
+              actorRole: 'SYSTEM',
+              targetType: 'Subscription',
+              targetId: result.subscriptionId || stripeSubscriptionId,
+              metadata: {
+                stripeEventId: event.id,
+                stripeSubscriptionId,
+                stripeCustomerId,
+                reason: result.reason,
+              },
+              success: true,
+            },
+          });
+
+          logger.info('Subscription event processed successfully', {
+            stripeSubscriptionId,
+            subscriptionId: result.subscriptionId,
+            reason: result.reason,
+          });
+        } else {
           logger.info('Subscription event rejected by policy', {
             reason: result.reason,
             stripeSubscriptionId,
             eventId: event.id,
           });
-          return;
         }
 
-        // Audit logging
-        await tx.auditLog.create({
-          data: {
-            action: `subscription.${event.type.split('.').pop()}`,
-            actorId: 'system',
-            actorRole: 'SYSTEM',
-            targetType: 'Subscription',
-            targetId: result.subscriptionId || stripeSubscriptionId,
-            metadata: {
-              stripeEventId: event.id,
-              stripeSubscriptionId,
-              stripeCustomerId,
-              reason: result.reason,
-            },
-            success: true,
-          },
-        });
-
-        logger.info('Subscription event processed successfully', {
-          stripeSubscriptionId,
-          subscriptionId: result.subscriptionId,
-          reason: result.reason,
-        });
+        // Always return the result so the caller (outside this transaction) can
+        // act on rejections — e.g. cancel a duplicate subscription in Stripe.
+        return result;
       },
       {
         isolationLevel: 'Serializable',
@@ -1937,6 +1940,68 @@ async function handleSubscriptionEvent(
         timeout: 30000,
       }
     );
+
+    // ── Duplicate-subscription cancellation (outside the transaction) ─────────
+    // If a provider somehow completed TWO checkout sessions, the invariant
+    // rejects the second subscription's webhook — but the Stripe subscription
+    // still exists and would charge the customer. Cancel the duplicate now.
+    if (!txResult?.allowed && txResult?.reason === 'one-current-subscription-invariant-new-stripe-id-rejected') {
+      try {
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, { apiVersion: '2026-01-28.clover' as any });
+        const canceled = await stripe.subscriptions.cancel(stripeSubscriptionId, {
+          proration_behavior: 'none',   // no prorated credit for a never-authorized charge
+          invoice_now: false,           // do not generate a final invoice
+        });
+        logger.warn('Duplicate Stripe subscription cancelled after invariant rejection', {
+          stripeSubscriptionId,
+          canceledAt: canceled.canceled_at,
+          providerCustomer: stripeCustomerId,
+          eventId: event.id,
+        });
+        await prisma.auditLog.create({
+          data: {
+            action: 'SUBSCRIPTION_DUPLICATE_CANCELLED',
+            actorId: 'system',
+            actorRole: 'SYSTEM',
+            targetType: 'SUBSCRIPTION',
+            targetId: stripeSubscriptionId,
+            success: true,
+            metadata: {
+              reason: 'one-current-subscription-invariant-new-stripe-id-rejected',
+              stripeCustomerId,
+              eventId: event.id,
+              note: 'Duplicate subscription cancelled in Stripe to prevent double billing. Provider kept their original subscription.',
+            } as any,
+          },
+        });
+      } catch (cancelErr: any) {
+        // CRITICAL: the customer WILL be charged for this duplicate.
+        // Surface loudly — this needs manual intervention.
+        logger.error('FAILED to cancel duplicate Stripe subscription — customer will be double-charged', {
+          stripeSubscriptionId,
+          stripeCustomerId,
+          error: cancelErr?.message,
+          eventId: event.id,
+        });
+        await prisma.auditLog.create({
+          data: {
+            action: 'SUBSCRIPTION_DUPLICATE_CANCEL_FAILED',
+            actorId: 'system',
+            actorRole: 'SYSTEM',
+            targetType: 'SUBSCRIPTION',
+            targetId: stripeSubscriptionId,
+            success: false,
+            metadata: {
+              reason: 'one-current-subscription-invariant-new-stripe-id-rejected',
+              error: cancelErr?.message,
+              manualAction: 'Cancel this subscription in the Stripe dashboard and refund any charge',
+              stripeCustomerId,
+              eventId: event.id,
+            } as any,
+          },
+        }).catch(() => {});
+      }
+    }
   }, { operationName: 'webhook-subscription-event' });
 }
 
