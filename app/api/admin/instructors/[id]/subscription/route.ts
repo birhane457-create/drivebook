@@ -396,6 +396,15 @@ export async function POST(
             } as any,
           });
 
+          // Step 6b: Sync the linked Business record's tier (entitlement surfaces
+          // like Business Setup read Business.subscriptionTier via getBusinessConfig)
+          if (lockedProvider.businessId) {
+            await (tx as any).business.update({
+              where: { id: lockedProvider.businessId },
+              data: { subscriptionTier: tier as any },
+            }).catch(() => { /* Business row may not exist — non-fatal */ });
+          }
+
           // Step 7: Mutate each target subscription (locked, from post-lock re-read set)
           for (const sub of targetSubscriptions) {
             await tx.subscription.update({
