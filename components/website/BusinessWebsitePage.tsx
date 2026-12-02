@@ -58,8 +58,11 @@ export default function BusinessWebsitePage({
   canonicalUrl,
 }: BusinessWebsitePageProps) {
   const { terminology, branding, aiConfig, services } = config
-  const primary   = branding.primaryColour   ?? '#3B82F6'
-  const secondary = branding.secondaryColour ?? '#10B981'
+  // PRO+ tiers get custom colours from BusinessBranding.
+  // BASIC uses the platform defaults — custom branding is a PRO+ entitlement.
+  const isBrandingEligible = ['PRO', 'STUDIO', 'PREMIUM'].includes(config.subscriptionTier ?? 'BASIC')
+  const primary   = isBrandingEligible ? (branding.primaryColour   ?? '#3B82F6') : '#3B82F6'
+  const secondary = isBrandingEligible ? (branding.secondaryColour ?? '#10B981') : '#10B981'
   // V-09 FIX: apply fontFamily and theme from branding config.
   // fontFamily is injected as a CSS custom property and applied via style.
   // theme controls the Tailwind dark/light mode class on the root element.
