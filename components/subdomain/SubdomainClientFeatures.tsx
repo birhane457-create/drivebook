@@ -65,7 +65,7 @@ export default function SubdomainClientFeatures({ primary, instructorName, isAcc
           {isAcceptingBookings ? (
             <button
               onClick={openBooking}
-              className="flex-1 flex flex-col items-center justify-center py-2.5 gap-0.5 text-foreground font-bold"
+              className="flex-1 flex flex-col items-center justify-center py-2.5 gap-0.5 text-white font-bold"
               style={{ backgroundColor: primary }}
             >
               <CalendarDays className="h-5 w-5" />
@@ -74,7 +74,7 @@ export default function SubdomainClientFeatures({ primary, instructorName, isAcc
           ) : (
             <a
               href="/instructors"
-              className="flex-1 flex flex-col items-center justify-center py-2.5 gap-0.5 bg-gray-200 text-muted-foreground/60"
+              className="flex-1 flex flex-col items-center justify-center py-2.5 gap-0.5 bg-gray-100 text-gray-500"
             >
               <CalendarDays className="h-5 w-5" />
               <span className="text-[11px] font-medium">Find Others</span>
@@ -97,14 +97,14 @@ export default function SubdomainClientFeatures({ primary, instructorName, isAcc
         <div className="flex items-center gap-3 px-4 py-3 shrink-0 border-b border-gray-100" style={{ backgroundColor: primary }}>
           <button
             onClick={() => setBookingOpen(false)}
-            className="text-foreground p-1.5 rounded-lg hover:bg-white/20 active:bg-white/30"
+            className="text-white p-1.5 rounded-lg hover:bg-white/20 active:bg-white/30"
             aria-label="Back"
           >
             <ChevronLeft className="h-6 w-6" />
           </button>
           <div>
-            <p className="text-foreground font-bold text-base leading-tight">Book a Lesson</p>
-            {instructorName && <p className="text-foreground/80 text-xs">with {instructorName}</p>}
+            <p className="text-white font-bold text-base leading-tight">Book a Lesson</p>
+            {instructorName && <p className="text-white/80 text-xs">with {instructorName}</p>}
           </div>
         </div>
 
@@ -112,7 +112,7 @@ export default function SubdomainClientFeatures({ primary, instructorName, isAcc
         <div className="flex-1 overflow-y-auto overscroll-contain">
           <div className="p-4 pb-8">
             {children ?? (
-              <p className="text-muted-foreground/60 text-sm text-center mt-8">Loading booking form...</p>
+              <p className="text-gray-500 text-sm text-center mt-8">Loading booking form...</p>
             )}
           </div>
         </div>
@@ -128,7 +128,7 @@ function NavTab({ icon, label, onClick }: { icon: React.ReactNode; label: string
   return (
     <button
       onClick={onClick}
-      className="flex-1 flex flex-col items-center justify-center py-2.5 gap-0.5 text-muted-foreground/60 active:text-gray-900 active:bg-gray-50"
+      className="flex-1 flex flex-col items-center justify-center py-2.5 gap-0.5 text-gray-500 active:text-gray-900 active:bg-gray-50"
     >
       {icon}
       <span className="text-[11px] font-medium">{label}</span>

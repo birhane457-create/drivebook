@@ -519,7 +519,7 @@ export default async function SubdomainBookingPage({
   ];
 
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="light min-h-screen bg-gray-50">
       {/* JSON-LD structured data for Google rich results */}
       <script
         type="application/ld+json"
@@ -733,7 +733,7 @@ export default async function SubdomainBookingPage({
                   <p className="text-xs text-gray-500 font-medium uppercase tracking-wide mb-1">Next Available</p>
                   <div className="space-y-0.5">
                     {nextAvailableSlots.slice(0, 2).map((slot, i) => (
-                      <p key={i} className={`font-semibold ${i === 0 ? 'text-gray-900' : 'text-muted-foreground/60 text-sm font-normal'}`}>{slot}</p>
+                      <p key={i} className={`font-semibold ${i === 0 ? 'text-gray-900' : 'text-gray-500 text-sm font-normal'}`}>{slot}</p>
                     ))}
                   </div>
                 </div>
@@ -799,7 +799,7 @@ export default async function SubdomainBookingPage({
                         return (
                           <div key={mins} className="flex flex-col items-center px-3 py-1.5 rounded-lg border border-gray-200 bg-gray-50 text-center">
                             <span className="text-sm font-semibold text-gray-800">{formatDuration(mins)}</span>
-                            <span className="text-xs text-muted-foreground/60">${cost % 1 === 0 ? cost.toFixed(0) : cost.toFixed(2)}</span>
+                            <span className="text-xs text-gray-500">${cost % 1 === 0 ? cost.toFixed(0) : cost.toFixed(2)}</span>
                           </div>
                         );
                       })}
@@ -1112,7 +1112,7 @@ export default async function SubdomainBookingPage({
                 </div>
               )}
               <h2 className="text-xl font-bold text-gray-900 mb-0.5">Book Your Lesson</h2>
-              <p className="text-sm text-muted-foreground/60 mb-6">Takes less than 60 seconds · No app install required</p>
+              <p className="text-sm text-gray-500 mb-6">Takes less than 60 seconds · No app install required</p>
               {isAcceptingBookings ? (
                 <SubdomainBookingEntry
                   provider={{

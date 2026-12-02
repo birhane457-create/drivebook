@@ -69,7 +69,7 @@ export default function SubdomainDesktopNav({ primary, hasBio }: Props) {
       </button>
       <button
         onClick={() => scrollTo('booking-form')}
-        className="ml-1 px-4 py-1.5 rounded-lg text-foreground text-sm font-semibold transition-opacity hover:opacity-90"
+        className="ml-1 px-4 py-1.5 rounded-lg text-white text-sm font-semibold transition-opacity hover:opacity-90"
         style={{ backgroundColor: primary }}
       >
         Book Now

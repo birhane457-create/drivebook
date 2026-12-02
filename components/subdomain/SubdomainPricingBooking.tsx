@@ -84,7 +84,7 @@ export default function SubdomainPricingBooking({
               </div>
               <div className="flex items-center gap-2">
                 <p className="font-bold" style={{ color: secondary }}>${price.toFixed(0)}</p>
-                <span className="text-xs text-foreground group-hover:text-muted-foreground/60 transition-colors">Book →</span>
+                <span className="text-xs text-gray-500 group-hover:text-gray-700 transition-colors">Book →</span>
               </div>
             </button>
           ))}
@@ -113,7 +113,7 @@ export default function SubdomainPricingBooking({
       <button
         type="button"
         onClick={() => openWith(null)}
-        className="w-full py-4 rounded-xl text-foreground font-bold text-lg transition-all hover:opacity-90 active:scale-95"
+        className="w-full py-4 rounded-xl text-white font-bold text-lg transition-all hover:opacity-90 active:scale-95"
         style={{ backgroundColor: primary }}
       >
         Book Your Lesson →
@@ -127,7 +127,7 @@ export default function SubdomainPricingBooking({
             <div className="max-w-4xl mx-auto px-4 h-14 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <div
-                  className="w-7 h-7 rounded-full flex items-center justify-center text-foreground text-xs font-bold shrink-0"
+                  className="w-7 h-7 rounded-full flex items-center justify-center text-white text-xs font-bold shrink-0"
                   style={{ backgroundColor: primary }}
                 >
                   {instructor.name.charAt(0)}
