@@ -49,10 +49,12 @@ export async function generateMetadata({
 
   const { getDisplayName } = await import('@/lib/utils/account');
   const metaDisplayName = getDisplayName(instructor as any);
+  // serviceAreas may be the literal string "[]" (editor bug) — treat as empty
+  const metaAreas = (instructor.serviceAreas && instructor.serviceAreas !== '[]') ? instructor.serviceAreas : '';
   const title = `Book Driving Lessons with ${metaDisplayName}`;
   const description = instructor.bio
     ? instructor.bio.slice(0, 155)
-    : `Book driving lessons with ${metaDisplayName}${instructor.serviceAreas ? ` in ${instructor.serviceAreas}` : ''}. From $${instructor.hourlyRate}/hr. Easy online booking, no account needed.`;
+    : `Book driving lessons with ${metaDisplayName}${metaAreas ? ` in ${metaAreas}` : ''}. From $${instructor.hourlyRate}/hr. Easy online booking, no account needed.`;
 
   return {
     title,
@@ -93,11 +95,22 @@ export default async function SubdomainBookingPage({
     const websiteData = await fetchProviderWebsiteData(params.slug, rootDomain)
     if (websiteData) {
       const { config } = websiteData
-      // Use generic renderer when business has custom terminology or non-driving template
+      // Use generic renderer when business has custom terminology or services
+      // that differ from the DEFAULT driving template. Comparing against the
+      // template's own service set — not a substring check: the default
+      // template includes 'PDA Test Package' (no 'lesson' in the name), so a
+      // substring check routed EVERY standard driving provider to the generic
+      // renderer, losing vehicle types, languages, specialties, video and
+      // years of experience that only the driving renderer displays.
+      const { drivingDefaultConfig } = await import('@/lib/presets/driving/config')
+      const defaultServiceNames = new Set(
+        drivingDefaultConfig.services.map((s: any) => s.name.toLowerCase())
+      )
       const isCustomised =
         config.terminology.provider !== 'provider' ||
         config.terminology.booking !== 'Lesson' ||
-        (config.services.length > 0 && config.services.some(s => !s.name.toLowerCase().includes('lesson')))
+        (config.services.length > 0 &&
+          config.services.some((s: any) => !defaultServiceNames.has(s.name.toLowerCase())))
       if (isCustomised) {
         return <BusinessWebsitePage {...websiteData} />
       }
@@ -147,6 +160,11 @@ export default async function SubdomainBookingPage({
       subscriptionStatus: true,
       trialEndsAt: true,
       businessName: true,
+      // Profile richness fields rendered on the public page (Teaching style
+      // chips, video embed) — these were missing from the select, so the
+      // renderer always saw undefined even when the provider filled them in.
+      specialties: true,
+      videoUrl: true,
     },
   }) as any;
 
@@ -160,6 +178,12 @@ export default async function SubdomainBookingPage({
   }
 
   if (!instructor) notFound();
+
+  // Sanitize serviceAreas: an editor bug has saved the literal string "[]"
+  // for some providers — it renders as "[]" on the page. Treat it as empty.
+  if ((instructor as any).serviceAreas === '[]' || (instructor as any).serviceAreas === '') {
+    (instructor as any).serviceAreas = null;
+  }
 
   // ── Subscription gate ─────────────────────────────────────────────────────
   // Inactive instructors' subdomain pages show a "not accepting bookings" message.

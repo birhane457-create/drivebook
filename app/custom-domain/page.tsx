@@ -243,12 +243,17 @@ export default async function CustomDomainPage({
       const websiteData = await fetchProviderWebsiteData(slug, rootDomain);
       if (websiteData) {
         const { config } = websiteData;
-        // Use the same isCustomised gate as the subdomain page so both surfaces
-        // route to the same renderer for the same provider configuration.
+        const { drivingDefaultConfig } = await import('@/lib/presets/driving/config');
+        const defaultServiceNames = new Set(
+          drivingDefaultConfig.services.map((s: any) => s.name.toLowerCase())
+        );
+        // Use the same isCustomised gate as the subdomain page — compare against the
+        // default driving template service set, not a substring check.
         const isCustomised =
           config.terminology.provider !== 'provider' ||
           config.terminology.booking !== 'Lesson' ||
-          (config.services.length > 0 && config.services.some((s: any) => !s.name.toLowerCase().includes('lesson')));
+          (config.services.length > 0 &&
+            config.services.some((s: any) => !defaultServiceNames.has(s.name.toLowerCase())));
         if (isCustomised) {
           return (
             <BusinessWebsitePage {...websiteData} canonicalUrl={`https://${customDomain}`} />
