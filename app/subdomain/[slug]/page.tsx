@@ -186,9 +186,10 @@ export default async function SubdomainBookingPage({
   // (canonical store uses the inverted sense compared to Provider.showBrandingOnBookingPage)
   const hasBranding = isBrandingEligible && !canonicalBranding.showPlatformBranding;
   const brandLogo = hasBranding ? canonicalBranding.logo : null;
-  // Colors apply regardless of tier — fall back to defaults if not set
-  const primary = canonicalBranding.primaryColour || '#3B82F6';
-  const secondary = canonicalBranding.secondaryColour || '#10B981';
+  // PRO+ tiers get custom colours from BusinessBranding.
+  // BASIC uses the platform defaults — the provider has not unlocked custom branding.
+  const primary   = isBrandingEligible ? (canonicalBranding.primaryColour   || '#3B82F6') : '#3B82F6';
+  const secondary = isBrandingEligible ? (canonicalBranding.secondaryColour || '#10B981') : '#10B981';
 
   // All tiers: optional display/trading name shown in place of personal name on all student-facing surfaces
   // Uses the centralised getDisplayName utility — never use instructor.name directly here.
