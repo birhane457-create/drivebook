@@ -598,77 +598,78 @@ export default async function SubdomainBookingPage({
               {instructor.profileImage ? (
                 <Image src={instructor.profileImage} alt={instructor.name} fill className="object-cover" />
               ) : (
-                <div className="w-full h-full flex items-center justify-center text-4xl font-bold text-foreground" style={{ background: primary }}>
+                <div className="w-full h-full flex items-center justify-center text-4xl font-bold text-white" style={{ background: primary }}>
                   {instructor.name.charAt(0)}
                 </div>
               )}
             </div>
-              <div className="text-foreground">
-              <h1 className="text-2xl sm:text-3xl font-bold">{displayName}</h1>
+            {/* Hero text — always white on the coloured gradient for WCAG AA contrast */}
+            <div className="text-white drop-shadow-sm">
+              <h1 className="text-2xl sm:text-3xl font-bold text-white">{displayName}</h1>
               <div className="flex items-center gap-1 mt-1">
                 {instructor.totalReviews > 0 ? (
                   <>
                     {[...Array(5)].map((_, i) => (
-                      <Star key={i} className={`h-4 w-4 ${i < Math.round(instructor.averageRating ?? 5) ? 'fill-white text-foreground' : 'text-foreground/40'}`} />
+                      <Star key={i} className={`h-4 w-4 ${i < Math.round(instructor.averageRating ?? 5) ? 'fill-white text-white' : 'text-white/50'}`} />
                     ))}
-                    <span className="ml-1 text-sm text-foreground/80">
+                    <span className="ml-1 text-sm text-white/90">
                       {instructor.averageRating?.toFixed(1)} · {instructor.totalReviews} {instructor.totalReviews === 1 ? 'review' : 'reviews'}
                     </span>
                   </>
                 ) : (
-                  <span className="text-sm text-foreground/70 bg-secondary px-2 py-0.5 rounded-full">New on DriveBook</span>
+                  <span className="text-sm text-white/80 bg-black/20 px-2 py-0.5 rounded-full">New on DriveBook</span>
                 )}
               </div>
               {instructor.serviceAreas && (
-                <div className="flex items-center gap-1 mt-1 text-foreground/80 text-sm">
+                <div className="flex items-center gap-1 mt-1 text-white/90 text-sm">
                   <MapPin className="h-3.5 w-3.5" />
                   {instructor.serviceAreas}
                 </div>
               )}
               {!instructor.serviceAreas && baseSuburb && (
-                <div className="flex items-center gap-1 mt-1 text-foreground/80 text-sm">
+                <div className="flex items-center gap-1 mt-1 text-white/90 text-sm">
                   <MapPin className="h-3.5 w-3.5" />
                   {baseSuburb}{instructor.serviceRadiusKm ? ` & surrounding areas` : ''}
                 </div>
               )}
               {!instructor.serviceAreas && !baseSuburb && instructor.serviceRadiusKm && (
-                <div className="flex items-center gap-1 mt-1 text-foreground/80 text-sm">
+                <div className="flex items-center gap-1 mt-1 text-white/90 text-sm">
                   <MapPin className="h-3.5 w-3.5" />
                   Serves up to {instructor.serviceRadiusKm} km radius
                 </div>
               )}
               {vehicleTypes.length > 0 && (
-                <div className="flex items-center gap-1 mt-1 text-foreground/70 text-xs">
+                <div className="flex items-center gap-1 mt-1 text-white/85 text-xs">
                   <Car className="h-3.5 w-3.5" />
                   {vehicleTypes.join(' & ')} driving lessons
                 </div>
               )}
               <div className="flex items-center gap-4 mt-2">
                 {yearsExperience && (
-                  <div className="flex items-center gap-1 text-foreground/90 text-xs">
+                  <div className="flex items-center gap-1 text-white/90 text-xs">
                     <Award className="h-3.5 w-3.5" />
                     {yearsExperience}+ yrs experience
                   </div>
                 )}
                 {instructor.totalReviews > 0 && (
-                  <div className="flex items-center gap-1 text-foreground/90 text-xs">
+                  <div className="flex items-center gap-1 text-white/90 text-xs">
                     <Users className="h-3.5 w-3.5" />
                     {instructor.totalReviews} students
                   </div>
                 )}
                 {nextAvailableLabel && (
-                  <div className="flex items-center gap-1 text-foreground/90 text-xs">
+                  <div className="flex items-center gap-1 text-white/90 text-xs">
                     <Calendar className="h-3.5 w-3.5" />
                     {nextAvailableSlots[0]}
                   </div>
                 )}
               </div>
-              {/* Hero CTA — visible on all screen sizes, scrolls to booking form on desktop */}
+              {/* Hero CTA */}
               {isAcceptingBookings && (
                 <div className="mt-4">
                   <a
                     href="#booking-form"
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold bg-white/15 hover:bg-white/25 border border-white/30 text-foreground transition-all"
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold bg-white/20 hover:bg-white/30 border border-white/40 text-white transition-all"
                   >
                     <Calendar className="h-4 w-4" />
                     Book a lesson
@@ -729,7 +730,7 @@ export default async function SubdomainBookingPage({
               <div className="rounded-xl p-4 border-2 flex items-start gap-3" style={{ backgroundColor: `${primary}10`, borderColor: `${primary}40` }}>
                 <Calendar className="h-5 w-5 shrink-0 mt-0.5" style={{ color: primary }} />
                 <div>
-                  <p className="text-xs text-muted-foreground/60 font-medium uppercase tracking-wide mb-1">Next Available</p>
+                  <p className="text-xs text-gray-500 font-medium uppercase tracking-wide mb-1">Next Available</p>
                   <div className="space-y-0.5">
                     {nextAvailableSlots.slice(0, 2).map((slot, i) => (
                       <p key={i} className={`font-semibold ${i === 0 ? 'text-gray-900' : 'text-muted-foreground/60 text-sm font-normal'}`}>{slot}</p>
@@ -746,7 +747,7 @@ export default async function SubdomainBookingPage({
                 <p className="text-base text-gray-600 leading-relaxed">{instructor.bio}</p>
                 {/* Platform context — adds a sentence for SEO on substantial bios */}
                 {bioIsSubstantial && (
-                  <p className="text-sm text-muted-foreground/60 leading-relaxed mt-3 pt-3 border-t border-gray-50">
+                  <p className="text-sm text-gray-500 leading-relaxed mt-3 pt-3 border-t border-gray-50">
                     {displayName} is a verified DriveBook instructor
                     {baseSuburb ? ` based in ${baseSuburb}` : ''}
                     {vehicleTypes.length > 0 ? `, offering ${vehicleTypes.join(' and ')} driving lessons` : ''}.
@@ -1134,7 +1135,7 @@ export default async function SubdomainBookingPage({
                 <div className="text-center py-8">
                   <AlertTriangle className="h-12 w-12 text-amber-400 mx-auto mb-3" />
                   <p className="font-semibold text-gray-900 mb-1">{displayName} is not currently accepting bookings</p>
-                  <p className="text-sm text-muted-foreground/60 mb-5">This instructor's account is temporarily inactive. Please check back later or find another instructor.</p>
+                  <p className="text-sm text-gray-500 mb-5">This instructor's account is temporarily inactive. Please check back later or find another instructor.</p>
                   <a href="/instructors" className="inline-flex items-center gap-2 bg-primary hover:bg-primary/90 text-foreground px-5 py-2.5 rounded-lg font-semibold text-sm transition-colors">
                     Find Another Instructor
                   </a>
