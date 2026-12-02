@@ -239,7 +239,7 @@ export default function SubdomainBookingWizard({ provider: instructor, primary, 
       {/* <ProgressBar /> */}
 
       {error && (
-        <div className={`p-3 border rounded-lg text-sm ${priceUpdated ? 'bg-amber-900/40 border-amber-500/40 text-amber-200' : 'bg-red-900/40 border-red-500/40 text-red-200'}`}>
+        <div className={`p-3 border rounded-lg text-sm ${priceUpdated ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-red-50 border-red-200 text-red-700'}`}>
           {priceUpdated && <span className="font-semibold">Prices updated — </span>}
           {error}
         </div>
@@ -252,7 +252,7 @@ export default function SubdomainBookingWizard({ provider: instructor, primary, 
           <button
             type="button"
             onClick={handlePackageContinue}
-            className="w-full py-3 rounded-xl text-foreground font-bold transition-all hover:opacity-90"
+            className="w-full py-3 rounded-xl text-white font-bold transition-all hover:opacity-90"
             style={{ backgroundColor: primary }}
           >
             Continue →
@@ -264,28 +264,28 @@ export default function SubdomainBookingWizard({ provider: instructor, primary, 
       {step === 'test-package' && (
         <div className="space-y-4">
           <div className="text-center space-y-1 mb-2">
-            <h3 className="text-xl font-bold text-foreground">Add a PDA Test Pack?</h3>
-            <p className="text-sm text-foreground/70">Optional add-on configured by your instructor</p>
+            <h3 className="text-xl font-bold text-gray-900">Add a PDA Test Pack?</h3>
+            <p className="text-sm text-gray-500">Optional add-on configured by your instructor</p>
           </div>
 
           {/* Card — highlights when selected */}
           <div
             className="rounded-xl border-2 p-5"
             style={{
-              borderColor: bookingState.includeTestPackage ? primary : 'rgba(255,255,255,0.12)',
-              backgroundColor: bookingState.includeTestPackage ? `${primary}22` : 'rgba(255,255,255,0.04)',
+              borderColor: bookingState.includeTestPackage ? primary : '#e5e7eb',
+              backgroundColor: bookingState.includeTestPackage ? `${primary}12` : 'transparent',
             }}
           >
             <div className="flex items-start justify-between gap-4">
               <div className="space-y-1 flex-1">
-                <p className="font-semibold text-foreground text-base">PDA Test Pack</p>
+                <p className="font-semibold text-gray-900 text-base">PDA Test Pack</p>
                 {instructor.testPackageDuration && (
-                  <p className="text-sm text-foreground/70">{instructor.testPackageDuration} min session</p>
+                  <p className="text-sm text-gray-500">{instructor.testPackageDuration} min session</p>
                 )}
                 {instructor.testPackageIncludes && instructor.testPackageIncludes.length > 0 && (
                   <ul className="mt-2 space-y-0.5">
                     {instructor.testPackageIncludes.map((item, i) => (
-                      <li key={i} className="flex items-center gap-1.5 text-sm text-foreground/85">
+                      <li key={i} className="flex items-center gap-1.5 text-sm text-gray-700">
                         <span className="text-emerald-400">✓</span> {item}
                       </li>
                     ))}
@@ -305,14 +305,14 @@ export default function SubdomainBookingWizard({ provider: instructor, primary, 
             <button
               type="button"
               onClick={() => { updateBooking({ includeTestPackage: false }); handleNext(); }}
-              className="py-3 rounded-xl border border-white/20 text-foreground/70 font-semibold text-sm hover:border-white/40 hover:text-foreground transition-all"
+              className="py-3 rounded-xl border border-gray-200 text-gray-600 font-semibold text-sm hover:border-gray-300 hover:text-gray-900 transition-all"
             >
               Skip for now
             </button>
             <button
               type="button"
               onClick={() => { updateBooking({ includeTestPackage: true }); handleNext(); }}
-              className="py-3 rounded-xl text-foreground font-bold text-sm transition-all hover:opacity-90"
+              className="py-3 rounded-xl text-white font-bold text-sm transition-all hover:opacity-90"
               style={{ backgroundColor: primary }}
             >
               Yes, add it →
@@ -322,7 +322,7 @@ export default function SubdomainBookingWizard({ provider: instructor, primary, 
           <button
             type="button"
             onClick={handleBack}
-            className="w-full text-sm text-foreground/60 hover:text-foreground/90 underline"
+            className="w-full text-sm text-gray-500 hover:text-gray-800 underline"
           >
             ← Back
           </button>
@@ -337,7 +337,7 @@ export default function SubdomainBookingWizard({ provider: instructor, primary, 
             <button
               type="button"
               onClick={handleBack}
-              className="flex-1 py-3 rounded-xl border border-white/30 text-foreground/85 font-semibold hover:border-white/60 hover:text-foreground"
+              className="flex-1 py-3 rounded-xl border border-gray-300 text-gray-700 font-semibold hover:border-gray-400 hover:text-gray-900"
             >
               ← Back
             </button>
@@ -345,7 +345,7 @@ export default function SubdomainBookingWizard({ provider: instructor, primary, 
               type="button"
               onClick={handleBookTypeContinue}
               disabled={!bookingState.bookingType}
-              className="flex-1 py-3 rounded-xl text-foreground font-bold disabled:opacity-40"
+              className="flex-1 py-3 rounded-xl text-white font-bold disabled:opacity-40"
               style={{ backgroundColor: primary }}
             >
               Continue →
@@ -362,7 +362,7 @@ export default function SubdomainBookingWizard({ provider: instructor, primary, 
             <button
               type="button"
               onClick={handleBack}
-              className="flex-1 py-3 rounded-xl border border-white/30 text-foreground/85 font-semibold hover:border-white/60 hover:text-foreground"
+              className="flex-1 py-3 rounded-xl border border-gray-300 text-gray-700 font-semibold hover:border-gray-400 hover:text-gray-900"
             >
               ← Back
             </button>
@@ -370,7 +370,7 @@ export default function SubdomainBookingWizard({ provider: instructor, primary, 
               type="button"
               onClick={handleScheduleContinue}
               disabled={bookingState.scheduledBookings.length === 0}
-              className="flex-1 py-3 rounded-xl text-foreground font-bold disabled:opacity-40"
+              className="flex-1 py-3 rounded-xl text-white font-bold disabled:opacity-40"
               style={{ backgroundColor: primary }}
             >
               Continue →
@@ -387,7 +387,7 @@ export default function SubdomainBookingWizard({ provider: instructor, primary, 
             <button
               type="button"
               onClick={handleBack}
-              className="flex-1 py-3 rounded-xl border border-white/30 text-foreground/85 font-semibold hover:border-white/60 hover:text-foreground"
+              className="flex-1 py-3 rounded-xl border border-gray-300 text-gray-700 font-semibold hover:border-gray-400 hover:text-gray-900"
             >
               ← Back
             </button>
@@ -396,7 +396,7 @@ export default function SubdomainBookingWizard({ provider: instructor, primary, 
               onClick={handleSubmit}
               disabled={loading || bookingState.emailVerificationRequired}
               title={bookingState.emailVerificationRequired ? 'Please verify your email ownership to continue' : undefined}
-              className="flex-1 py-3 rounded-xl text-foreground font-bold disabled:opacity-40"
+              className="flex-1 py-3 rounded-xl text-white font-bold disabled:opacity-40"
               style={{ backgroundColor: primary }}
             >
               {loading ? 'Processing...' : 'Continue to Payment →'}

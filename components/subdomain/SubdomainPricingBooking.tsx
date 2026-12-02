@@ -104,7 +104,7 @@ export default function SubdomainPricingBooking({
           </div>
           <div className="flex items-center gap-2">
             <p className="font-bold" style={{ color: secondary }}>${pdaPackage.price.toFixed(2)}</p>
-            <span className="text-xs text-foreground group-hover:text-muted-foreground/60 transition-colors">Book →</span>
+            <span className="text-xs text-gray-500 group-hover:text-gray-700 transition-colors">Book →</span>
           </div>
         </button>
       )}
@@ -121,9 +121,9 @@ export default function SubdomainPricingBooking({
 
       {/* ── Full-screen overlay ──────────────────────────────────────────── */}
       {open && (
-        <div className="dark fixed inset-0 z-[100] bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 overflow-y-auto">
+        <div className="light fixed inset-0 z-[100] bg-gray-50 overflow-y-auto">
           {/* Header */}
-          <div className="sticky top-0 z-10 bg-gradient-to-r from-white/5 to-white/2 border-b border-white/6 backdrop-blur-sm shadow-sm">
+          <div className="sticky top-0 z-10 bg-white border-b border-gray-100 shadow-sm">
             <div className="max-w-4xl mx-auto px-4 h-14 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <div
@@ -132,16 +132,16 @@ export default function SubdomainPricingBooking({
                 >
                   {instructor.name.charAt(0)}
                 </div>
-                <span className="font-semibold text-foreground/90 text-sm truncate max-w-[200px]">
+                <span className="font-semibold text-gray-900 text-sm truncate max-w-[200px]">
                   {instructor.name}
                 </span>
                 {preSelected && (
-                  <span className="text-foreground/40 text-xs hidden sm:inline">· {preSelected.label}</span>
+                  <span className="text-gray-400 text-xs hidden sm:inline">· {preSelected.label}</span>
                 )}
               </div>
               <button
                 onClick={() => setOpen(false)}
-                className="flex items-center gap-1.5 text-sm text-foreground/60 hover:text-foreground transition-colors"
+                className="flex items-center gap-1.5 text-sm text-gray-500 hover:text-gray-900 transition-colors"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
