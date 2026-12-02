@@ -406,7 +406,12 @@ export default async function SubdomainBookingPage({
 
   const searchedLocation = searchParams.location || null;
   const languages = instructor.languages ? instructor.languages.split(',').map((l: string) => l.trim()) : [];
-  const vehicleTypes = instructor.vehicleTypes ? instructor.vehicleTypes.split(',').map((v: string) => v.trim()) : [];
+  const vehicleTypeMap: Record<string, string> = {
+    AUTO: 'Automatic', MANUAL: 'Manual', BOTH: 'Automatic & Manual',
+  };
+  const vehicleTypes = instructor.vehicleTypes
+    ? instructor.vehicleTypes.split(',').map((v: string) => vehicleTypeMap[v.trim().toUpperCase()] ?? v.trim()).filter(Boolean)
+    : [];
 
   // Extract suburb from baseAddress — handles multiple formats:
   // "Maylands WA 6051", "12 Smith St, Maylands WA 6051", "Maylands"
@@ -611,7 +616,7 @@ export default async function SubdomainBookingPage({
                     </span>
                   </>
                 ) : (
-                  <span className="text-sm text-foreground/70 bg-secondary px-2 py-0.5 rounded-full">New instructor</span>
+                  <span className="text-sm text-foreground/70 bg-secondary px-2 py-0.5 rounded-full">New on DriveBook</span>
                 )}
               </div>
               {instructor.serviceAreas && (
