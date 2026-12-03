@@ -242,9 +242,8 @@ export default function BookLessonPage() {
     }
   };
 
-  // Wallet refresh with polling — waits until balance increases after top-up
-  const refreshWalletBalance = async (): Promise<void> => {
-    const beforeBalance = walletBalance;
+  // Wallet refresh with polling — waits until balance is sufficient to cover the cart
+  const refreshWalletBalance = async (requiredAmount: number): Promise<void> => {
     const maxAttempts = 15; // 15 attempts × 2s = 30s timeout
     const pollInterval = 2000; // 2 seconds
 
@@ -256,9 +255,9 @@ export default function BookLessonPage() {
           const newBalance = wallet.creditsRemaining || 0;
           setWalletBalance(newBalance);
           setWalletTransactions(wallet.transactions || []);
-          
-          if (newBalance > beforeBalance) {
-            // Balance increased — webhook processed successfully
+
+          if (newBalance >= requiredAmount) {
+            // Balance is now sufficient to cover the cart
             return;
           }
         }
@@ -271,9 +270,10 @@ export default function BookLessonPage() {
       }
     }
 
-    // Timeout: balance didn't increase within 30s
-    // Don't throw — just log and use whatever balance we have
-    console.warn('Wallet balance did not increase after top-up within 30s');
+    // Timeout: credit did not appear within 30s — show a visible message
+    setError(
+      'Your wallet credit is still being processed. Wait a moment and refresh the page, or contact support if the issue persists.'
+    );
   };
 
   const loadClientData = async () => {
@@ -457,6 +457,7 @@ export default function BookLessonPage() {
       setError(
         `Insufficient credits. You need $${selectedService.price.toFixed(2)} but only have $${walletBalance.toFixed(2)}`
       );
+      setShowTopUp(true);
       return;
     }
 
@@ -532,6 +533,7 @@ export default function BookLessonPage() {
       setError(
         `Insufficient credits. You need $${newCartTotal.toFixed(2)} but only have $${walletBalance.toFixed(2)}`
       );
+      setShowTopUp(true);
       return;
     }
 
@@ -1391,8 +1393,8 @@ export default function BookLessonPage() {
             initialAmount={Math.max(0, cartTotal - walletBalance).toFixed(2)}
             onSuccess={async () => {
               setShowTopUp(false);
-              // Poll until wallet reflects the new credit (webhook may lag 2-10s)
-              await refreshWalletBalance();
+              // Poll until wallet balance covers the cart total (webhook may lag 2-10s)
+              await refreshWalletBalance(cartTotal);
             }}
           />
         </StripeProvider>
