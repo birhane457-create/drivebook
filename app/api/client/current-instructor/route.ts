@@ -77,6 +77,7 @@ export async function GET(req: NextRequest) {
         averageRating: true,
         totalReviews: true,
         baseAddress: true,
+        allowedDurations: true,
         userId: true,
       }
     }) as any
@@ -177,6 +178,9 @@ export async function GET(req: NextRequest) {
         bio: instructor.bio,
         averageRating: instructor.averageRating || 4.5,
         totalReviews: instructor.totalReviews || 0,
+        allowedDurations: Array.isArray(instructor.allowedDurations)
+          ? (instructor.allowedDurations as number[])
+          : null,
         services: dynamicServices,
       },
       packageInfo,
