@@ -265,6 +265,12 @@ export class AvailabilityService {
 
         if (slotEndTime > slotEnd) break
 
+        // Never offer slots that have already elapsed today
+        if (currentTime.getTime() <= Date.now()) {
+          currentTime = addMinutes(currentTime, 30)
+          continue
+        }
+
         // Check conflict with regular bookings (+ gap buffer)
         const hasBookingConflict = bookings.some(booking => {
           if (!booking.startTime || !booking.endTime) return false
