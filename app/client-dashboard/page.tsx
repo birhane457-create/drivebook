@@ -253,7 +253,15 @@ export default function ClientDashboard() {
 
   const upcomingBookings = profile.bookings.filter(b => b.status === 'upcoming');
   const awaitingPaymentBookings = profile.bookings.filter(b => b.status === 'awaiting_payment');
-  const pastBookings = profile.bookings.filter(b => b.status === 'completed');
+  // Past lessons include explicitly completed ones, lessons whose time passed
+  // but the instructor hasn't confirmed completion yet, and no-shows (distinct outcome).
+  const pastBookings = profile.bookings.filter(b =>
+    b.status === 'completed' ||
+    b.status === 'past_awaiting_completion' ||
+    b.status === 'no_show'
+  );
+  // "Lessons Taken" counts only instructor-confirmed completions
+  const completedBookingsCount = profile.bookings.filter(b => b.status === 'completed').length;
   const usagePercent = profile.wallet.totalPaid > 0 
     ? (profile.wallet.totalSpent / profile.wallet.totalPaid) * 100 
     : 0;
@@ -558,7 +566,7 @@ export default function ClientDashboard() {
               <div>
                 <p className="text-muted-foreground text-sm font-semibold">Lessons Taken</p>
                 <p className="text-2xl md:text-3xl font-bold text-foreground mt-2">
-                  {pastBookings.length}
+                  {completedBookingsCount}
                 </p>
                 {(upcomingBookings.length > 0 || awaitingPaymentBookings.length > 0) && (
                   <p className="text-xs text-primary mt-1">
@@ -848,7 +856,7 @@ export default function ClientDashboard() {
                 <div>
                   <h3 className="text-lg font-bold text-foreground mb-4 flex items-center gap-2">
                     <span className="inline-block w-3 h-3 bg-slate-500 rounded-full"></span>
-                    Completed Lessons
+                    Past Lessons
                   </h3>
                   {pastBookings.length > 0 ? (
                     <div className="space-y-3">
@@ -871,17 +879,31 @@ export default function ClientDashboard() {
                               </span>
                             </div>
                           </div>
-                          <button
-                            onClick={() => setReviewModal({
-                              isOpen: true,
-                              bookingId: booking.id,
-                              instructorName: booking.provider?.name || 'Unknown Instructor'
-                            })}
-                            className="px-3 py-1 md:px-4 md:py-2 text-blue-400 hover:bg-blue-900/20 rounded-lg transition font-semibold flex items-center gap-1"
-                          >
-                            <Star className="w-4 h-4" />
-                            Leave Review
-                          </button>
+                          {booking.status === 'completed' ? (
+                            <button
+                              onClick={() => setReviewModal({
+                                isOpen: true,
+                                bookingId: booking.id,
+                                instructorName: booking.provider?.name || 'Unknown Instructor'
+                              })}
+                              className="px-3 py-1 md:px-4 md:py-2 text-blue-400 hover:bg-blue-900/20 rounded-lg transition font-semibold flex items-center gap-1"
+                            >
+                              <Star className="w-4 h-4" />
+                              Leave Review
+                            </button>
+                          ) : (
+                            <span
+                              className={`px-2 py-1 rounded-full text-xs font-semibold whitespace-nowrap ${
+                                booking.status === 'no_show'
+                                  ? 'bg-rose-950/40 text-rose-300 border border-rose-700/50'
+                                  : 'bg-amber-950/40 text-amber-300 border border-amber-700/50'
+                              }`}
+                            >
+                              {booking.status === 'no_show'
+                                ? 'No-Show'
+                                : 'Awaiting Instructor Confirmation'}
+                            </span>
+                          )}
                         </div>
                       ))}
                     </div>

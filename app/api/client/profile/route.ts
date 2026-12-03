@@ -5,6 +5,7 @@ import { prisma } from '@/lib/prisma';
 import { getProfileBookingCounts } from '@/lib/services/profile-counts';
 import { toBookingDurationMinutes } from '@/lib/utils/booking-duration';
 import { DEFAULT_TIMEZONE, getLocalDateKey, formatLocalTime } from '@/lib/utils/timezone';
+import { deriveClientBookingDisplayStatus } from '@/lib/booking/display-status';
 import { z } from 'zod';
 
 
@@ -53,11 +54,17 @@ export async function GET(req: NextRequest) {
       statusConditions.push({ status: 'PENDING' });
     }
     if (!requestedStatuses || requestedStatuses.has('completed')) {
-      statusConditions.push({ status: { in: ['COMPLETED', 'NO_SHOW'] } });
+      statusConditions.push({ status: 'COMPLETED' });
+    }
+    if (!requestedStatuses || requestedStatuses.has('past_awaiting_completion')) {
+      // Elapsed CONFIRMED bookings — time passed but instructor hasn't confirmed completion
       statusConditions.push({
         status: 'CONFIRMED',
         endTime: { not: null, lte: now },
       });
+    }
+    if (!requestedStatuses || requestedStatuses.has('no_show')) {
+      statusConditions.push({ status: 'NO_SHOW' });
     }
     if (!requestedStatuses || requestedStatuses.has('cancelled')) {
       statusConditions.push({ status: 'CANCELLED' });
@@ -147,7 +154,11 @@ export async function GET(req: NextRequest) {
     });
     const pastBookings = bookings.filter((b: any) => {
       if (!b.startTime) return false;
-      return b.startTime <= now && b.status === 'COMPLETED';
+      // Count any booking in a past state: completed, elapsed-not-confirmed, no-show
+      if (b.status === 'COMPLETED') return true;
+      if (b.status === 'NO_SHOW') return true;
+      if (b.status === 'CONFIRMED' && b.endTime && new Date(b.endTime) <= now) return true;
+      return false;
     });
 
     const activeBookings = bookings.filter((b: any) => {
@@ -172,34 +183,10 @@ export async function GET(req: NextRequest) {
       },
       bookings: activeBookings.map((b: any) => {
         const durationMinutes = toBookingDurationMinutes(b.duration, b.createdBy, b.bookingType);
-        // Map database status to frontend display status
-        // Rule: only use time-based fallback for CONFIRMED bookings that the
-        // cron hasn't processed yet (endTime passed but still CONFIRMED).
-        // Never override an explicit terminal status (COMPLETED, NO_SHOW, etc.)
-        let displayStatus: string;
-        switch (b.status) {
-          case 'CONFIRMED':
-            displayStatus = b.endTime && b.endTime <= now ? 'completed' : 'upcoming';
-            break;
-          case 'COMPLETED':
-          case 'NO_SHOW':
-            displayStatus = 'completed';
-            break;
-          case 'PENDING_PAYMENT':
-            displayStatus = 'awaiting_payment';
-            break;
-          case 'PENDING':
-            displayStatus = 'awaiting_confirmation';
-            break;
-          case 'CANCELLED':
-            displayStatus = 'cancelled';
-            break;
-          case 'EXPIRED':
-            displayStatus = 'expired';
-            break;
-          default:
-            displayStatus = 'upcoming';
-        }
+        // Shared display-status policy: elapsed CONFIRMED bookings are
+        // past_awaiting_completion (NOT completed) until the instructor
+        // records completion; NO_SHOW is a distinct outcome.
+        const displayStatus = deriveClientBookingDisplayStatus(b, now);
 
         // Lesson times in the PROVIDER's timezone (where the lesson happens);
         // startAt + providerTimezone included so the client can also convert

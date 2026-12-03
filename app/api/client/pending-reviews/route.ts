@@ -36,7 +36,10 @@ export async function GET() {
     const bookings = await prisma.booking.findMany({
       where: {
         customerId: { in: clientIds },
-        status: { in: ['CONFIRMED', 'COMPLETED'] },
+        // Only bookings the instructor has explicitly marked COMPLETED are
+        // eligible for review. An elapsed CONFIRMED booking is NOT completed —
+        // the instructor must record completion first (Option B policy).
+        status: 'COMPLETED',
         startTime: { lt: now },
         customerRating: null,
         reviewGivenAt: null,

@@ -54,6 +54,16 @@ const STATUS_CONFIG: Record<string, { label: string; color: string; icon: React.
     color: 'bg-green-100 text-green-800 border-green-200',
     icon: <CheckCircle className="w-4 h-4" />,
   },
+  past_awaiting_completion: {
+    label: 'Past — Awaiting Confirmation',
+    color: 'bg-amber-100 text-amber-800 border-amber-200',
+    icon: <RefreshCw className="w-4 h-4" />,
+  },
+  no_show: {
+    label: 'No-Show',
+    color: 'bg-red-100 text-red-700 border-red-200',
+    icon: <XCircle className="w-4 h-4" />,
+  },
   completed: {
     label: 'Completed',
     color: 'bg-gray-100 text-gray-700 border-gray-200',
@@ -200,6 +210,13 @@ export default function ClientBookingDetailPage() {
             </Link>
           )}
         </div>
+
+        {booking.status === 'past_awaiting_completion' && (
+          <div className="flex items-center gap-2 px-4 py-3 rounded-xl border border-amber-200 bg-amber-50 text-sm text-amber-800">
+            <Clock className="w-4 h-4 shrink-0" />
+            <span>Lesson time has passed. Waiting for your instructor to confirm this lesson is complete before you can leave a review.</span>
+          </div>
+        )}
 
         {booking.cancellationStatus === 'PENDING' && (
           <div className="flex items-center gap-2 px-4 py-3 rounded-xl border border-yellow-200 bg-yellow-50 text-sm font-semibold text-yellow-800">
