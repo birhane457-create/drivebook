@@ -24,6 +24,7 @@ export async function GET(
         totalReviews: true,
         baseAddress: true,
         serviceRadiusKm: true,
+        allowedDurations: true,
         userId: true,
       },
     });
@@ -50,7 +51,9 @@ export async function GET(
       baseAddress: provider.baseAddress ?? '',
       serviceRadiusKm: provider.serviceRadiusKm ?? 0,
       distance: 0, // Not calculated in this route — only relevant after location search
-      allowedDurations: (withDriving as any).allowedDurations,
+      allowedDurations: Array.isArray(provider.allowedDurations)
+        ? (provider.allowedDurations as number[])
+        : null,
     });
   } catch (error) {
     console.error('Error fetching provider:', error);
