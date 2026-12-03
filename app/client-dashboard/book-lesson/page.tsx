@@ -816,10 +816,8 @@ export default function BookLessonPage() {
                 <p className="text-gray-500 dark:text-muted-foreground mb-6">Select lesson duration</p>
 
                 <div className="space-y-3 mb-6">
-                  {(selectedInstructor.allowedDurations?.length
-                    ? selectedInstructor.allowedDurations.map((m: number) => m / 60)
-                    : [1, 2, 3]
-                  ).map((hours: number) => {
+                  {selectedInstructor.allowedDurations?.length ? (
+                    selectedInstructor.allowedDurations.map((m: number) => m / 60).map((hours: number) => {
                     const price = selectedInstructor.hourlyRate * hours;
                     return (
                       <button
@@ -836,7 +834,17 @@ export default function BookLessonPage() {
                         </div>
                       </button>
                     );
-                  })}
+                    })
+                  ) : (
+                    <div className="p-4 bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-700/50 rounded-lg">
+                      <p className="text-sm text-amber-800 dark:text-amber-200 font-semibold">
+                        Lesson durations not configured
+                      </p>
+                      <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">
+                        This instructor hasn't set up their available lesson durations yet. Please contact them directly or switch to another instructor.
+                      </p>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -906,10 +914,8 @@ export default function BookLessonPage() {
                     <div className="space-y-2">
                       <div className="mb-4 pb-4 border-b border-gray-200 dark:border-border">
                         <p className="text-xs text-gray-500 dark:text-muted-foreground mb-2 font-semibold">Standard Lessons</p>
-                        {(selectedInstructor.allowedDurations?.length
-                          ? selectedInstructor.allowedDurations.map((m: number) => m / 60)
-                          : [1, 1.5, 2]
-                        ).map((hours: number) => {
+                        {selectedInstructor.allowedDurations?.length ? (
+                          selectedInstructor.allowedDurations.map((m: number) => m / 60).map((hours: number) => {
                           const price = selectedInstructor.hourlyRate * hours;
                           return (
                             <button
@@ -924,7 +930,17 @@ export default function BookLessonPage() {
                               <span className="text-primary font-bold">${price.toFixed(2)}</span>
                             </button>
                           );
-                        })}
+                          })
+                        ) : (
+                          <div className="p-3 bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-700/50 rounded-lg mb-2">
+                            <p className="text-xs text-amber-800 dark:text-amber-200 font-semibold">
+                              Lesson durations not configured
+                            </p>
+                            <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">
+                              This instructor hasn't set up their lesson durations yet. Contact them directly or switch instructors.
+                            </p>
+                          </div>
+                        )}
                       </div>
 
                       {pdaConfigs.length > 0 && (

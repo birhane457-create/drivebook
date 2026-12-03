@@ -70,7 +70,10 @@ export async function GET(req: NextRequest) {
       totalReviews: p.totalReviews ?? 0,
       baseAddress: p.baseAddress,
       serviceRadiusKm: p.serviceRadiusKm ?? 20,
-      allowedDurations: (p.allowedDurations as number[] | null) ?? [60, 90, 120],
+      // Pass through only the instructor's configured durations — no fabricated defaults
+      allowedDurations: Array.isArray(p.allowedDurations)
+        ? (p.allowedDurations as number[])
+        : null,
       distance: Math.round(distance * 10) / 10,
     };
   });
