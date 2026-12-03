@@ -30,6 +30,15 @@ interface CreatePaymentIntentParams {
   customerEmail: string;
   description: string;
   commissionRate?: number; // Per-tier rate from DB — falls back to env if not provided
+  /**
+   * Wallet top-up fee-split metadata.
+   * When present, these four fields are stamped into the PI metadata
+   * so confirmWalletTopupInTx can verify the breakdown matches the DB record.
+   */
+  topupAmount?: number;   // wallet credit (before fee)
+  platformFee?: number;   // fee kept by DriveBook
+  chargeAmount?: number;  // total charged (topupAmount + platformFee)
+  feePercent?: number;    // fee rate used
 }
 
 interface CreateConnectAccountParams {
@@ -48,7 +57,7 @@ export class StripeService {
    * commissionRate must be passed from getCommissionRate() — never rely on a default.
    */
   async createPaymentIntent(params: CreatePaymentIntentParams) {
-    const { amount, providerId, bookingId, transactionId, walletId, userId, customerEmail, description, commissionRate } = params;
+    const { amount, providerId, bookingId, transactionId, walletId, userId, customerEmail, description, commissionRate, topupAmount, platformFee, chargeAmount, feePercent } = params;
 
     // Rate must come from DB via getCommissionRate(). If somehow omitted, fetch it now.
     let rate = commissionRate;
@@ -99,6 +108,13 @@ export class StripeService {
       // Without this, any user can reuse a succeeded PaymentIntent to credit their wallet.
       if (userId) metadata.userId = userId;
       metadata.type = 'wallet_purchase';
+      
+      // Wallet top-up fee-split metadata — required for new-format validation.
+      // confirmWalletTopupInTx rejects PIs missing these fields when the DB row has them.
+      if (topupAmount != null) metadata.topupAmount = toFixed(topupAmount, 2);
+      if (platformFee != null) metadata.platformFee = toFixed(platformFee, 2);
+      if (chargeAmount != null) metadata.chargeAmount = toFixed(chargeAmount, 2);
+      if (feePercent != null) metadata.feePercent = feePercent.toFixed(2);
     }
 
     try {
