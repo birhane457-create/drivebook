@@ -29,9 +29,9 @@ export default function BookingSummary({
 
   if (!instructor) {
     return (
-      <div className="bg-gradient-to-br from-white/5 to-white/2 rounded-2xl p-4 sm:p-6 sticky top-4 border border-white/20 backdrop-blur-sm text-foreground">
-        <h3 className="text-lg font-semibold mb-4 text-foreground/90">Booking Summary</h3>
-        <p className="text-foreground/70 text-sm">Select an instructor to begin</p>
+      <div className="bg-white rounded-2xl p-4 sm:p-6 sticky top-4 border border-gray-200 shadow-sm text-gray-900">
+        <h3 className="text-lg font-semibold mb-4 text-gray-900">Booking Summary</h3>
+        <p className="text-gray-500 text-sm">Select an instructor to begin</p>
       </div>
     );
   }
@@ -42,12 +42,12 @@ export default function BookingSummary({
 
   return (
     <>
-      <div className="bg-gradient-to-br from-white/5 to-white/2 rounded-2xl shadow-2xl p-4 sm:p-6 sticky top-4 border border-white/20 backdrop-blur-sm text-foreground">
-        <h3 className="text-lg font-semibold mb-4 text-foreground/90">Booking Summary</h3>
+      <div className="bg-white rounded-2xl shadow-md p-4 sm:p-6 sticky top-4 border border-gray-200 text-gray-900">
+        <h3 className="text-lg font-semibold mb-4 text-gray-900">Booking Summary</h3>
 
         {/* Instructor Info */}
-        <div className="flex items-center gap-3 mb-6 pb-6 border-b border-white/6">
-          <div className="relative w-16 h-16 rounded-full overflow-hidden bg-secondary/50 flex-shrink-0">
+        <div className="flex items-center gap-3 mb-6 pb-6 border-b border-gray-200">
+          <div className="relative w-16 h-16 rounded-full overflow-hidden bg-gray-100 flex-shrink-0">
             {instructor.profileImage ? (
               <Image
                 src={instructor.profileImage}
@@ -56,33 +56,33 @@ export default function BookingSummary({
                 className="object-cover"
               />
             ) : (
-              <div className="w-full h-full flex items-center justify-center text-foreground/70 text-2xl font-bold">
+              <div className="w-full h-full flex items-center justify-center text-gray-500 text-2xl font-bold">
                 {instructor.name.charAt(0)}
               </div>
             )}
           </div>
           <div className="flex-1 min-w-0">
-            <h4 className="font-semibold text-foreground truncate">{instructor.name}</h4>
+            <h4 className="font-semibold text-gray-900 truncate">{instructor.name}</h4>
             <div className="flex items-center gap-1 text-sm">
-              <span className="text-yellow-400">★</span>
-              <span className="text-foreground/80">
+              <span className="text-yellow-500">★</span>
+              <span className="text-gray-700">
                 {instructor.averageRating?.toFixed(1) || 'New'}
               </span>
-              <span className="text-foreground/60">({instructor.totalReviews})</span>
+              <span className="text-gray-500">({instructor.totalReviews})</span>
             </div>
           </div>
         </div>
 
         {/* COMPACT Package Details - 2 LINES */}
-        <div className="bg-secondary/50 rounded-lg p-3 mb-6 pb-6 border-b border-white/6">
+        <div className="bg-gray-50 rounded-lg p-3 mb-6 pb-6 border-b border-gray-200">
           <div className="flex items-start justify-between gap-2">
             <div className="flex-1">
-              <p className="text-xs font-semibold text-foreground mb-1">{packageInfo.name}</p>
-              <p className="text-sm text-foreground/80">{hours}h • ${instructor.hourlyRate}/h</p>
+              <p className="text-xs font-semibold text-gray-900 mb-1">{packageInfo.name}</p>
+              <p className="text-sm text-gray-600">{hours}h • ${instructor.hourlyRate}/h</p>
             </div>
             <button
               onClick={() => setShowPackageInfo(true)}
-              className="text-foreground/80 hover:text-foreground p-1 flex-shrink-0"
+              className="text-gray-500 hover:text-gray-700 p-1 flex-shrink-0"
               title="Click for details"
             >
               <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
@@ -94,21 +94,21 @@ export default function BookingSummary({
 
         {/* Optional PDA Add-on */}
         {instructor.offersTestPackage && !pdaTestBooking && (
-          <div className="bg-secondary/50 rounded-lg p-4 mb-6 border border-white/20">
+          <div className="bg-gray-50 rounded-lg p-4 mb-6 border border-gray-200">
             <div className="flex items-start justify-between gap-4">
               <div>
-                <p className="text-sm font-semibold text-foreground">Add PDA test pack</p>
-                <p className="text-xs text-foreground/70 mt-1">Optional driving test preparation add-on before scheduling and payment.</p>
+                <p className="text-sm font-semibold text-gray-900">Add PDA test pack</p>
+                <p className="text-xs text-gray-500 mt-1">Optional driving test preparation add-on before scheduling and payment.</p>
               </div>
               <button
                 type="button"
                 onClick={toggleTestPackage}
-                className={`px-4 py-2 rounded-lg text-sm font-semibold transition ${includeTestPackage ? 'bg-destructive text-foreground hover:bg-red-500' : 'bg-primary text-foreground hover:bg-blue-500'}`}
+                className={`px-4 py-2 rounded-lg text-sm font-semibold transition ${includeTestPackage ? 'bg-red-600 text-white hover:bg-red-500' : 'bg-primary text-white hover:bg-blue-500'}`}
               >
                 {includeTestPackage ? 'Remove add-on' : 'Add PDA pack'}
               </button>
             </div>
-            <div className="mt-3 text-xs text-foreground/70 flex flex-wrap gap-3">
+            <div className="mt-3 text-xs text-gray-500 flex flex-wrap gap-3">
               <span className="font-semibold">Price:</span>
               <span>${testPackagePrice.toFixed(2)}</span>
               {instructor.testPackageDuration ? <span>• {Math.floor(instructor.testPackageDuration / 60)}h {instructor.testPackageDuration % 60}m</span> : null}
@@ -117,38 +117,38 @@ export default function BookingSummary({
         )}
 
         {/* Price Breakdown */}
-        <div className="space-y-2 mb-6 pb-6 border-b border-white/6">
+        <div className="space-y-2 mb-6 pb-6 border-b border-gray-200">
           <div className="flex justify-between text-sm">
-            <span className="text-foreground/70">Subtotal</span>
-            <span className="text-foreground">${pricing.subtotal.toFixed(2)}</span>
+            <span className="text-gray-500">Subtotal</span>
+            <span className="text-gray-900">${pricing.subtotal.toFixed(2)}</span>
           </div>
           
           {pricing.discount > 0 && (
             <div className="flex justify-between text-sm">
-              <span className="text-emerald-400">Discount ({pricing.discountPercentage}%)</span>
-              <span className="text-emerald-400">-${pricing.discount.toFixed(2)}</span>
+              <span className="text-emerald-600">Discount ({pricing.discountPercentage}%)</span>
+              <span className="text-emerald-600">-${pricing.discount.toFixed(2)}</span>
             </div>
           )}
 
           {includeTestPackage && pricing.testPackage > 0 && (
             <div className="flex justify-between text-sm">
-              <span className="text-foreground/70">Test Package</span>
-              <span className="text-foreground">${pricing.testPackage.toFixed(2)}</span>
+              <span className="text-gray-500">Test Package</span>
+              <span className="text-gray-900">${pricing.testPackage.toFixed(2)}</span>
             </div>
           )}
 
 
           <div className="flex justify-between text-sm">
-            <span className="text-foreground/70">Platform Fee</span>
-            <span className="text-foreground">${pricing.platformFee.toFixed(2)}</span>
+            <span className="text-gray-500">Platform Fee</span>
+            <span className="text-gray-900">${pricing.platformFee.toFixed(2)}</span>
           </div>
         </div>
 
         {/* Total */}
         <div className="space-y-3">
           <div className="flex justify-between items-center">
-            <span className="text-lg font-semibold text-foreground">Total</span>
-            <span className="text-2xl font-bold text-foreground">${pricing.total.toFixed(2)}</span>
+            <span className="text-lg font-semibold text-gray-900">Total</span>
+            <span className="text-2xl font-bold text-gray-900">${pricing.total.toFixed(2)}</span>
           </div>
 
           {/* Scheduled Bookings (if any) */}
@@ -164,19 +164,19 @@ export default function BookingSummary({
               )}
               
               {pdaTestBooking && (
-                <div className="bg-blue-800/20 rounded-lg p-3 border border-primary/25">
-                  <p className="text-xs text-blue-200 font-semibold mb-1">✓ PDA Test Booked</p>
-                  <p className="text-xs text-blue-200 mb-1">{pdaTestBooking.configName}</p>
-                  <p className="text-xs text-blue-200 font-mono mb-1">📅 {new Date(pdaTestBooking.testDate).toLocaleDateString('en-AU', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' })}</p>
-                  <p className="text-xs text-blue-200 font-mono mb-1">🕐 {pdaTestBooking.testTime}</p>
-                  <p className="text-xs text-blue-200 font-mono">📍 {pdaTestBooking.testCentreName}</p>
+                <div className="bg-blue-50 rounded-lg p-3 border border-blue-200">
+                  <p className="text-xs text-blue-800 font-semibold mb-1">✓ PDA Test Booked</p>
+                  <p className="text-xs text-blue-700 mb-1">{pdaTestBooking.configName}</p>
+                  <p className="text-xs text-blue-700 font-mono mb-1">📅 {new Date(pdaTestBooking.testDate).toLocaleDateString('en-AU', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' })}</p>
+                  <p className="text-xs text-blue-700 font-mono mb-1">🕐 {pdaTestBooking.testTime}</p>
+                  <p className="text-xs text-blue-700 font-mono">📍 {pdaTestBooking.testCentreName}</p>
                 </div>
               )}
               
               {bookingState.includeTestPackage && !pdaTestBooking && (
-                <div className="bg-blue-800/20 rounded-lg p-3 border border-primary/25">
-                  <p className="text-xs text-blue-200 font-semibold mb-1">📝 PDA Test Pending</p>
-                  <p className="text-xs text-blue-200">{bookingState.provider?.testPackageDuration ? `${Math.floor((bookingState.provider.testPackageDuration || 165) / 60)}h ${((bookingState.provider.testPackageDuration || 165) % 60)}m` : '2h 45m'} test preparation</p>
+                <div className="bg-blue-50 rounded-lg p-3 border border-blue-200">
+                  <p className="text-xs text-blue-800 font-semibold mb-1">📝 PDA Test Pending</p>
+                  <p className="text-xs text-blue-700">{bookingState.provider?.testPackageDuration ? `${Math.floor((bookingState.provider.testPackageDuration || 165) / 60)}h ${((bookingState.provider.testPackageDuration || 165) % 60)}m` : '2h 45m'} test preparation</p>
                   <p className="text-xs text-primary mt-1">Use the "Schedule PDA Test" tab to book your test</p>
                 </div>
               )}
@@ -185,18 +185,18 @@ export default function BookingSummary({
 
           {/* Buttons at Bottom - Left Aligned */}
           {showButtons && (
-            <div className="mt-6 pt-6 border-t border-white/6 flex flex-col sm:flex-row gap-3">
+            <div className="mt-6 pt-6 border-t border-gray-200 flex flex-col sm:flex-row gap-3">
               <button
                 onClick={onBack}
                 disabled={loading}
-                className="flex-1 sm:flex-initial px-4 py-2 bg-secondary/50 border border-white/8 text-foreground/90 rounded-lg font-semibold hover:bg-secondary/50 transition-colors disabled:bg-gray-700 disabled:cursor-not-allowed"
+                className="flex-1 sm:flex-initial px-4 py-2 bg-white border border-gray-300 text-gray-700 rounded-lg font-semibold hover:bg-gray-50 transition-colors disabled:bg-gray-100 disabled:cursor-not-allowed"
               >
                 {backText}
               </button>
               <button
                 onClick={onContinue}
                 disabled={loading}
-                className="flex-1 sm:flex-initial px-4 py-2 bg-gradient-to-r from-purple-600 to-pink-600 text-foreground rounded-lg font-semibold hover:from-purple-500 hover:to-pink-500 transition-colors disabled:bg-gray-700 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                className="flex-1 sm:flex-initial px-4 py-2 bg-gradient-to-r from-purple-600 to-pink-600 text-white rounded-lg font-semibold hover:from-purple-500 hover:to-pink-500 transition-colors disabled:bg-gray-300 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
                 {loading ? (
                   <>
@@ -223,7 +223,7 @@ export default function BookingSummary({
               <h3 className="text-lg font-semibold text-gray-900">Package Details</h3>
               <button
                 onClick={() => setShowPackageInfo(false)}
-                className="text-muted-foreground hover:text-gray-600"
+                className="text-gray-400 hover:text-gray-600"
               >
                 <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -287,7 +287,7 @@ export default function BookingSummary({
 
             <button
               onClick={() => setShowPackageInfo(false)}
-              className="w-full mt-6 bg-primary text-foreground font-semibold py-2 rounded-lg hover:bg-primary/90 transition-colors"
+              className="w-full mt-6 bg-primary text-white font-semibold py-2 rounded-lg hover:bg-primary/90 transition-colors"
             >
               Got it
             </button>

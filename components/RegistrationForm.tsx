@@ -220,12 +220,12 @@ export default function RegistrationForm() {
   };
 
   return (
-    <div className="space-y-8 text-foreground">
+    <div className="space-y-8 text-gray-900">
       <div className="text-center">
-        <h2 className="text-2xl font-bold text-foreground/95 mb-2">
+        <h2 className="text-2xl font-bold text-gray-900 mb-2">
           {isLoggedIn ? 'Confirm Your Details' : 'Create Your Account'}
         </h2>
-        <p className="text-foreground/70">
+        <p className="text-gray-600">
           {isLoggedIn 
             ? 'Your information has been pre-filled from your account'
             : 'Register to manage your bookings and track your progress'
@@ -243,7 +243,7 @@ export default function RegistrationForm() {
 
       {/* Who is this for? */}
       <div className="space-y-4">
-        <label className="block text-lg font-semibold text-foreground/90">
+        <label className="block text-lg font-semibold text-gray-900">
           Who are you registering for?
         </label>
 
@@ -254,8 +254,8 @@ export default function RegistrationForm() {
             className={`
               w-full flex items-start gap-4 p-5 border-2 rounded-xl text-left transition-all
               ${bookingState.registrationType === 'myself'
-                ? 'border-purple-500/50 bg-secondary/50'
-                : 'border-white/20 hover:border-white/20 bg-secondary/50 hover:bg-secondary'
+                ? 'border-purple-400 bg-purple-50'
+                : 'border-gray-200 hover:border-gray-300 bg-white hover:bg-gray-50'
               }
             `}
           >
@@ -268,8 +268,8 @@ export default function RegistrationForm() {
               )}
             </div>
             <div>
-              <div className="font-semibold text-foreground/90 mb-1">Myself</div>
-              <div className="text-sm text-foreground/70">I am the learner</div>
+              <div className="font-semibold text-gray-900 mb-1">Myself</div>
+              <div className="text-sm text-gray-500">I am the learner</div>
             </div>
           </button>
 
@@ -279,8 +279,8 @@ export default function RegistrationForm() {
             className={`
               w-full flex items-start gap-4 p-5 border-2 rounded-xl text-left transition-all
               ${bookingState.registrationType === 'someone-else'
-                ? 'border-purple-500/50 bg-secondary/50'
-                : 'border-white/20 hover:border-white/20 bg-secondary/50 hover:bg-secondary'
+                ? 'border-purple-400 bg-purple-50'
+                : 'border-gray-200 hover:border-gray-300 bg-white hover:bg-gray-50'
               }
             `}
           >
@@ -293,8 +293,8 @@ export default function RegistrationForm() {
               )}
             </div>
             <div>
-              <div className="font-semibold text-foreground/90 mb-1">Someone else</div>
-              <div className="text-sm text-foreground/70">
+              <div className="font-semibold text-gray-900 mb-1">Someone else</div>
+              <div className="text-sm text-gray-500">
                 e.g., child, partner, grandchild, parent, friend
               </div>
             </div>
@@ -304,12 +304,12 @@ export default function RegistrationForm() {
 
       {/* Account Holder Details */}
       <div className="space-y-4">
-        <h3 className="text-lg font-semibold text-foreground/90">
+        <h3 className="text-lg font-semibold text-gray-900">
           {bookingState.registrationType === 'myself' ? 'Your Details' : 'Your Details (Account Holder)'}
         </h3>
 
         <div>
-          <label htmlFor="accountHolderName" className="block text-sm font-medium text-foreground/80 mb-1">
+          <label htmlFor="accountHolderName" className="block text-sm font-medium text-gray-700 mb-1">
             Full Name *
           </label>
           <input
@@ -317,8 +317,8 @@ export default function RegistrationForm() {
             id="accountHolderName"
             value={bookingState.accountHolderName}
             onChange={(e) => handleAccountHolderChange('accountHolderName', e.target.value)}
-            className={`w-full px-4 py-3 border rounded-lg bg-secondary/70 text-foreground placeholder:text-muted-foreground transition-all duration-200 hover:border-white/50 hover:shadow-[0_0_0_1px_rgba(255,255,255,0.15)] focus:outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/40 focus:shadow-[0_0_0_3px_rgba(56,189,248,0.15)] ${
-              errors.accountHolderName ? 'border-red-500' : 'border-white/30'
+            className={`w-full px-4 py-3 border rounded-lg bg-white text-gray-900 placeholder:text-gray-400 transition-all duration-200 hover:border-gray-400 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/30 ${
+              errors.accountHolderName ? 'border-red-500' : 'border-gray-300'
             }`}
             placeholder="Enter your full name"
           />
@@ -328,7 +328,7 @@ export default function RegistrationForm() {
         </div>
 
         <div>
-          <label htmlFor="accountHolderEmail" className="block text-sm font-medium text-foreground/80 mb-1">
+          <label htmlFor="accountHolderEmail" className="block text-sm font-medium text-gray-700 mb-1">
             Email *
           </label>
           <input
@@ -336,16 +336,16 @@ export default function RegistrationForm() {
             id="accountHolderEmail"
             value={bookingState.accountHolderEmail}
             onChange={(e) => handleAccountHolderChange('accountHolderEmail', e.target.value)}
-            className={`w-full px-4 py-3 border rounded-lg bg-secondary/70 text-foreground placeholder:text-muted-foreground transition-all duration-200 hover:border-white/50 hover:shadow-[0_0_0_1px_rgba(255,255,255,0.15)] focus:outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/40 focus:shadow-[0_0_0_3px_rgba(56,189,248,0.15)] ${
-              errors.accountHolderEmail ? 'border-red-500' : 'border-white/30'
+            className={`w-full px-4 py-3 border rounded-lg bg-white text-gray-900 placeholder:text-gray-400 transition-all duration-200 hover:border-gray-400 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/30 ${
+              errors.accountHolderEmail ? 'border-red-500' : 'border-gray-300'
             }`}
             placeholder="your.email@example.com"
           />
           {checkingEmail && (
-            <p className="mt-1 text-sm text-foreground/60">Checking email...</p>
+            <p className="mt-1 text-sm text-gray-500">Checking email...</p>
           )}
           {emailCheckStatus === 'available' && !checkingEmail && (
-            <p className="mt-1 text-sm text-emerald-400">? Email is available</p>
+            <p className="mt-1 text-sm text-emerald-600">✓ Email is available</p>
           )}
           {errors.accountHolderEmail && (
             <p className="mt-1 text-sm text-red-600">{errors.accountHolderEmail}</p>
@@ -354,26 +354,26 @@ export default function RegistrationForm() {
 
         {/* Email Already Exists — OTP verification notice (PB-SEC-01) */}
         {showEmailWarning && emailCheckStatus === 'exists' && !isLoggedIn && (
-          <div className="bg-slate-800 border border-slate-600 rounded-xl p-4 space-y-4">
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-4">
             <div className="flex items-start gap-3">
               {otpVerified
-                ? <CheckCircle className="h-5 w-5 text-green-400 flex-shrink-0 mt-0.5" />
-                : <AlertCircle className="h-5 w-5 text-amber-400 flex-shrink-0 mt-0.5" />
+                ? <CheckCircle className="h-5 w-5 text-green-600 flex-shrink-0 mt-0.5" />
+                : <AlertCircle className="h-5 w-5 text-amber-500 flex-shrink-0 mt-0.5" />
               }
               <div className="flex-1">
                 {otpVerified ? (
                   <>
-                    <h4 className="font-semibold text-green-300 mb-1">Email verified</h4>
-                    <p className="text-sm text-slate-300">
+                    <h4 className="font-semibold text-green-700 mb-1">Email verified</h4>
+                    <p className="text-sm text-gray-600">
                       Your email ownership is confirmed. You can continue with the booking.
                     </p>
                   </>
                 ) : (
                   <>
-                    <h4 className="font-semibold text-white mb-1">This email is already registered</h4>
-                    <p className="text-sm text-slate-300 mb-3">
+                    <h4 className="font-semibold text-gray-900 mb-1">This email is already registered</h4>
+                    <p className="text-sm text-gray-600 mb-3">
                       An existing DriveBook account is associated with{' '}
-                      <strong className="text-white">{bookingState.accountHolderEmail}</strong>.
+                      <strong className="text-gray-900">{bookingState.accountHolderEmail}</strong>.
                       Verify you own this email to connect this booking to your account.
                     </p>
 
@@ -384,13 +384,13 @@ export default function RegistrationForm() {
                           type="button"
                           onClick={handleSendOtp}
                           disabled={otpSending}
-                          className="flex-1 bg-white text-slate-900 hover:bg-slate-100 px-4 py-2 rounded-lg font-semibold text-sm transition-colors disabled:opacity-50"
+                          className="flex-1 bg-gray-900 text-white hover:bg-gray-800 px-4 py-2 rounded-lg font-semibold text-sm transition-colors disabled:opacity-50"
                         >
                           {otpSending ? 'Sending…' : 'Send verification code'}
                         </button>
                         <a
                           href="/login"
-                          className="flex-1 bg-slate-700 hover:bg-slate-600 text-white px-4 py-2 rounded-lg font-semibold text-sm border border-slate-500 transition-colors text-center"
+                          className="flex-1 bg-white hover:bg-gray-50 text-gray-700 px-4 py-2 rounded-lg font-semibold text-sm border border-gray-300 transition-colors text-center"
                         >
                           Sign in instead
                         </a>
@@ -398,9 +398,9 @@ export default function RegistrationForm() {
                     ) : (
                       /* Step 2 — enter the code */
                       <div className="space-y-3">
-                        <p className="text-sm text-slate-300">
+                        <p className="text-sm text-gray-600">
                           We sent a 6-digit code to{' '}
-                          <strong className="text-white">{bookingState.accountHolderEmail}</strong>.
+                          <strong className="text-gray-900">{bookingState.accountHolderEmail}</strong>.
                           Enter it below.
                         </p>
                         <div className="flex gap-2">
@@ -411,27 +411,27 @@ export default function RegistrationForm() {
                             value={otpValue}
                             onChange={e => setOtpValue(e.target.value.replace(/\D/g, '').slice(0, 6))}
                             placeholder="6-digit code"
-                            className="flex-1 text-center text-xl font-mono tracking-widest py-3 rounded-lg border border-slate-500 bg-slate-700 text-white placeholder-slate-400 focus:outline-none focus:border-white"
+                            className="flex-1 text-center text-xl font-mono tracking-widest py-3 rounded-lg border border-gray-300 bg-white text-gray-900 placeholder-gray-400 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/30"
                           />
                           <button
                             type="button"
                             onClick={handleVerifyOtp}
                             disabled={otpVerifying || otpValue.length !== 6}
-                            className="px-5 py-3 rounded-lg bg-white text-slate-900 font-semibold text-sm hover:bg-slate-100 disabled:opacity-50 transition-colors"
+                            className="px-5 py-3 rounded-lg bg-gray-900 text-white font-semibold text-sm hover:bg-gray-800 disabled:opacity-50 transition-colors"
                           >
                             {otpVerifying ? 'Checking…' : 'Verify'}
                           </button>
                         </div>
-                        <div className="flex items-center justify-between text-xs text-slate-400">
+                        <div className="flex items-center justify-between text-xs text-gray-500">
                           <button
                             type="button"
                             onClick={handleSendOtp}
                             disabled={otpSending || Date.now() - otpLastSent < 60_000}
-                            className="underline hover:text-slate-200 disabled:opacity-40"
+                            className="underline hover:text-gray-700 disabled:opacity-40"
                           >
                             {otpSending ? 'Sending…' : 'Send a new code'}
                           </button>
-                          <a href="/login" className="underline hover:text-slate-200">
+                          <a href="/login" className="underline hover:text-gray-700">
                             Sign in instead
                           </a>
                         </div>
@@ -439,10 +439,10 @@ export default function RegistrationForm() {
                     )}
 
                     {otpError && (
-                      <p className="text-sm text-red-400 mt-2">{otpError}</p>
+                      <p className="text-sm text-red-600 mt-2">{otpError}</p>
                     )}
 
-                    <p className="text-xs text-slate-500 mt-3">
+                    <p className="text-xs text-gray-400 mt-3">
                       Can't access this email? Use a different address or contact DriveBook support.
                     </p>
                   </>
@@ -453,7 +453,7 @@ export default function RegistrationForm() {
         )}
 
         <div>
-          <label htmlFor="accountHolderPhone" className="block text-sm font-medium text-foreground/80 mb-1">
+          <label htmlFor="accountHolderPhone" className="block text-sm font-medium text-gray-700 mb-1">
             Phone *
           </label>
           <input
@@ -461,8 +461,8 @@ export default function RegistrationForm() {
             id="accountHolderPhone"
             value={bookingState.accountHolderPhone}
             onChange={(e) => handleAccountHolderChange('accountHolderPhone', e.target.value)}
-            className={`w-full px-4 py-3 border rounded-lg bg-secondary/70 text-foreground placeholder:text-muted-foreground transition-all duration-200 hover:border-white/50 hover:shadow-[0_0_0_1px_rgba(255,255,255,0.15)] focus:outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/40 focus:shadow-[0_0_0_3px_rgba(56,189,248,0.15)] ${
-              errors.accountHolderPhone ? 'border-red-500' : 'border-white/30'
+            className={`w-full px-4 py-3 border rounded-lg bg-white text-gray-900 placeholder:text-gray-400 transition-all duration-200 hover:border-gray-400 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/30 ${
+              errors.accountHolderPhone ? 'border-red-500' : 'border-gray-300'
             }`}
             placeholder="0400 000 000"
           />
@@ -472,7 +472,7 @@ export default function RegistrationForm() {
         </div>
 
         <div>
-          <label htmlFor="accountHolderPassword" className="block text-sm font-medium text-foreground/80 mb-1">
+          <label htmlFor="accountHolderPassword" className="block text-sm font-medium text-gray-700 mb-1">
             Password *
           </label>
           <input
@@ -480,8 +480,8 @@ export default function RegistrationForm() {
             id="accountHolderPassword"
             value={bookingState.accountHolderPassword}
             onChange={(e) => handleAccountHolderChange('accountHolderPassword', e.target.value)}
-            className={`w-full px-4 py-3 border rounded-lg bg-secondary/70 text-foreground placeholder:text-muted-foreground transition-all duration-200 hover:border-white/50 hover:shadow-[0_0_0_1px_rgba(255,255,255,0.15)] focus:outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/40 focus:shadow-[0_0_0_3px_rgba(56,189,248,0.15)] ${
-              errors.accountHolderPassword ? 'border-red-500' : 'border-white/30'
+            className={`w-full px-4 py-3 border rounded-lg bg-white text-gray-900 placeholder:text-gray-400 transition-all duration-200 hover:border-gray-400 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/30 ${
+              errors.accountHolderPassword ? 'border-red-500' : 'border-gray-300'
             }`}
             placeholder="At least 6 characters"
           />
@@ -491,7 +491,7 @@ export default function RegistrationForm() {
         </div>
 
         <div>
-          <label htmlFor="accountHolderConfirmPassword" className="block text-sm font-medium text-foreground/80 mb-1">
+          <label htmlFor="accountHolderConfirmPassword" className="block text-sm font-medium text-gray-700 mb-1">
             Confirm Password *
           </label>
           <input
@@ -499,8 +499,8 @@ export default function RegistrationForm() {
             id="accountHolderConfirmPassword"
             value={bookingState.accountHolderConfirmPassword}
             onChange={(e) => handleAccountHolderChange('accountHolderConfirmPassword', e.target.value)}
-            className={`w-full px-4 py-3 border rounded-lg bg-secondary/70 text-foreground placeholder:text-muted-foreground transition-all duration-200 hover:border-white/50 hover:shadow-[0_0_0_1px_rgba(255,255,255,0.15)] focus:outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/40 focus:shadow-[0_0_0_3px_rgba(56,189,248,0.15)] ${
-              errors.accountHolderConfirmPassword ? 'border-red-500' : 'border-white/30'
+            className={`w-full px-4 py-3 border rounded-lg bg-white text-gray-900 placeholder:text-gray-400 transition-all duration-200 hover:border-gray-400 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/30 ${
+              errors.accountHolderConfirmPassword ? 'border-red-500' : 'border-gray-300'
             }`}
             placeholder="Re-enter your password"
           />
@@ -512,11 +512,11 @@ export default function RegistrationForm() {
 
       {/* Learner Details (if someone else) */}
       {bookingState.registrationType === 'someone-else' && (
-        <div className="space-y-4 border-t border-white/20 pt-6">
-          <h3 className="text-lg font-semibold text-foreground/90">Learner's Details</h3>
+        <div className="space-y-4 border-t border-gray-200 pt-6">
+          <h3 className="text-lg font-semibold text-gray-900">Learner's Details</h3>
 
           <div>
-            <label htmlFor="learnerName" className="block text-sm font-medium text-foreground/80 mb-1">
+            <label htmlFor="learnerName" className="block text-sm font-medium text-gray-700 mb-1">
               Learner's Full Name *
             </label>
             <input
@@ -524,8 +524,8 @@ export default function RegistrationForm() {
               id="learnerName"
               value={bookingState.learnerName}
               onChange={(e) => handleLearnerChange('learnerName', e.target.value)}
-              className={`w-full px-4 py-3 border rounded-lg bg-secondary/70 text-foreground placeholder:text-muted-foreground transition-all duration-200 hover:border-white/50 hover:shadow-[0_0_0_1px_rgba(255,255,255,0.15)] focus:outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/40 focus:shadow-[0_0_0_3px_rgba(56,189,248,0.15)] ${
-                errors.learnerName ? 'border-red-500' : 'border-white/30'
+              className={`w-full px-4 py-3 border rounded-lg bg-white text-gray-900 placeholder:text-gray-400 transition-all duration-200 hover:border-gray-400 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/30 ${
+                errors.learnerName ? 'border-red-500' : 'border-gray-300'
               }`}
               placeholder="Enter learner's full name"
             />
@@ -535,7 +535,7 @@ export default function RegistrationForm() {
           </div>
 
           <div>
-            <label htmlFor="learnerPhone" className="block text-sm font-medium text-foreground/80 mb-1">
+            <label htmlFor="learnerPhone" className="block text-sm font-medium text-gray-700 mb-1">
               Learner's Phone (Optional)
             </label>
             <input
@@ -543,21 +543,21 @@ export default function RegistrationForm() {
               id="learnerPhone"
               value={bookingState.learnerPhone}
               onChange={(e) => handleLearnerChange('learnerPhone', e.target.value)}
-              className="w-full px-4 py-3 border border-white/30 rounded-lg bg-secondary/70 text-foreground placeholder:text-muted-foreground transition-all duration-200 hover:border-white/50 hover:shadow-[0_0_0_1px_rgba(255,255,255,0.15)] focus:outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/40 focus:shadow-[0_0_0_3px_rgba(56,189,248,0.15)]"
+              className="w-full px-4 py-3 border border-gray-300 rounded-lg bg-white text-gray-900 placeholder:text-gray-400 transition-all duration-200 hover:border-gray-400 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/30"
               placeholder="0400 000 000"
             />
           </div>
 
           <div>
-            <label htmlFor="learnerRelationship" className="block text-sm font-medium text-foreground/80 mb-1">
+            <label htmlFor="learnerRelationship" className="block text-sm font-medium text-gray-700 mb-1">
               Relationship *
             </label>
             <select
               id="learnerRelationship"
               value={bookingState.learnerRelationship}
               onChange={(e) => handleLearnerChange('learnerRelationship', e.target.value)}
-              className={`w-full px-4 py-3 border rounded-lg bg-secondary/70 text-foreground placeholder:text-muted-foreground transition-all duration-200 hover:border-white/50 hover:shadow-[0_0_0_1px_rgba(255,255,255,0.15)] focus:outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/40 focus:shadow-[0_0_0_3px_rgba(56,189,248,0.15)] ${
-                errors.learnerRelationship ? 'border-red-500' : 'border-white/30'
+              className={`w-full px-4 py-3 border rounded-lg bg-white text-gray-900 transition-all duration-200 hover:border-gray-400 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/30 ${
+                errors.learnerRelationship ? 'border-red-500' : 'border-gray-300'
               }`}
             >
               <option value="">Select relationship</option>
@@ -576,13 +576,13 @@ export default function RegistrationForm() {
       )}
 
       {/* Info Box */}
-      <div className="bg-secondary/50 rounded-lg border border-white/20 p-4">
+      <div className="bg-gray-50 rounded-lg border border-gray-200 p-4">
         <div className="flex gap-3">
-          <svg className="w-5 h-5 text-purple-300 flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
+          <svg className="w-5 h-5 text-purple-500 flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
             <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clipRule="evenodd" />
           </svg>
-          <div className="text-sm text-foreground/80">
-            <p className="font-semibold mb-1 text-foreground/90">Account Access</p>
+          <div className="text-sm text-gray-600">
+            <p className="font-semibold mb-1 text-gray-900">Account Access</p>
             <p>
               {bookingState.registrationType === 'myself'
                 ? 'You will be able to login and manage your bookings anytime from your dashboard.'

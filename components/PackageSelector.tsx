@@ -7,11 +7,11 @@ import { HOUR_PACKAGES, PackageType } from '@/lib/config/packages';
 // Input class used for the custom hours select — animated border + high contrast 3D layer
 const INPUT_CLASS = [
   'w-full px-4 py-2.5 rounded-xl text-base font-bold',
-  'bg-card text-foreground',
-  'border-2 border-slate-400',
+  'bg-white text-gray-900',
+  'border-2 border-gray-300',
   'transition-all duration-100',
-  'hover:border-white hover:bg-background',
-  'focus:outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/40 focus:shadow-[0_4px_0_0_#0284c7,0_10px_20px_0_rgba(56,189,248,0.3)]',
+  'hover:border-gray-400 hover:bg-gray-50',
+  'focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/30 focus:shadow-[0_4px_0_0_#0284c7,0_10px_20px_0_rgba(56,189,248,0.2)]',
 ].join(' ');
 
 export default function PackageSelector() {
@@ -69,7 +69,7 @@ export default function PackageSelector() {
   return (
     <>
       <div className="space-y-6">
-        <h3 className="text-xl font-bold text-foreground tracking-wide">Select Your Package</h3>
+        <h3 className="text-xl font-bold text-gray-900 tracking-wide">Select Your Package</h3>
 
         {/* Standard hour packages */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 pt-3 pb-6">
@@ -87,18 +87,18 @@ export default function PackageSelector() {
                   'relative p-5 rounded-xl text-left flex flex-col justify-between pt-8',
                   'border-2 transition-all duration-100',
                   isSelected
-                    ? 'border-white bg-primary text-foreground shadow-[0_5px_0_0_#0369a1,0_15px_30px_0_rgba(56,189,248,0.5)] translate-y-[4px]'
-                    : 'border-slate-400 bg-secondary text-foreground shadow-[0_9px_0_0_#475569,0_20px_30px_0_rgba(0,0,0,0.6)] hover:border-slate-200 hover:translate-y-[-2px] hover:shadow-[0_11px_0_0_#475569,0_25px_35px_0_rgba(0,0,0,0.7)] active:translate-y-[4px] active:shadow-[0_5px_0_0_#475569,0_15px_20px_0_rgba(0,0,0,0.5)]',
+                    ? 'border-sky-500 bg-sky-600 text-white shadow-[0_5px_0_0_#0369a1,0_15px_30px_0_rgba(56,189,248,0.3)] translate-y-[4px]'
+                    : 'border-gray-300 bg-white text-gray-900 shadow-[0_9px_0_0_#d1d5db,0_20px_30px_0_rgba(0,0,0,0.08)] hover:border-gray-400 hover:translate-y-[-2px] hover:shadow-[0_11px_0_0_#d1d5db,0_25px_35px_0_rgba(0,0,0,0.12)] active:translate-y-[4px] active:shadow-[0_5px_0_0_#d1d5db,0_15px_20px_0_rgba(0,0,0,0.08)]',
                 ].join(' ')}
               >
                 {/* Floating Discount Pill - Zero layout space impact */}
                 {discount > 0 && (
                   <div className={`absolute top-2 right-2 text-[10px] font-black px-2 py-0.5 rounded border-2 shadow-sm uppercase tracking-wider z-10 ${
                     isSelected 
-                      ? 'bg-amber-400 text-slate-950 border-white' 
+                      ? 'bg-amber-400 text-slate-900 border-sky-200' 
                       : type === 'PACKAGE_15'
-                      ? 'bg-emerald-500 text-foreground border-white'
-                      : 'bg-indigo-500 text-foreground border-white'
+                      ? 'bg-emerald-500 text-white border-emerald-400'
+                      : 'bg-indigo-500 text-white border-indigo-400'
                   }`}>
                     -{discount}%
                   </div>
@@ -108,8 +108,8 @@ export default function PackageSelector() {
                 {featured && (
                   <span className={`absolute -top-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full text-[11px] font-extrabold border-2 whitespace-nowrap shadow-md uppercase tracking-wider z-10 ${
                     isSelected 
-                      ? 'bg-amber-400 text-slate-950 border-white' 
-                      : 'bg-sky-500 text-foreground border-sky-400'
+                      ? 'bg-amber-400 text-slate-900 border-sky-200' 
+                      : 'bg-sky-500 text-white border-sky-400'
                   }`}>
                     ★ Most Popular ★
                   </span>
@@ -120,37 +120,37 @@ export default function PackageSelector() {
                   <div className="flex items-center gap-2.5">
                     <div className={[
                       'w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors',
-                      isSelected ? 'border-white bg-sky-800' : 'border-slate-400 bg-card',
+                      isSelected ? 'border-white bg-sky-700' : 'border-gray-400 bg-white',
                     ].join(' ')}>
                       {isSelected && <div className="w-2 h-2 rounded-full bg-white" />}
                     </div>
                     <div>
-                      <p className="font-extrabold text-foreground text-lg tracking-tight">{hours} hrs</p>
-                      <p className={`text-xs font-semibold ${isSelected ? 'text-sky-100' : 'text-muted-foreground'}`}>{label}</p>
+                      <p className="font-extrabold text-inherit text-lg tracking-tight">{hours} hrs</p>
+                      <p className={`text-xs font-semibold ${isSelected ? 'text-sky-100' : 'text-gray-500'}`}>{label}</p>
                     </div>
                   </div>
 
                   {/* Pricing */}
                   <div className="text-right shrink-0">
                     {discount > 0 && (
-                      <p className={`text-xs line-through font-medium ${isSelected ? 'text-sky-100/90' : 'text-muted-foreground/60'}`}>
+                      <p className={`text-xs line-through font-medium ${isSelected ? 'text-sky-100/90' : 'text-gray-400'}`}>
                         ${basePrice.toFixed(0)}
                       </p>
                     )}
-                    <p className="font-black text-xl tracking-tight text-foreground">
+                    <p className="font-black text-xl tracking-tight text-inherit">
                       ${finalPrice.toFixed(0)}
                     </p>
                   </div>
                 </div>
 
                 {/* Per-hour rate + savings */}
-                <div className="w-full mt-4 pt-3 border-t border-white/20 flex justify-between text-sm font-bold">
-                  <span className={isSelected ? 'text-sky-100' : 'text-foreground'}>
+                <div className="w-full mt-4 pt-3 border-t border-gray-200 flex justify-between text-sm font-bold">
+                  <span className={isSelected ? 'text-sky-100' : 'text-gray-700'}>
                     ${(finalPrice / hours).toFixed(2)}/hr
                   </span>
                   {savings > 0 && (
                     <span className={`px-1.5 py-0.5 rounded text-xs uppercase tracking-wide ${
-                      isSelected ? 'bg-emerald-950 text-emerald-300' : 'bg-emerald-900 text-emerald-400'
+                      isSelected ? 'bg-emerald-700 text-white' : 'bg-emerald-100 text-emerald-700'
                     }`}>
                       Save ${savings.toFixed(0)}
                     </span>
@@ -163,10 +163,10 @@ export default function PackageSelector() {
 
         {/* Custom hours */}
         <div className="max-w-sm pt-2">
-          <label htmlFor="customHours" className="block text-xs font-black text-muted-foreground mb-1.5 uppercase tracking-wider">
+          <label htmlFor="customHours" className="block text-xs font-black text-gray-500 mb-1.5 uppercase tracking-wider">
             Or choose custom hours
           </label>
-          <div className="relative shadow-[0_4px_0_0_#334155] rounded-xl">
+          <div className="relative shadow-[0_4px_0_0_#d1d5db] rounded-xl">
             <select
               id="customHours"
               value={customHours}
@@ -174,12 +174,12 @@ export default function PackageSelector() {
               onClick={() => { if (bookingState.packageType !== 'CUSTOM') handlePackageSelect('CUSTOM'); }}
               className={INPUT_CLASS}
             >
-              <option value="" className="bg-card font-bold">Choose hours...</option>
+              <option value="" className="bg-white font-bold">Choose hours...</option>
               {Array.from({ length: 50 }, (_, i) => i + 1).map((i: any) => {
                 const discount = getDiscountForHours(i);
                 const price = hourlyRate * i * (1 - discount / 100);
                 return (
-                  <option key={i} value={i} className="bg-card text-foreground font-bold">
+                  <option key={i} value={i} className="bg-white text-gray-900 font-bold">
                     {i} hr{i > 1 ? 's' : ''} — ${price.toFixed(0)}{discount > 0 ? ` (${discount}% off)` : ''}
                   </option>
                 );
@@ -189,9 +189,9 @@ export default function PackageSelector() {
         </div>
 
         {/* Package Benefits */}
-        <div className="bg-card rounded-xl p-4 border-2 border-border shadow-[0_4px_0_0_#1e293b]">
+        <div className="bg-white rounded-xl p-4 border-2 border-gray-200 shadow-[0_4px_0_0_#e5e7eb]">
           <h4 className="font-extrabold text-primary mb-3 text-sm uppercase tracking-wider">Package Benefits</h4>
-          <ul className="space-y-2.5 text-sm font-bold text-foreground">
+          <ul className="space-y-2.5 text-sm font-bold text-gray-700">
             <li className="flex items-center gap-2">
               <svg className="w-4 h-4 text-emerald-400 shrink-0" fill="currentColor" viewBox="0 0 20 20">
                 <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
