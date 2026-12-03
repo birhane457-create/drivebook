@@ -128,6 +128,10 @@ export async function POST(req: NextRequest) {
         userId: user.id,
         customerEmail: session!.user!.email,
         description: `Wallet top-up $${amount.toFixed(2)} + $${platformFee.toFixed(2)} DriveBook fee`,
+        topupAmount: amount,
+        platformFee,
+        chargeAmount,
+        feePercent: pricing.platformFeePercentage,
       });
     } catch (stripeError) {
       await prisma.walletTransaction.delete({ where: { id: pendingTx.id } }).catch(() => {});
