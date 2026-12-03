@@ -39,12 +39,14 @@ function receiptNumber(id: string): string {
 }
 
 function fmt(n: number): string {
-  return `$${n.toFixed(2)}`;
+  // Coerce: Prisma Decimal objects (and strings) don't have .toFixed
+  return `$${Number(n).toFixed(2)}`;
 }
 
 function approxHours(balance: number, hourlyRate: number): string {
-  if (!hourlyRate || hourlyRate <= 0) return '';
-  const hrs = balance / hourlyRate;
+  const rate = Number(hourlyRate);
+  if (!rate || rate <= 0) return '';
+  const hrs = Number(balance) / rate;
   return ` (approx. ${hrs.toFixed(1)} hrs)`;
 }
 
