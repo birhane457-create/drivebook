@@ -389,8 +389,10 @@ export async function POST(request: NextRequest) {
 
       try {
         const durationHours = typeof c.booking.duration === 'number' ? c.booking.duration / 60 : 1;
-        const hourlyRate = durationHours > 0 ? c.booking.price / durationHours : c.booking.price;
-        const walletAfter = result.remaining - result.created.slice(result.created.indexOf(c) + 1).reduce((s: number, x: any) => s + x.booking.price, 0);
+        // Prisma returns Decimal for money columns — coerce to number before arithmetic
+        const lessonCost = Number(c.booking.price);
+        const hourlyRate = durationHours > 0 ? lessonCost / durationHours : lessonCost;
+        const walletAfter = Number(result.remaining) - result.created.slice(result.created.indexOf(c) + 1).reduce((s: number, x: any) => s + Number(x.booking.price), 0);
         await sendWalletLessonReceipt({
           customerName: user.name || session!.user!.email,
           customerEmail: session!.user!.email,
@@ -400,8 +402,8 @@ export async function POST(request: NextRequest) {
           lessonDate: new Date(c.booking.startTime),
           durationHours,
           hourlyRate,
-          lessonCost: c.booking.price,
-          walletBalanceBefore: walletAfter + c.booking.price,
+          lessonCost,
+          walletBalanceBefore: walletAfter + lessonCost,
           walletBalanceAfter: walletAfter,
           bookedBy: 'customer',
           bookingId: c.booking.id,
