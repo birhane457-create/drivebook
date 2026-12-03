@@ -206,7 +206,15 @@ export default function BookLessonPage() {
       if (res.ok) {
         const data = await res.json();
         if (data.currentInstructor) {
-          await loadPreSelectedInstructor(data.currentInstructor.id);
+          // Response already contains the full instructor shape — use it directly.
+          // distance and serviceRadiusKm are search-context fields; default to 0
+          // when skipping the search step (they aren't displayed on Step 3).
+          setSelectedInstructor({
+            ...data.currentInstructor,
+            distance: data.currentInstructor.distance ?? 0,
+            serviceRadiusKm: data.currentInstructor.serviceRadiusKm ?? 0,
+          });
+          setStep('services');
         }
         // If no current instructor, stay on step 1 (location)
       }
