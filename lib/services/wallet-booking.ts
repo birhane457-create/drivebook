@@ -365,6 +365,13 @@ export async function executeWalletBookingTransaction(
             const startTime = localDateTimeToUTC(item.date, item.time, item.timezone)
             const endTime = new Date(startTime.getTime() + item.duration * 60 * 60 * 1000)
 
+            // Reject past-time bookings (Perth local time must be in the future)
+            if (startTime <= nowInner) {
+              throw new Error(
+                `Booking time ${item.date} ${item.time} is in the past. Please select a future time slot.`,
+              )
+            }
+
             // Slot conflict check inside transaction (TOCTOU-safe)
             const conflict = await tx.booking.findFirst({
               where: {
@@ -397,7 +404,10 @@ export async function executeWalletBookingTransaction(
                 price:             item.price,
                 platformFee:       commission.platformFee,
                 providerPayout:    commission.providerPayout,
-                commissionRate:    commission.commissionRate,
+                // Booking.commissionRate is Decimal(5,4) — a FRACTION (0.1500 = 15%).
+                // calculateCommission returns the whole percent (15), so divide by 100.
+                // Without this, the raw 15 overflows the column (max 9.9999).
+                commissionRate:    commission.commissionRate.div(100),
                 isFirstBooking:    commission.isFirstBooking,
                 notes:             item.service || null,
                 createdBy:         'customer',
