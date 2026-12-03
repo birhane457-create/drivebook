@@ -19,6 +19,8 @@ import {
 const CLIENT_STATUS_STYLE: Record<string, { label: string; badge: string; dot: string }> = {
   upcoming:               { label: 'Confirmed',             badge: 'bg-emerald-950/40 text-emerald-300 border border-emerald-700/50', dot: 'bg-emerald-400' },
   completed:              { label: 'Completed',             badge: 'bg-sky-950/40 text-primary border border-sky-700/50',             dot: 'bg-sky-400' },
+  past_awaiting_completion: { label: 'Past — Awaiting Confirmation', badge: 'bg-amber-950/40 text-amber-300 border border-amber-700/50', dot: 'bg-amber-400' },
+  no_show:                { label: 'No-Show',               badge: 'bg-rose-950/40 text-rose-300 border border-rose-700/50',          dot: 'bg-rose-400' },
   awaiting_payment:       { label: 'Awaiting Payment',      badge: 'bg-violet-950/40 text-violet-300 border border-violet-700/50',    dot: 'bg-violet-400' },
   awaiting_confirmation:  { label: 'Pending Approval',      badge: 'bg-amber-950/40 text-amber-300 border border-amber-700/50',       dot: 'bg-amber-400' },
   cancelled:              { label: 'Cancelled',             badge: 'bg-rose-950/40 text-rose-300 border border-rose-700/50',          dot: 'bg-rose-400' },
@@ -88,7 +90,7 @@ export default function ClientBookingsPage() {
       const statusParam = currentFilter === 'upcoming'
         ? '&status=upcoming,awaiting_payment,awaiting_confirmation'
         : currentFilter === 'past'
-        ? '&status=completed,cancelled,expired'
+        ? '&status=completed,past_awaiting_completion,no_show,cancelled,expired'
         : '';
       const res = await fetch(`/api/client/profile?page=${page}&limit=10${statusParam}`, {
         cache: 'no-store',
@@ -221,7 +223,8 @@ export default function ClientBookingsPage() {
                   key={booking.id}
                   href={`/client-dashboard/bookings/${booking.id}`}
                   className={`block bg-card/60 rounded-2xl border border-border p-6 hover:bg-card/80 hover:shadow-lg hover:shadow-blue-600/10 transition-all ${
-                    booking.status === 'completed' || booking.status === 'cancelled' || booking.status === 'expired'
+                    booking.status === 'completed' || booking.status === 'past_awaiting_completion' ||
+                    booking.status === 'no_show' || booking.status === 'cancelled' || booking.status === 'expired'
                       ? 'opacity-100' : ''
                   }`}
                 >

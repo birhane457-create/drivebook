@@ -5,6 +5,7 @@ import { prisma } from '@/lib/prisma';
 import { mergeLessonOutcome } from '@/lib/extensions/driving/lessonOutcome';
 import { toBookingDurationMinutes } from '@/lib/utils/booking-duration';
 import { DEFAULT_TIMEZONE, getLocalDateKey, formatLocalTime } from '@/lib/utils/timezone';
+import { deriveClientBookingDisplayStatus } from '@/lib/booking/display-status';
 
 export const dynamic = 'force-dynamic';
 
@@ -55,31 +56,11 @@ export async function GET(
     const now = new Date();
     const raw = booking as any;
 
-    // Map DB status to display status
-    let displayStatus: string;
-    switch (booking.status) {
-      case 'CONFIRMED':
-        displayStatus = booking.endTime && booking.endTime <= now ? 'completed' : 'upcoming';
-        break;
-      case 'COMPLETED':
-      case 'NO_SHOW':
-        displayStatus = 'completed';
-        break;
-      case 'PENDING_PAYMENT':
-        displayStatus = 'awaiting_payment';
-        break;
-      case 'PENDING':
-        displayStatus = 'awaiting_confirmation';
-        break;
-      case 'CANCELLED':
-        displayStatus = 'cancelled';
-        break;
-      case 'EXPIRED':
-        displayStatus = 'expired';
-        break;
-      default:
-        displayStatus = 'upcoming';
-    }
+    // Map DB status to display status via the shared policy helper.
+    // Policy: an elapsed CONFIRMED booking is NOT completed — it is
+    // past_awaiting_completion until the instructor records completion.
+    // NO_SHOW is a distinct terminal outcome, never "completed".
+    const displayStatus = deriveClientBookingDisplayStatus(booking, now);
 
     // Price guard for old package bug
     const price =
