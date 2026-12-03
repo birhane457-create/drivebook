@@ -26,8 +26,11 @@ import {
   Phone,
   Mail,
   Zap,
+  Plus,
 } from 'lucide-react';
 import PDABookingForm from '@/components/PDABookingForm';
+import AddCreditsModal from '@/components/AddCreditsModal';
+import StripeProvider from '@/components/StripeProvider';
 
 interface Instructor {
   id: string;
@@ -113,6 +116,9 @@ export default function BookLessonPage() {
   const [walletTransactions, setWalletTransactions] = useState<any[]>([]);
   const [showFullProfile, setShowFullProfile] = useState(false);
   const [showTransactionHistory, setShowTransactionHistory] = useState(false);
+
+  // Top-up modal state
+  const [showTopUp, setShowTopUp] = useState(false);
 
   // PDA booking state
   const [pdaConfigs, setPdaConfigs] = useState<PDAConfig[]>([]);
@@ -234,6 +240,40 @@ export default function BookLessonPage() {
       console.error('Failed to load PDA configs:', error);
       setPdaConfigs([]);
     }
+  };
+
+  // Wallet refresh with polling — waits until balance increases after top-up
+  const refreshWalletBalance = async (): Promise<void> => {
+    const beforeBalance = walletBalance;
+    const maxAttempts = 15; // 15 attempts × 2s = 30s timeout
+    const pollInterval = 2000; // 2 seconds
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const res = await fetch(`/api/client/wallet?t=${Date.now()}`);
+        if (res.ok) {
+          const wallet = await res.json();
+          const newBalance = wallet.creditsRemaining || 0;
+          setWalletBalance(newBalance);
+          setWalletTransactions(wallet.transactions || []);
+          
+          if (newBalance > beforeBalance) {
+            // Balance increased — webhook processed successfully
+            return;
+          }
+        }
+      } catch (err) {
+        console.error('Wallet poll error:', err);
+      }
+
+      if (attempt < maxAttempts - 1) {
+        await new Promise(resolve => setTimeout(resolve, pollInterval));
+      }
+    }
+
+    // Timeout: balance didn't increase within 30s
+    // Don't throw — just log and use whatever balance we have
+    console.warn('Wallet balance did not increase after top-up within 30s');
   };
 
   const loadClientData = async () => {
@@ -1309,18 +1349,21 @@ export default function BookLessonPage() {
                       )}
                     </div>
                   )}
-
                   {walletBalance < cartTotal && (
                     <div className="mt-4 p-3 bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-700/50 rounded-lg">
-                      <p className="text-xs text-amber-700 dark:text-amber-300">
-                        Need ${(cartTotal - walletBalance).toFixed(2)} more
+                      <p className="text-xs font-semibold text-amber-800 dark:text-amber-200 mb-1">
+                        Insufficient balance
                       </p>
-                      <Link
-                        href="/client-dashboard?addCredits=true"
-                        className="inline-flex items-center gap-1 mt-2 text-amber-600 dark:text-amber-300 hover:text-amber-500 font-semibold text-sm transition"
+                      <p className="text-xs text-amber-700 dark:text-amber-300">
+                        You need ${(cartTotal - walletBalance).toFixed(2)} more to book these lessons.
+                      </p>
+                      <button
+                        onClick={() => setShowTopUp(true)}
+                        className="inline-flex items-center gap-1 mt-2 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-md transition"
                       >
-                        Add Credits â†’
-                      </Link>
+                        <Plus className="w-3 h-3" />
+                        Top Up Wallet
+                      </button>
                     </div>
                   )}
 
@@ -1338,6 +1381,23 @@ export default function BookLessonPage() {
           </div>
         </div>
       </div>
+
+      {/* Top-up modal — renders in-place, no navigation away from booking */}
+      {showTopUp && (
+        <StripeProvider>
+          <AddCreditsModal
+            isOpen={showTopUp}
+            onClose={() => setShowTopUp(false)}
+            initialAmount={Math.max(0, cartTotal - walletBalance).toFixed(2)}
+            onSuccess={async () => {
+              setShowTopUp(false);
+              // Poll until wallet reflects the new credit (webhook may lag 2-10s)
+              await refreshWalletBalance();
+            }}
+          />
+        </StripeProvider>
+      )}
     </div>
   );
 }
+
