@@ -586,6 +586,26 @@ export default function BookLessonPage() {
       return;
     }
 
+    // Reject past-time slots before entering payment (server re-checks authoritatively)
+    // Perth time is UTC+8 with no DST — safe to hardcode the offset for display purposes.
+    const now = new Date();
+    const pastItems = cart.filter(item => {
+      const slotLocal = new Date(`${item.date}T${item.time}:00+08:00`);
+      return !Number.isNaN(slotLocal.getTime()) && slotLocal <= now;
+    });
+    if (pastItems.length > 0) {
+      // Remove the stale slots so the user re-picks on the details step
+      const pastIds = new Set(pastItems.map(item => item.id));
+      setCart(current => current.filter(item => !pastIds.has(item.id)));
+      setError(
+        pastItems.length === 1
+          ? 'That lesson time has already passed. It was removed from your cart — please pick a future time.'
+          : `${pastItems.length} lesson times have already passed and were removed. Please pick future times.`
+      );
+      setStep('details');
+      return;
+    }
+
     const totalPrice = cartTotal;
     if (walletBalance < totalPrice) {
       setError(`Need additional $${(totalPrice - walletBalance).toFixed(2)}`);
@@ -1132,9 +1152,18 @@ export default function BookLessonPage() {
                 </div>
 
                 {error && (
-                  <div className="mt-4 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700/50 rounded-lg flex gap-2">
-                    <AlertCircle className="w-5 h-5 text-red-600 dark:text-destructive flex-shrink-0" />
-                    <p className="text-sm text-red-700 dark:text-destructive">{error}</p>
+                  <div className="mt-4 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700/50 rounded-lg">
+                    <div className="flex gap-2">
+                      <AlertCircle className="w-5 h-5 text-red-600 dark:text-destructive flex-shrink-0 mt-0.5" />
+                      <p className="text-sm text-red-700 dark:text-destructive">{error}</p>
+                    </div>
+                    {/* Back button inline with error — lets user correct the problem */}
+                    <button
+                      onClick={() => { setError(null); setStep('details'); }}
+                      className="mt-3 text-sm font-semibold text-red-700 dark:text-destructive underline hover:no-underline"
+                    >
+                      ← Edit booking details
+                    </button>
                   </div>
                 )}
 
@@ -1205,7 +1234,11 @@ export default function BookLessonPage() {
                           setError('An instructor rate changed. Updated prices are now shown in your cart. Review the new total and confirm again.');
                           return;
                         }
-                        throw new Error(data.error || 'Booking failed');
+                        throw new Error(
+                          data.details ||
+                          data.error ||
+                          'Booking failed'
+                        );
                       }
 
                       if (data.remainingBalance !== undefined) {

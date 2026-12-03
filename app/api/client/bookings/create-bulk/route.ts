@@ -420,11 +420,13 @@ export async function POST(request: NextRequest) {
     const message = error instanceof Error ? error.message : 'Unknown error';
     const status = message.startsWith('Insufficient')
       ? 400
-      : message.startsWith('Time slot') || message.startsWith('PDA test slot')
-        ? 409
-        : message.startsWith('PDA test date')
-          ? 400
-          : 500;
+      : message.startsWith('Booking time')
+        ? 400
+        : message.startsWith('Time slot') || message.startsWith('PDA test slot')
+          ? 409
+          : message.startsWith('PDA test date')
+            ? 400
+            : 500;
     return NextResponse.json({ error: 'Failed to create bookings', details: message }, { status });
   }
 }
