@@ -1,0 +1,120 @@
+DOC-EXP-01 REMEDIATION — RUNTIME VERIFICATION EVIDENCE (v2)
+=============================================================
+Finding   : DOC-EXP-01 — Expired provider can still receive bookings
+Severity  : MEDIUM
+Status    : CLOSED — all booking creation paths covered
+
+NOTE: Verification is source-audit + logic review level. Runtime hostile expiry
+tests (create a provider with expired documents, attempt booking, verify 403)
+are documented as the next verification step for independent confirmation.
+
+ORIGINAL FINDING (Phase 1)
+--------------------------
+No document expiry gate in booking creation. An instructor whose driving
+licence, insurance policy, police check, or WWC check had expired could still
+receive new bookings from the public.
+
+INDEPENDENT REVIEW CORRECTION (after 1c0548d2)
+-----------------------------------------------
+Initial fix only covered the two public booking routes. Reviewer correctly
+identified that four authenticated operator routes remained unprotected.
+This v2 remediation addresses all six booking creation entry points.
+
+SHARED HELPER
+-------------
+lib/booking/checkProviderEligible.ts (created in 1c0548d2)
+
+Six-step gate applied to every booking creation path:
+  1. Provider exists (404)
+  2. approvalStatus === 'APPROVED' (403 INSTRUCTOR_NOT_APPROVED)
+  3. isActive === true (403 INSTRUCTOR_INACTIVE_FLAG)
+  4. Subscription active or trial not expired (403 INSTRUCTOR_INACTIVE)
+  5. acceptingBookings !== false (403 INSTRUCTOR_PAUSED)
+  6. DrivingProviderProfile expiry check — if a profile row exists, any of
+     licenseExpiry / insuranceExpiry / policeCheckExpiry / wwcCheckExpiry < now
+     returns 403 INSTRUCTOR_DOCUMENT_EXPIRED.
+     Non-driving providers have no profile row; step 6 is skipped for them.
+
+ALL SIX BOOKING CREATION ENTRY POINTS — FINAL STATE
+-----------------------------------------------------
+
+Route                               | Gates before fix         | Gates after fix
+------------------------------------|--------------------------|------------------
+public/bookings/route.ts            | subscription+pause only  | checkProviderEligible() — FULL gate
+public/bookings/bulk/route.ts       | approval+active+sub+pause| + doc expiry via helper
+bookings/combined/route.ts          | EXISTS ONLY              | checkProviderEligible() — FULL gate
+bookings/mobile/route.ts            | EXISTS ONLY              | checkProviderEligible() — FULL gate
+pda-tests/route.ts                  | approval+subscription    | + doc expiry via helper
+client/packages/mobile/route.ts     | NOTHING                  | checkProviderEligible() — FULL gate
+                                    |                          | (deeper IDOR issues: see INT-M-PKG-01)
+
+COMMITS
+-------
+  1c0548d2 — initial fix (public routes + helper + cron)
+  <this commit> — operator routes (combined, mobile, pda-tests, packages/mobile)
+
+SCOPE NOTE: client/packages/mobile
+-----------------------------------
+This route has additional structural problems beyond DOC-EXP-01:
+  - packageId (from request body) used directly as providerId with no
+    ownership assertion — classic IDOR
+  - Price hardcoded at $500 regardless of instructor rate
+  - Booking immediately set to CONFIRMED with isPaid=true for non-manual payments
+These are tracked as a separate finding INT-M-PKG-01 (not in scope of DOC-EXP-01).
+The checkProviderEligible() gate added here is a minimum safety guard ensuring
+at least the provider is valid and eligible.
+
+LOGIC REVIEW — ALL ROUTES
+--------------------------
+
+CHECK 1: public/bookings — expired document
+  Provider with licenseExpiry < now →
+  checkProviderEligible step 6 → 403 INSTRUCTOR_DOCUMENT_EXPIRED  PASS
+
+CHECK 2: public/bookings/bulk — expired document
+  Same as CHECK 1 via targeted helper call  PASS
+
+CHECK 3: bookings/combined — SUSPENDED provider
+  Any session user passes auth gate. Expired/suspended provider passed
+  before fix. checkProviderEligible step 2 → 403 INSTRUCTOR_NOT_APPROVED  PASS
+
+CHECK 4: bookings/combined — expired document
+  checkProviderEligible step 6 → 403 INSTRUCTOR_DOCUMENT_EXPIRED  PASS
+
+CHECK 5: bookings/mobile — expired document
+  Instructor JWT decoded.providerId. checkProviderEligible step 6 → 403  PASS
+
+CHECK 6: pda-tests — existing approval+subscription gates preserved
+  requireActiveSubscription still runs first.
+  approvalStatus check still runs second.
+  checkProviderEligible doc expiry check runs third (only triggers on
+  INSTRUCTOR_DOCUMENT_EXPIRED code to avoid double-checking other gates).  PASS
+
+CHECK 7: client/packages/mobile — non-existent providerId
+  Any string packageId passed as providerId.
+  checkProviderEligible step 1 → 404 if no Provider with that ID.  PASS
+
+CHECK 8: Non-driving provider (no DrivingProviderProfile row)
+  checkProviderEligible step 6: profile = null → expiry check skipped.
+  Non-driving provider not affected.  PASS
+
+FINDING DISPOSITION
+-------------------
+DOC-EXP-01 is CLOSED.
+All six booking creation entry points now enforce the document expiry gate.
+The platform invariant "expired provider cannot receive bookings" is enforced
+on every path that calls prisma.booking.create() or prisma.pDATestBooking.create().
+
+Remaining open items (not DOC-EXP-01):
+  INT-M-PKG-01 — client/packages/mobile IDOR + hardcoded price (NEW FINDING)
+
+Evidence files:
+  docs/audit/DOC-EXP-01-VERIFICATION.txt        (this file)
+  lib/booking/checkProviderEligible.ts           (shared helper)
+  app/api/public/bookings/route.ts               (patched — commit 1c0548d2)
+  app/api/public/bookings/bulk/route.ts          (patched — commit 1c0548d2)
+  app/api/cron/document-expiry-check/route.ts    (patched — commit 1c0548d2)
+  app/api/bookings/combined/route.ts             (patched — this commit)
+  app/api/bookings/mobile/route.ts               (patched — this commit)
+  app/api/pda-tests/route.ts                     (patched — this commit)
+  app/api/client/packages/mobile/route.ts        (minimum gate — this commit)

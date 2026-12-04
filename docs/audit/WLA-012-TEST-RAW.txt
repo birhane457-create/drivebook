@@ -1,0 +1,47 @@
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+
+[7m[1m[36m RUN [39m[22m[27m [36mv1.6.1[39m [90mE:/DOC/flowstate-wms/AI voice assistance - Copy - Copy - Copy/drivebook[39m
+
+[90mstdout[2m | unknown test[22m[39m
+📧 Email service mocked for integration tests
+
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: fetchBusinessWebsiteData[2m > [22mT01 — migrated single-provider Business returns correct website data
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: fetchBusinessWebsiteData[2m > [22mT02 — standalone Business renders without a Provider
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: fetchBusinessWebsiteData[2m > [22mT03 — multi-provider Business returns only its own Providers
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: fetchBusinessWebsiteData[2m > [22mT04 — unpublished Business returns null
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: fetchBusinessWebsiteData[2m > [22mT04b — inactive Business returns null
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: fetchBusinessWebsiteData[2m > [22mT04c — nonexistent Business ID returns null
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: fetchBusinessWebsiteData[2m > [22mT07 — cross-tenant: loading Business A does not return Providers from Business B
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: resolveBusinessDomain[2m > [22mT05 — unverified domain returns null (no public website access)
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: resolveBusinessDomain[2m > [22mT01 / T02 / T03 — verified domain resolves to correct Business ID
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: resolveBusinessDomain[2m > [22munknown domain returns null
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: T06 — database error propagation (genuine failure injection)[2m > [22mresolveBusinessDomain propagates database errors instead of swallowing them
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: T06 — database error propagation (genuine failure injection)[2m > [22mfetchBusinessWebsiteData propagates database errors instead of swallowing them
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: source inspection — page routing[2m > [22mT08 — page uses resolveBusinessDomain (not raw prisma.businessDomain.findFirst)
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: source inspection — page routing[2m > [22mT09 — page uses fetchBusinessWebsiteData for Business path
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: source inspection — page routing[2m > [22mT10 — .catch(() => null) removed from BusinessDomain path
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: source inspection — page routing[2m > [22mT11 — BusinessPublicPage is imported and used for Business path
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: source inspection — page routing[2m > [22mT12 — Provider path (Path 1) is preserved
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: T-BACKFILL — biz_ convention backfill verification[2m > [22mBACKFILL-01 — backfill SQL links Provider using biz_ convention
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: T-BACKFILL — biz_ convention backfill verification[2m > [22mBACKFILL-02 — backfill SQL does not overwrite existing businessId
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: T-TIER — subscription entitlement enforcement[2m > [22mTIER-01 — STUDIO Business website is accessible
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: T-TIER — subscription entitlement enforcement[2m > [22mTIER-02 — BASIC Business returns null (not entitled to custom domain website)
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: T-TIER — subscription entitlement enforcement[2m > [22mTIER-02 — PRO Business returns null (not entitled to custom domain website)
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: T-TIER — subscription entitlement enforcement[2m > [22mTIER-03 — tier entitlement is checked in loader source
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: T-MIGRATION — migration SQL verification[2m > [22mMIGRATION-01 — committed migration file SQL content is correct (source check)
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: T-MIGRATION — migration SQL verification[2m > [22mMIGRATION-02 — backfill SQL handles all four cases (logic test against fixtures, not migration file execution)
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: T-TIER-COMPLETE — full tier coverage[2m > [22mTIER-ENTITLED-STUDIO — STUDIO Business website is accessible
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: T-TIER-COMPLETE — full tier coverage[2m > [22mTIER-ENTITLED-PREMIUM — PREMIUM Business website is accessible
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: T-TIER-COMPLETE — full tier coverage[2m > [22mTIER-ENTITLED-BUSINESS — BUSINESS Business website is accessible
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: T-TIER-COMPLETE — full tier coverage[2m > [22mTIER-REJECTED-BASIC — BASIC Business website returns null (not entitled)
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: T-TIER-COMPLETE — full tier coverage[2m > [22mTIER-REJECTED-PRO — PRO Business website returns null (not entitled)
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: T-TIER-COMPLETE — full tier coverage[2m > [22mTIER-POLICY — entitlement policy is documented in loader source
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: T-REGISTRATION — new Provider registration sets businessId[2m > [22mREG-01 — createBusinessFromTemplate sets Provider.businessId for new registrations
+ [32m✓[39m __tests__/unit/wla-012-business-website.test.ts[2m > [22mWLA-012: T-REGISTRATION — new Provider registration sets businessId[2m > [22mREG-02 — production investigation: 5 pre-linked Providers all follow biz_ pattern (origin unconfirmed)
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m33 passed[39m[22m[90m (33)[39m
+[2m   Start at [22m 10:12:54
+[2m   Duration [22m 1.24s[2m (transform 92ms, setup 49ms, collect 159ms, tests 413ms, environment 0ms, prepare 215ms)[22m
+
+VITEST_EXIT:0 
