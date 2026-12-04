@@ -62,15 +62,29 @@ export async function PUT(
     }
 
     // Build new start/end times from request body
+    // Use the instructor's timezone for the conversion so "10:30" means
+    // 10:30 in Perth (or wherever the instructor operates), not server-local time.
+    const instructorTz: string = booking.provider?.timezone
+      || (booking.provider?.state ? booking.provider.state : null)
+      || 'Australia/Perth';
+
     let newStartTime: Date = new Date(booking.startTime);
     let newEndTime: Date   = booking.endTime ? new Date(booking.endTime) : new Date(newStartTime.getTime() + 3_600_000);
 
     if (body.date || body.time) {
-      const date = body.date || booking.startTime.toISOString().split('T')[0];
-      const time = body.time || `${String(booking.startTime.getHours()).padStart(2, '0')}:${String(booking.startTime.getMinutes()).padStart(2, '0')}`;
-      const [year, month, day] = date.split('-').map(Number);
-      const [hour, minute]     = time.split(':').map(Number);
-      newStartTime = new Date(year, month - 1, day, hour, minute);
+      const { localDateTimeToUTC, resolveTimezone } = await import('@/lib/utils/timezone');
+      const date = body.date || newStartTime.toISOString().split('T')[0];  // fallback: UTC date (close enough for same-day)
+      const time = body.time || (() => {
+        // Extract time in the instructor's timezone so the fallback is also correct
+        const parts = new Intl.DateTimeFormat('en-AU', {
+          timeZone: resolveTimezone(instructorTz),
+          hour: '2-digit', minute: '2-digit', hour12: false,
+        }).formatToParts(newStartTime);
+        const h = parts.find(p => p.type === 'hour')?.value ?? '00';
+        const m = parts.find(p => p.type === 'minute')?.value ?? '00';
+        return `${h}:${m}`;
+      })();
+      newStartTime = localDateTimeToUTC(date, time, resolveTimezone(instructorTz));
     }
 
     // Duration: caller may specify a new duration in hours; otherwise keep existing
