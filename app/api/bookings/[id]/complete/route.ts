@@ -89,11 +89,37 @@ export async function POST(
     // manual completion is a booking action, same as check-in/check-out, and must
     // NOT be available to unapproved or unsubscribed providers. Enforced
     // server-side, not just in the dashboard UI.
+    // Parity with the engine: TRIAL is active when trialEndsAt is null (never
+    // set = not expired) OR still in the future — isTrialExpired() semantics.
     const p = booking.provider ?? {};
+    const trialExpired = p.trialEndsAt ? new Date(p.trialEndsAt) < new Date() : false;
     const hasActiveSubscription =
       p.subscriptionStatus === 'ACTIVE' ||
-      (p.subscriptionStatus === 'TRIAL' && p.trialEndsAt && new Date(p.trialEndsAt) > new Date());
+      (p.subscriptionStatus === 'TRIAL' && !trialExpired);
     if (!isAdmin && (p.approvalStatus !== 'APPROVED' || !hasActiveSubscription)) {
+      // Security audit record — the attempt was rejected; the normal
+      // completion audit cannot record it because no completion occurred.
+      try {
+        await prisma.auditLog.create({
+          data: {
+            action: 'BOOKING_COMPLETION_DENIED',
+            actorId: session.user.id,
+            actorRole: 'PROVIDER',
+            targetType: 'BOOKING',
+            targetId: booking.id,
+            success: false,
+            metadata: {
+              reason: 'BOOKING_ACTION_NOT_PERMITTED',
+              approvalStatus: p.approvalStatus ?? null,
+              subscriptionStatus: p.subscriptionStatus ?? null,
+              attemptedAt: new Date().toISOString(),
+            },
+          },
+        });
+      } catch (auditErr) {
+        console.error('Security audit log failed for completion denial', booking.id, auditErr);
+      }
+
       return NextResponse.json(
         {
           error: 'Your account cannot perform booking actions right now (not approved or subscription inactive). Contact support to resolve past bookings.',
@@ -123,16 +149,16 @@ export async function POST(
       );
     }
 
-    // Payment evidence check — reports whether this booking will actually be
-    // payout-eligible. The payout builder requires a Transaction with
-    // type BOOKING_PAYMENT and status SETTLED or COMPLETED. Manual completion
-    // NEVER creates or implies payment evidence that does not exist — a
-    // missing/failed/refunded transaction keeps the booking out of payouts
-    // and is flagged here so the instructor (and audit) know.
+    // Payment evidence check — reports whether confirmed payment evidence
+    // exists for this booking. The payout builder requires a Transaction with
+    // type BOOKING_PAYMENT and status SETTLED or COMPLETED, and applies its
+    // OWN additional conditions (payout buffer from checkOutTime, offline
+    // exclusion, dispute/reservation rules). This field proves only that
+    // payment evidence exists — the payout builder remains the final
+    // authority on actual payout eligibility.
     let paymentEvidence: {
-      hasTransaction: boolean;
+      hasConfirmedPaymentEvidence: boolean;
       transactionStatus: string | null;
-      payoutEligible: boolean;
     };
     try {
       const tx = await prisma.transaction.findFirst({
@@ -144,13 +170,12 @@ export async function POST(
         select: { status: true },
       });
       paymentEvidence = {
-        hasTransaction: !!tx,
+        hasConfirmedPaymentEvidence: !!tx,
         transactionStatus: tx?.status ?? null,
-        payoutEligible: !!tx,
       };
     } catch (e) {
       console.error('Payment evidence lookup failed', booking.id, e);
-      paymentEvidence = { hasTransaction: false, transactionStatus: null, payoutEligible: false };
+      paymentEvidence = { hasConfirmedPaymentEvidence: false, transactionStatus: null };
     }
 
     // Atomic update with idempotency guard
@@ -220,9 +245,9 @@ export async function POST(
       status: 'COMPLETED',
       checkOutTime: now.toISOString(),
       paymentEvidence,
-      message: paymentEvidence.payoutEligible
-        ? 'Lesson completed. Payment on record — this booking is payout-eligible.'
-        : 'Lesson completed, but no confirmed payment record was found for this booking. It will NOT be included in payouts until payment is reconciled by an admin.',
+      message: paymentEvidence.hasConfirmedPaymentEvidence
+        ? 'Lesson completed. Confirmed payment on record — the payout run will apply its own buffer and eligibility rules.'
+        : 'Lesson completed, but no confirmed payment record was found for this booking. It will not be included in payouts until payment is reconciled by an admin.',
     });
   } catch (error) {
     console.error('Manual booking completion error:', error);
