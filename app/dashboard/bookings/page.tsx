@@ -36,7 +36,7 @@ interface Booking {
 // NF-01: replaces all window.confirm() calls — one state handles all action types
 type PendingAction = {
   id: string
-  type: 'delete' | 'cancel' | 'checkIn' | 'checkOut' | 'confirm' | 'saveEdit'
+  type: 'delete' | 'cancel' | 'checkIn' | 'checkOut' | 'confirm' | 'saveEdit' | 'completePast'
   message: string
   confirmLabel: string
   confirmClass: string
@@ -91,6 +91,7 @@ export default function BookingsPage() {
       case 'checkOut':  return _doCheckOut(id)
       case 'confirm':   return _doConfirm(id)
       case 'saveEdit':  return _doSaveEdit(id)
+      case 'completePast': return _doCompletePast(id)
     }
   }
 
@@ -160,6 +161,13 @@ export default function BookingsPage() {
     message: 'End this lesson now? This will record the check-out time and mark the lesson complete.',
     confirmLabel: 'Yes, Check Out',
     confirmClass: 'bg-primary hover:bg-primary/90',
+  })
+
+  const handleCompletePast = (id: string) => requestConfirm({
+    id, type: 'completePast',
+    message: 'Mark this past lesson as completed? Use this when the lesson took place but check-in was missed. The client will be notified and can then leave a review.',
+    confirmLabel: 'Mark Lesson Completed',
+    confirmClass: 'bg-emerald-600 hover:bg-green-700',
   })
 
   const handleConfirm = (id: string) => requestConfirm({
@@ -246,6 +254,25 @@ export default function BookingsPage() {
       }
     } catch {
       showToast('error', 'Check-out failed. Please try again.')
+    }
+  }
+
+  const _doCompletePast = async (id: string) => {
+    try {
+      const res = await fetch(`/api/bookings/${id}/complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      })
+      if (res.ok) {
+        showToast('success', 'Lesson marked completed. The client can now leave a review.')
+        fetchBookings()
+      } else {
+        const error = await res.json()
+        showToast('error', error.error || 'Failed to complete booking.')
+      }
+    } catch {
+      showToast('error', 'Failed to complete booking. Please try again.')
     }
   }
 
@@ -416,6 +443,10 @@ export default function BookingsPage() {
                 const canCheckIn  = canCheckInOut && booking.status === 'CONFIRMED' && !booking.checkInTime
                 const canCheckOut = canCheckInOut && booking.status === 'CONFIRMED' && !!booking.checkInTime && !booking.checkOutTime
                 const canConfirm = booking.status === 'PENDING'
+                // Elapsed CONFIRMED lesson the instructor never checked in/out —
+                // needs the manual completion action (check-in is blocked >24h late)
+                const lessonElapsed = booking.endTime && new Date(booking.endTime) < new Date()
+                const canCompletePast = booking.status === 'CONFIRMED' && lessonElapsed && !booking.checkOutTime
 
                 return (
                   <div key={booking.id} className="hover:bg-accent transition">
@@ -475,7 +506,7 @@ export default function BookingsPage() {
                     </div>
 
                     {/* Check-in/out/Confirm Quick Actions (Compact View) */}
-                    {(canCheckIn || canCheckOut || canConfirm) && !isExpanded && (
+                    {(canCheckIn || canCheckOut || canConfirm || canCompletePast) && !isExpanded && (
                       <div className="px-4 pb-4 flex gap-2">
                         {canConfirm && (
                           <button
@@ -488,7 +519,18 @@ export default function BookingsPage() {
                             ⚠️ Confirm Pending Booking
                           </button>
                         )}
-                        {canCheckIn && (
+                        {canCompletePast && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              handleCompletePast(booking.id)
+                            }}
+                            className="flex-1 bg-emerald-600 text-foreground px-3 py-2 rounded-lg hover:bg-green-700 text-sm font-medium"
+                          >
+                            ✓ Mark Lesson Completed
+                          </button>
+                        )}
+                        {canCheckIn && !canCompletePast && (
                           <button
                             onClick={(e) => {
                               e.stopPropagation()
@@ -671,7 +713,15 @@ export default function BookingsPage() {
                                   ⚠️ Confirm Booking
                                 </button>
                               )}
-                              {canCheckIn && (
+                              {canCompletePast && (
+                                <button
+                                  onClick={(e) => { e.stopPropagation(); handleCompletePast(booking.id) }}
+                                  className="flex-1 min-w-[120px] bg-emerald-600 text-foreground px-4 py-2 rounded-lg hover:bg-emerald-700 flex items-center justify-center gap-2"
+                                >
+                                  ✓ Mark Completed
+                                </button>
+                              )}
+                              {canCheckIn && !canCompletePast && (
                                 <button
                                   onClick={(e) => { e.stopPropagation(); handleCheckIn(booking.id) }}
                                   className="flex-1 min-w-[120px] bg-emerald-600 text-foreground px-4 py-2 rounded-lg hover:bg-emerald-700 flex items-center justify-center gap-2"
