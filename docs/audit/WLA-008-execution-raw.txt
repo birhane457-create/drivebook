@@ -1,0 +1,50 @@
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+
+[7m[1m[36m RUN [39m[22m[27m [36mv1.6.1[39m [90mE:/DOC/flowstate-wms/AI voice assistance - Copy - Copy - Copy/drivebook[39m
+
+[90mstdout[2m | unknown test[22m[39m
+📧 Email service mocked for integration tests
+
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-A: Invoice IDOR — source verification[2m > [22mA01 — route uses findFirst (not findUnique) for transaction lookup
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-A: Invoice IDOR — source verification[2m > [22mA02 — providerId is included in the WHERE clause of the DB query
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-A: Invoice IDOR — source verification[2m > [22mA03 — no separate post-fetch ownership check exists (removed, replaced by DB scope)
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-A: Invoice IDOR — source verification[2m > [22mA04 — a null result from findFirst returns 404 (not 403), hiding record existence
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-A (data): Invoice /data endpoint — source verification[2m > [22mD01 — /data route uses findFirst (not findUnique)
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-A (data): Invoice /data endpoint — source verification[2m > [22mD02 — providerId is in the WHERE clause of the /data DB query
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-A (data): Invoice /data endpoint — source verification[2m > [22mD03 — post-fetch ownership check removed from /data route
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-A (data): Invoice /data endpoint — source verification[2m > [22mD04 — null result returns 404, not 403, in /data route
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-B: Mobile POST — source verification[2m > [22mB01 — customer ownership check is present (bookings.some + providerId)
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-B: Mobile POST — source verification[2m > [22mB02 — CONFIRMED status is conditional on wallet balance, not hardcoded
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-B: Mobile POST — source verification[2m > [22mB03 — wallet debit is created when booking is CONFIRMED
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-B: Mobile POST — source verification[2m > [22mB04 — isPaid reflects computed bookingStatus, not hardcoded
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-B: Mobile POST — source verification[2m > [22mB05 — customer ownership check fires before booking creation
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-B: Mobile POST — source verification[2m > [22mB06 — wallet balance is re-read INSIDE $transaction (concurrent-safe)
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-B: Mobile POST — source verification[2m > [22mB07 — no outer (pre-transaction) wallet balance check remains
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-B: Mobile POST — source verification[2m > [22mB08 — walletIdForDebit is assigned inside the transaction, not carried in from outside
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-B: Mobile POST — source verification[2m > [22mB09 — withSerializableRetry wraps the $transaction call
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-B: Mobile POST — source verification[2m > [22mB10 — P2034 exhausted returns 409 (not 500)
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-C: Combined booking rate limit — source verification[2m > [22mC01 — bookingRateLimit is imported
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-C: Combined booking rate limit — source verification[2m > [22mC02 — checkRateLimit is called inside the POST handler
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-C: Combined booking rate limit — source verification[2m > [22mC03 — rate limit is applied before any DB query
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-C: Combined booking rate limit — source verification[2m > [22mC04 — 429 response is returned on rate limit exceeded
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-C: Combined booking rate limit — source verification[2m > [22mC05 — getRateLimitIdentifier is used to scope limit per user
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-TENANT: submitQuote service boundary[2m > [22mSQ01 — route passes providerId into submitQuote input (defence-in-depth)
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-TENANT: submitQuote service boundary[2m > [22mSQ02 — QuoteInput.providerId is mandatory (no optional marker)
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-TENANT: submitQuote service boundary[2m > [22mSQ03 — submitQuote service uses findFirst (not findUnique) for booking lookup
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-TENANT: submitQuote service boundary[2m > [22mSQ04 — service enforces providerId unconditionally (no conditional guard)
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-TENANT: submitQuote service boundary[2m > [22mSQ05 — booking.update is scoped by booking.providerId inside the transaction
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-TENANT: 13-route ownership review results[2m > [22mT01 — /api/instructor/quotes/[bookingId]/submit uses findFirst with providerId (not post-fetch check)
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-TENANT: 13-route ownership review results[2m > [22mT02 — /api/instructor/clients/[id] is pre-scoped by bookings.some + providerId
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-TENANT: 13-route ownership review results[2m > [22mT03 — /api/client/quotes/request accepts providerId from body (by design, marketplace flow)
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-TENANT: 13-route ownership review results[2m > [22mT04 — /api/client/bookings/[id] scopes by clientIds from session user
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-TENANT: 13-route ownership review results[2m > [22mT05 — /api/client/bookings/create-bulk recalculates price from instructor.hourlyRate (no client price trust)
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008-TENANT: 13-route ownership review results[2m > [22mT06 — /api/business/branding scopes by biz_${session.user.providerId}
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008: Regression — secured routes still have correct scoping[2m > [22mR01 — bookings/[id] PATCH still uses session.user.providerId in WHERE clause
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008: Regression — secured routes still have correct scoping[2m > [22mR02 — bookings/batch POST still uses providerId from session (not body)
+ [32m✓[39m __tests__/integration/wla-008-cross-provider-isolation.test.ts[2m > [22mWLA-008: Regression — secured routes still have correct scoping[2m > [22mR03 — schedule-package-hours providerId is used only for redirect URL, not DB query
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m37 passed[39m[22m[90m (37)[39m
+[2m   Start at [22m 20:45:47
+[2m   Duration [22m 2.03s[2m (transform 97ms, setup 96ms, collect 160ms, tests 116ms, environment 0ms, prepare 1.35s)[22m
+

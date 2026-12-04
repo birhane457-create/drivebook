@@ -1,0 +1,104 @@
+import { NextRequest, NextResponse } from 'next/server';
+import Stripe from 'stripe';
+import { getServerSession } from 'next-auth';
+import { authOptions } from '@/lib/auth';
+import { prisma } from '@/lib/prisma';
+import { SUBSCRIPTION_PLANS, getStripePriceId } from '@/lib/config/subscriptions';
+import { getAppUrl } from '@/lib/utils/appUrl';
+
+// Module-level Stripe instance — not re-instantiated per request
+const stripe = process.env.STRIPE_SECRET_KEY
+  ? new Stripe(process.env.STRIPE_SECRET_KEY)
+  : null;
+
+
+export const dynamic = 'force-dynamic';
+export async function POST(req: NextRequest) {
+  try {
+    const session = await getServerSession(authOptions);
+    if (!session?.user?.email) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const body = await req.json();
+    const { tier, billingCycle = 'monthly' } = body;
+
+    if (!tier || !['BASIC', 'PRO', 'STUDIO', 'PREMIUM'].includes(tier)) {
+      return NextResponse.json(
+        { error: 'Invalid subscription tier' },
+        { status: 400 }
+      );
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { email: session!.user!.email },
+      include: { provider: true },
+    });
+
+    if (!user?.provider) {
+      return NextResponse.json({ error: 'Instructor not found' }, { status: 404 });
+    }
+
+    // Stripe is configured — create checkout session
+    if (!stripe) {
+      // Stripe not configured — start trial directly (dev/staging without Stripe keys)
+      const plan = SUBSCRIPTION_PLANS[tier as keyof typeof SUBSCRIPTION_PLANS];
+      const now = new Date();
+      const trialEnd = new Date(now.getTime() + plan.trialDays * 24 * 60 * 60 * 1000);
+      await prisma.provider.update({
+        where: { id: user.provider?.id },
+        data: {
+          subscriptionTier: tier as any,
+          subscriptionStatus: 'TRIAL',
+          trialEndsAt: trialEnd,
+        },
+      });
+      return NextResponse.json({ success: true, message: `Started ${plan.trialDays}-day free trial`, trialEndsAt: trialEnd });
+    }
+    const priceId = getStripePriceId(tier as any, billingCycle);
+
+    // Only give a trial if this instructor has never had one
+    const existingSubscription = await prisma.subscription.findFirst({
+      where: { providerId: user.provider?.id },
+      orderBy: { createdAt: 'asc' },
+    });
+    const hasHadTrial = !!existingSubscription;
+    const trialDays = hasHadTrial ? 0 : SUBSCRIPTION_PLANS[tier as keyof typeof SUBSCRIPTION_PLANS].trialDays;
+
+    const checkoutSession = await stripe.checkout.sessions.create({
+      customer_email: user.email,
+      line_items: [
+        {
+          price: priceId,
+          quantity: 1,
+        },
+      ],
+      mode: 'subscription',
+      success_url: `${getAppUrl()}/dashboard/subscription?success=true`,
+      cancel_url: `${getAppUrl()}/dashboard/subscription?cancelled=true`,
+      metadata: {
+        providerId: user.provider?.id,
+        tier,
+        billingCycle,
+      },
+      subscription_data: {
+        ...(trialDays > 0 ? { trial_period_days: trialDays } : {}),
+        metadata: {
+          providerId: user.provider?.id,
+          tier,
+        },
+      },
+    });
+
+    return NextResponse.json({
+      success: true,
+      checkoutUrl: checkoutSession.url,
+    });
+  } catch (error) {
+    console.error('Error creating checkout session:', error);
+    return NextResponse.json(
+      { error: 'Failed to create checkout session' },
+      { status: 500 }
+    );
+  }
+}

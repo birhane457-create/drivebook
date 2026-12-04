@@ -1,0 +1,45 @@
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+
+[7m[1m[36m RUN [39m[22m[27m [36mv1.6.1[39m [90mE:/DOC/flowstate-wms/AI voice assistance - Copy - Copy - Copy/drivebook[39m
+
+[90mstdout[2m | unknown test[22m[39m
+📧 Email service mocked for integration tests
+
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 R: resolveProviderBranding[2m > [22mR01 -- returns BusinessBranding when canonical record exists
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 R: resolveProviderBranding[2m > [22mR02 -- falls back to Provider when no BusinessBranding exists
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 R: resolveProviderBranding[2m > [22mR03 -- returns defaults when neither record exists
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 R: resolveProviderBranding[2m > [22mR04 -- showBrandingOnBookingPage=false inverts to showPlatformBranding=true
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 R: upsertBusinessBranding[2m > [22mR05 -- creates a BusinessBranding record if none exists
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 R: upsertBusinessBranding[2m > [22mR06 -- updates an existing BusinessBranding record
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 R: upsertBusinessBranding[2m > [22mR07 -- does not overwrite non-provided fields on update
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 S: Source-level verification[2m > [22mS01 -- fetchProviderWebsiteData no longer overrides BusinessBranding colours from Provider
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 S: Source-level verification[2m > [22mS02 -- instructor branding PUT uses upsertBusinessBranding (not conditional update)
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 S: Source-level verification[2m > [22mS03 -- resolution service defines BusinessBranding as authoritative source
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 S: Source-level verification[2m > [22mS04 -- resolution service does not invert showPlatformBranding in upsertBusinessBranding
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 S03-corrected: resolution service authoritative source[2m > [22mS03b -- resolution service source field values are present
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 Issue-A: Business creation preserves paymentModel from Provider[2m > [22mA01 -- upsertBusinessBranding source derives paymentModel from Provider.businessModel
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 Issue-C: Driving-specific renderer uses canonical BusinessBranding[2m > [22mC01 -- subdomain page imports resolveProviderBranding
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 Issue-C: Driving-specific renderer uses canonical BusinessBranding[2m > [22mC02 -- subdomain page no longer reads Provider branding fields directly for rendering
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 Issue-D: Partial-write is surfaced to the caller[2m > [22mD01 -- instructor branding route returns 207 on BusinessBranding upsert failure
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 Issue-E: Inversion comment is accurate[2m > [22mE01 -- upsertBusinessBranding comment says caller applies inversion (not the helper)
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 Issue-E: Inversion comment is accurate[2m > [22mE02 -- instructor route applies inversion before calling upsertBusinessBranding
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 Issue-D corrected: 207 partial-write path exists[2m > [22mD01b -- instructor route has explicit 207 response for BusinessBranding upsert failure
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 v3: Business identity via Provider.businessId[2m > [22mB01 -- resolveBusinessId uses Provider.businessId when available (real DB)
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 v3: Business identity via Provider.businessId[2m > [22mB02 -- resolveBusinessId falls back to biz_ for existing migrated records (real DB)
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 v3: Business identity via Provider.businessId[2m > [22mB03 -- upsertBusinessBranding links Provider.businessId after creating new Business
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 v3: Business identity via Provider.businessId[2m > [22mB04 -- upsertBusinessBranding creates Business with independent (non-biz_) ID
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 v3: GET returns canonical branding[2m > [22mG01 -- instructor branding GET endpoint uses resolveProviderBranding (source check)
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 v3: GET returns canonical branding[2m > [22mG02 -- resolveProviderBranding returns canonical BusinessBranding values when they differ from Provider fields (DB-backed)
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 v3: Dashboard detects HTTP 207 partial write[2m > [22mD02 -- dashboard handleSave checks for status 207 before showing success
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 v3: Dashboard detects HTTP 207 partial write[2m > [22mD03 -- dashboard does NOT show success when 207 partial write occurs
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 v3: Dashboard detects HTTP 207 partial write[2m > [22mD04 -- 207 response handling logic produces error not success (logic simulation, not React component test)
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 v3: Business identity is transitional (biz_ only for legacy)[2m > [22mARCH01 -- resolution service documents biz_ as transitional, not permanent
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 v3: Business identity is transitional (biz_ only for legacy)[2m > [22mARCH02 -- new Business creation uses independent ID, not biz_ (source check)
+ [32m✓[39m __tests__/unit/wla-014-branding-resolution.test.ts[2m > [22mWLA-014 v3: Business identity is transitional (biz_ only for legacy)[2m > [22mARCH03 -- FK assignment failure throws error and cleans up orphaned Business (source check)
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m31 passed[39m[22m[90m (31)[39m
+[2m   Start at [22m 18:08:36
+[2m   Duration [22m 1.85s[2m (transform 134ms, setup 88ms, collect 236ms, tests 678ms, environment 0ms, prepare 342ms)[22m
+
+VITEST_EXIT:0 
