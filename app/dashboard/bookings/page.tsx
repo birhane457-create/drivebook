@@ -266,8 +266,13 @@ export default function BookingsPage() {
       })
       if (res.ok) {
         const data = await res.json()
-        // Honest payout feedback — completion alone does not guarantee payout
-        showToast(data.payoutEligible ? 'success' : 'error', data.message || 'Lesson marked completed.')
+        // Honest feedback — reports payment evidence only; the payout run
+        // applies its own buffer and eligibility rules
+        const hasEvidence = data.paymentEvidence?.hasConfirmedPaymentEvidence
+        showToast(
+          hasEvidence === false ? 'error' : 'success',
+          data.message || 'Lesson marked completed.',
+        )
         fetchBookings()
       } else {
         const error = await res.json()
