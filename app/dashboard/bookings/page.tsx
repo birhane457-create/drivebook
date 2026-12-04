@@ -265,7 +265,9 @@ export default function BookingsPage() {
         body: JSON.stringify({}),
       })
       if (res.ok) {
-        showToast('success', 'Lesson marked completed. The client can now leave a review.')
+        const data = await res.json()
+        // Honest payout feedback — completion alone does not guarantee payout
+        showToast(data.payoutEligible ? 'success' : 'error', data.message || 'Lesson marked completed.')
         fetchBookings()
       } else {
         const error = await res.json()
@@ -444,9 +446,10 @@ export default function BookingsPage() {
                 const canCheckOut = canCheckInOut && booking.status === 'CONFIRMED' && !!booking.checkInTime && !booking.checkOutTime
                 const canConfirm = booking.status === 'PENDING'
                 // Elapsed CONFIRMED lesson the instructor never checked in/out —
-                // needs the manual completion action (check-in is blocked >24h late)
+                // needs the manual completion action (check-in is blocked >24h late).
+                // Gated on the same capability as check-in/out (canAct: approved + subscribed).
                 const lessonElapsed = booking.endTime && new Date(booking.endTime) < new Date()
-                const canCompletePast = booking.status === 'CONFIRMED' && lessonElapsed && !booking.checkOutTime
+                const canCompletePast = canCheckInOut && booking.status === 'CONFIRMED' && lessonElapsed && !booking.checkOutTime
 
                 return (
                   <div key={booking.id} className="hover:bg-accent transition">

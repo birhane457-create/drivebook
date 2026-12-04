@@ -71,7 +71,10 @@ export async function POST(
       where: bookingWhere,
       include: {
         customer: { select: { id: true, userId: true } },
-        provider: { select: { id: true, userId: true, name: true } },
+        provider: { select: {
+          id: true, userId: true, name: true,
+          approvalStatus: true, subscriptionStatus: true, trialEndsAt: true,
+        } },
       },
     }) as any;
 
@@ -79,6 +82,24 @@ export async function POST(
       return NextResponse.json(
         { error: 'Booking not found or access denied' },
         { status: 404 }
+      );
+    }
+
+    // Capability gate — mirrors canCheckInOut (canAct) from the permission engine:
+    // manual completion is a booking action, same as check-in/check-out, and must
+    // NOT be available to unapproved or unsubscribed providers. Enforced
+    // server-side, not just in the dashboard UI.
+    const p = booking.provider ?? {};
+    const hasActiveSubscription =
+      p.subscriptionStatus === 'ACTIVE' ||
+      (p.subscriptionStatus === 'TRIAL' && p.trialEndsAt && new Date(p.trialEndsAt) > new Date());
+    if (!isAdmin && (p.approvalStatus !== 'APPROVED' || !hasActiveSubscription)) {
+      return NextResponse.json(
+        {
+          error: 'Your account cannot perform booking actions right now (not approved or subscription inactive). Contact support to resolve past bookings.',
+          code: 'BOOKING_ACTION_NOT_PERMITTED',
+        },
+        { status: 403 }
       );
     }
 
@@ -100,6 +121,36 @@ export async function POST(
         { error: 'This lesson has not ended yet. Use check-in / check-out during the lesson instead.' },
         { status: 422 }
       );
+    }
+
+    // Payment evidence check — reports whether this booking will actually be
+    // payout-eligible. The payout builder requires a Transaction with
+    // type BOOKING_PAYMENT and status SETTLED or COMPLETED. Manual completion
+    // NEVER creates or implies payment evidence that does not exist — a
+    // missing/failed/refunded transaction keeps the booking out of payouts
+    // and is flagged here so the instructor (and audit) know.
+    let paymentEvidence: {
+      hasTransaction: boolean;
+      transactionStatus: string | null;
+      payoutEligible: boolean;
+    };
+    try {
+      const tx = await prisma.transaction.findFirst({
+        where: {
+          bookingId: booking.id,
+          type: 'BOOKING_PAYMENT',
+          status: { in: ['SETTLED', 'COMPLETED'] },
+        },
+        select: { status: true },
+      });
+      paymentEvidence = {
+        hasTransaction: !!tx,
+        transactionStatus: tx?.status ?? null,
+        payoutEligible: !!tx,
+      };
+    } catch (e) {
+      console.error('Payment evidence lookup failed', booking.id, e);
+      paymentEvidence = { hasTransaction: false, transactionStatus: null, payoutEligible: false };
     }
 
     // Atomic update with idempotency guard
@@ -140,6 +191,7 @@ export async function POST(
             note: note ?? null,
             elapsedHours: Math.round((now.getTime() - endTime.getTime()) / 3600000),
             hadCheckIn: !!booking.checkInTime,
+            paymentEvidence,
           },
         },
       });
@@ -167,6 +219,10 @@ export async function POST(
       bookingId: booking.id,
       status: 'COMPLETED',
       checkOutTime: now.toISOString(),
+      paymentEvidence,
+      message: paymentEvidence.payoutEligible
+        ? 'Lesson completed. Payment on record — this booking is payout-eligible.'
+        : 'Lesson completed, but no confirmed payment record was found for this booking. It will NOT be included in payouts until payment is reconciled by an admin.',
     });
   } catch (error) {
     console.error('Manual booking completion error:', error);
