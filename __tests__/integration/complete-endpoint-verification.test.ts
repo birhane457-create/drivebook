@@ -226,10 +226,20 @@ describe('POST /api/bookings/[id]/complete — review verification cases', () =>
   })
 
   // ── Case 3: FAILED / REFUNDED transaction ────────────────────────────────────
-  it('3. REFUNDED transaction: completion succeeds, evidence false', async () => {
+  it('3a. REFUNDED transaction: completion succeeds, evidence false', async () => {
     const booking = await seedElapsedBooking(good.provider.id, client.customer.id)
     createdBookingIds.push(booking.id)
     await seedTransaction(booking, good.provider.id, 'REFUNDED')
+
+    const { res, body } = await run(booking.id)
+    expect(res.status).toBe(200)
+    expect(body.paymentEvidence.hasConfirmedPaymentEvidence).toBe(false)
+  })
+
+  it('3b. FAILED transaction: completion succeeds, evidence false', async () => {
+    const booking = await seedElapsedBooking(good.provider.id, client.customer.id)
+    createdBookingIds.push(booking.id)
+    await seedTransaction(booking, good.provider.id, 'FAILED')
 
     const { res, body } = await run(booking.id)
     expect(res.status).toBe(200)
