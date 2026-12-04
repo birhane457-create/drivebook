@@ -35,6 +35,7 @@ const { testPrisma } = vi.hoisted(() => {
 
 // ── Mocks (before route imports) ──────────────────────────────────────────────
 vi.mock('next-auth/next', () => ({ getServerSession: vi.fn() }))
+vi.mock('next-auth', () => ({ getServerSession: vi.fn() }))  // complete/route uses 'next-auth' not 'next-auth/next'
 vi.mock('@/lib/ratelimit', () => ({
   bookingActionRateLimit: {},
   checkRateLimit: vi.fn().mockResolvedValue({ success: true, headers: {} }),
@@ -47,7 +48,7 @@ vi.mock('@/lib/services/notifications', () => ({
 vi.mock('@/lib/prisma', () => ({ prisma: testPrisma }))
 
 import { POST as completePOST } from '@/app/api/bookings/[id]/complete/route'
-import { getServerSession } from 'next-auth/next'
+import { getServerSession } from 'next-auth'
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 const TS = Date.now()
@@ -170,7 +171,7 @@ describe('POST /api/bookings/[id]/complete — review verification cases', () =>
 
   afterAll(async () => {
     await testPrisma.transaction.deleteMany({ where: { bookingId: { in: createdBookingIds } } })
-    await testPrisma.auditLog.deleteMany({ where: { targetId: { in: createdBookingIds } } })
+    // AuditLog records are immutable (AUDIT-03 DB trigger) — cannot delete, leave as test artifacts
     await testPrisma.booking.deleteMany({ where: { id: { in: createdBookingIds } } })
     for (const inst of [good, unapproved, expiredTrial]) {
       await testPrisma.provider.deleteMany({ where: { userId: inst.user.id } })
