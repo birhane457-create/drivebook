@@ -33,6 +33,7 @@
     "mobile",
     "legacy",
     "drivebook-hybrid",
+    "drivebook-import",
     "scripts",
     "**/__tests__/**",
     "**/*.test.ts",
