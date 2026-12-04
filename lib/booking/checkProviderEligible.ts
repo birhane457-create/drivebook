@@ -168,6 +168,17 @@ export async function checkProviderEligible(
   }
 
   // ── Granted ───────────────────────────────────────────────────────────────
+  // WAL-02: Reject zero or negative hourly rate — a provider must charge a
+  // positive amount before any booking can proceed. A $0 rate would create
+  // confirmed bookings with price:0, breaking audit trails and payout calculations.
+  if (!raw.hourlyRate || raw.hourlyRate <= 0) {
+    return deny(
+      403,
+      'This instructor has not set a valid hourly rate and cannot accept bookings.',
+      'INSTRUCTOR_INVALID_RATE',
+    )
+  }
+
   return {
     allowed:  true,
     provider: {

@@ -391,6 +391,16 @@ export async function executeWalletBookingTransaction(
               )
             }
 
+            // WAL-02: Defence-in-depth — reject zero/negative price inside the
+            // transaction. checkProviderEligible already blocks zero-rate providers
+            // at the route layer; this guard catches any path that bypasses it.
+            if (!item.price || item.price <= 0) {
+              throw new Error(
+                `Booking price must be positive (got ${item.price} for ${item.instructorName}). ` +
+                `This instructor may not have a valid hourly rate configured.`
+              )
+            }
+
             const booking = await tx.booking.create({
               data: {
                 provider:          { connect: { id: item.providerId } },
