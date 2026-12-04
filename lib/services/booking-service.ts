@@ -1077,6 +1077,13 @@ export async function approveCancellation(
   if (!paymentIntentId) {
     throw new Error('No payment intent found - cannot issue Stripe refund')
   }
+
+  // WAL-03: Defence-in-depth — verify this booking uses platform payment mode.
+  // assertPlatformPaymentMode is already called at booking-creation time, so no
+  // DIRECT-mode booking should exist in the DB. This guard prevents refund logic
+  // from silently running on a hypothetical DIRECT booking after a phase-2 rollout.
+  const { assertPlatformPaymentMode } = await import('@/lib/utils/account')
+  assertPlatformPaymentMode(booking.provider ?? {})
   
   let stripeRefund: any
   let walletDebitId: string | null = null
@@ -1099,23 +1106,33 @@ export async function approveCancellation(
     // MM-07: REFUND_ISSUED entry here allows handleChargeRefunded() to detect this
     // refund and skip writing a duplicate REFUND_SYNCED when charge.refunded fires.
     await prisma.$transaction(async (tx) => {
-      if (booking.customer?.userId) {
+      if (booking.customer?.userId && refundAmount > 0) {
         const wallet = await tx.clientWallet.findUnique({
           where: { userId: booking.customer.userId },
         })
-        
-        if (wallet) {
-          const walletTxn = await tx.walletTransaction.create({
-            data: {
-              walletId: wallet.id,
-              type: 'DEBIT',
-              amount: refundAmount,
-              description: `Package cancelled — refunded $${refundAmount.toFixed(2)} to card`,
-              status: 'CONFIRMED',
-            },
-          })
-          walletDebitId = walletTxn.id
+
+        // WAL-04: Wallet debit is mandatory when a Stripe refund has been issued.
+        // Without it the student retains spendable wallet credit while also receiving
+        // a card refund — a double-payment. Throw if the wallet is missing so the
+        // entire transaction rolls back and triggers the partial-failure path, which
+        // leaves a reconciliation audit record for manual resolution.
+        if (!wallet) {
+          throw new Error(
+            `[WAL-04] Cannot issue wallet debit for refund: no ClientWallet found for userId ${booking.customer.userId}. ` +
+            `The Stripe refund (${stripeRefund.id}) has already been issued — manual reconciliation required.`
+          )
         }
+
+        const walletTxn = await tx.walletTransaction.create({
+          data: {
+            walletId: wallet.id,
+            type: 'DEBIT',
+            amount: refundAmount,
+            description: `Package cancelled — refunded $${refundAmount.toFixed(2)} to card`,
+            status: 'CONFIRMED',
+          },
+        })
+        walletDebitId = walletTxn.id
       }
       
       await tx.booking.update({
@@ -1207,14 +1224,24 @@ export async function approveCancellation(
         console.error('[BookingService] Failed to revert APPROVING→PENDING:', revertErr)
       )
     } else {
-      // Stripe refund succeeded but the DB transaction failed — critical partial failure
+      // Stripe refund succeeded but the DB transaction failed — critical partial failure.
+      // WAL-03: Stamp the stripeRefundId directly onto the booking (outside the failed
+      // transaction) so the reconciliation cron can find it. This is best-effort — if
+      // this write also fails, the audit log below is the only surviving evidence.
+      await prisma.booking.updateMany({
+        where: { id: bookingId, cancellationStatus: 'APPROVING' },
+        data: { stripeRefundId: stripeRefund.id },
+      }).catch((stampErr) =>
+        console.error('[BookingService] Failed to stamp stripeRefundId after partial failure:', stampErr)
+      )
+
       console.error('[CRITICAL] Stripe refund succeeded but wallet debit failed:', {
         bookingId,
         stripeRefundId: stripeRefund.id,
         error: error instanceof Error ? error.message : String(error),
       })
       await writeAudit('CANCELLATION_PARTIAL_FAILURE', adminId, 'ADMIN', bookingId, {
-        error: 'Stripe refund succeeded but wallet debit failed',
+        error: 'Stripe refund succeeded but wallet debit/DB transaction failed',
         stripeRefundId: stripeRefund.id,
         refundAmount,
         requiresManualIntervention: true,
