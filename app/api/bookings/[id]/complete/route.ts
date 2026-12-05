@@ -129,11 +129,13 @@ export async function POST(
       );
     }
 
-    // State gate: only CONFIRMED can be completed
-    if (booking.status !== 'CONFIRMED') {
+    // State gate: CONFIRMED or NO_SHOW can be completed.
+    // NO_SHOW is included because the cron auto-assigns it after 3h with no check-in,
+    // but the lesson may genuinely have taken place — the instructor can override.
+    if (booking.status !== 'CONFIRMED' && booking.status !== 'NO_SHOW') {
       return NextResponse.json(
         {
-          error: `Cannot complete a ${booking.status} booking. Only confirmed lessons can be marked completed.`,
+          error: `Cannot complete a ${booking.status} booking. Only confirmed or no-show lessons can be marked completed.`,
         },
         { status: 422 }
       );
@@ -182,7 +184,7 @@ export async function POST(
     const updated = await prisma.booking.updateMany({
       where: {
         id: booking.id,
-        status: 'CONFIRMED', // re-check inside the write — no race with cancel/complete
+        status: { in: ['CONFIRMED', 'NO_SHOW'] }, // allow both states
       },
       data: {
         status: 'COMPLETED',
