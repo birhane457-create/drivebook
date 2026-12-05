@@ -349,14 +349,32 @@ export default function BookingsPage() {
     const now = new Date()
     const matchesSource = sourceFilter === 'all' || (booking.source ?? 'platform') === sourceFilter
 
-    if (filter === 'upcoming') return bookingDate >= now && matchesSearch && matchesSource
-    if (filter === 'past') return bookingDate < now && matchesSearch && matchesSource
+    if (filter === 'upcoming') {
+      // "Upcoming" = lesson hasn't started yet, OR hasn't ended yet (in progress)
+      // Exclude past CONFIRMED lessons — these are "Past — Awaiting Completion"
+      // and belong in the Past tab, not Upcoming.
+      const isElapsed = booking.endTime && new Date(booking.endTime) < now
+      if (isElapsed) return false
+      return bookingDate >= now && matchesSearch && matchesSource
+    }
+    if (filter === 'past') {
+      // "Past" = lesson time has passed — includes NO_SHOW, elapsed CONFIRMED,
+      // completed lessons, etc.
+      const isElapsed = booking.endTime
+        ? new Date(booking.endTime) <= now
+        : bookingDate < now
+      return isElapsed && matchesSearch && matchesSource
+    }
     return matchesSearch && matchesSource
   })
 
-  // KPI counts
+  // KPI counts — Upcoming means lesson hasn't ended yet
   const now = new Date()
-  const upcomingCount  = bookings.filter(b => new Date(b.startTime) >= now && b.status !== 'CANCELLED').length
+  const upcomingCount  = bookings.filter(b => {
+    const endTime = (b as any).endTime ? new Date((b as any).endTime) : null
+    const inFuture = endTime ? endTime > now : new Date(b.startTime) >= now
+    return inFuture && b.status !== 'CANCELLED' && b.status !== 'NO_SHOW'
+  }).length
   const pendingCount   = bookings.filter(b => b.status === 'PENDING').length
   const todayCount     = bookings.filter(b => {
     const d = new Date(b.startTime)

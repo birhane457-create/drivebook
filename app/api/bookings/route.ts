@@ -70,7 +70,7 @@ export async function GET(req: NextRequest) {
 
     // Status filter — validated against allowlist
     const VALID_STATUSES = ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED', 'COMPLETED', 'CANCELLED', 'NO_SHOW', 'EXPIRED'] as const
-    const defaultStatuses: string[] = ['PENDING', 'CONFIRMED', 'COMPLETED', 'CANCELLED']
+    const defaultStatuses: string[] = ['PENDING', 'CONFIRMED', 'COMPLETED', 'CANCELLED', 'NO_SHOW']
     const statuses = statusParam
       ? statusParam.split(',').map(s => s.trim()).filter((s): s is string => VALID_STATUSES.includes(s as any))
       : defaultStatuses
