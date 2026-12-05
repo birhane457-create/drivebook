@@ -948,12 +948,12 @@ DELETE /api/availability/check-and-reserve ... <- slot released on unmount
 
 | ID | Title | Risk | Status | Fix commit | Tests | Notes |
 |---|---|---|---|---|---|---|
-| WLA-001 | Quote checkout path lacked DIRECT-payment-mode guard | P1 | **FIX APPLIED** � awaiting independent review | `0b47689c` | 10/10 source+logic | Guard moved before `acceptQuote()` so no state changes before 503. Matches pattern in create-intent and bulk-booking routes. |
-| WLA-003 | Stripe Checkout return URLs pointed to `/customer-dashboard/bookings` (non-existent route) | P1 | **FIX APPLIED** � awaiting independent review | `f733ae01` | (same suite as WLA-001) | Corrected to `/client-dashboard/bookings` in `lib/services/saas-payment.ts`. |
-| WLA-006 | `domain_already_in_use` treated as successful domain attachment | P1 | **FIX APPLIED** � awaiting independent review | `c8370f89` | 8/8 | Extracted `addDomainToVercel()` to `lib/services/vercel-domains.ts`; `domain_already_in_use` now returns `{ success: false }`. |
+| WLA-001 | Quote checkout path lacked DIRECT-payment-mode guard | P1 | **✅ FIX-VERIFIED — independent source review 2026-12-05.** 503 `PAYMENT_MODE_NOT_IMPLEMENTED` guard sits after ownership validation, BEFORE `acceptQuote()` and any state mutation. Reads (quote findUnique) precede the guard; no writes do. Direct string comparison vs `assertPlatformPaymentMode` — behaviourally equivalent to the create-intent/bulk-booking guard pattern. Test A07 enforces source ordering. | `0b47689c` | 10/10 source+logic | **✅ CLOSED** |
+| WLA-003 | Stripe Checkout return URLs pointed to `/customer-dashboard/bookings` (non-existent route) | P1 | **✅ FIX-VERIFIED — independent source review 2026-12-05.** `success_url`/`cancel_url` in `saas-payment.ts` `createCheckoutSession` both use `${baseUrl}/client-dashboard/bookings?...`; no `/customer-dashboard` references remain; target route exists. | `f733ae01` | (same suite as WLA-001) | **✅ CLOSED** |
+| WLA-006 | `domain_already_in_use` treated as successful domain attachment | P1 | **✅ FIX-VERIFIED — after caller-gap fix 2026-12-05.** Independent review found the extracted service correct but the verify-route caller still marked `domainVerified: true` when the Vercel attach failed. Fixed at `38286eb16`: `addDomainToVercel` returns `code: 'DOMAIN_IN_USE'` for the hard conflict; the caller returns 409 `verified: false` and never writes the DB row. Other Vercel failures retain DNS-verified + `adminActionRequired`. Misleading "Vercel API not configured" fallback copy replaced with the actual error. | `c8370f89` + `38286eb16` | 8/8 (original) + source review | **✅ CLOSED** |
 | WLA-009 | PREMIUM tier excluded from subdomain renderer branding despite `whiteLabel: true` entitlement | P2 | **FIX APPLIED** � fix documented and live file confirmed | `f09c6c3d` | 11/11 | Renderer uses `isBrandingEligible` including PREMIUM. `whiteLabel: isPremium` (structure removed). `multiInstructor: false` for all current tiers. Architecture decision in `.kiro/steering/account-architecture.md`. |
-| WLA-010 | Custom-domain middleware missing `/book`, `/privacy`, `/terms` from skip-paths | P1 | **FIX APPLIED** � awaiting independent review | `c65cf3ee` | 10/10 source+logic | `BusinessWebsitePage.tsx` links to these paths; without exemptions they 404 on custom domains. |
-| WLA-017 | `x-custom-domain` header was client-controllable; used for tenant resolution | P1 | **FIX APPLIED** � behavioral verification pending | `73b680ca` | 8/8 source | Page now reads `Host` header; middleware strips client-supplied `x-custom-domain` on own-domain requests. Reviewer note: Host header trust depends on proxy chain. |
+| WLA-010 | Custom-domain middleware missing `/book`, `/privacy`, `/terms` from skip-paths | P1 | **✅ FIX-VERIFIED — independent source review 2026-12-05.** All three paths in the custom-domain branch skip-list; `BusinessWebsitePage` links resolve to real routes. Minor note: `startsWith` matching over-exempts (e.g. `/bookkeeping`) — benign, no conflicting routes. | `c65cf3ee` | 10/10 source+logic | **✅ CLOSED** |
+| WLA-017 | `x-custom-domain` header was client-controllable; used for tenant resolution | P1 | **✅ FIX-VERIFIED — after strip-implementation fix 2026-12-05.** Independent review found the original strip ineffective (`response.headers.delete` modifies response headers, not the forwarded request). Fixed at `38286eb16`: `NextResponse.next({ request: { headers: cleaned } })` with the header removed from the actual request. Page-side Host-header resolution verified correct (both Provider and BusinessDomain paths use the Host-derived value; `x-custom-domain` ignored). Residual, documented: Host trust depends on the production proxy chain (Vercel passes the TLS-verified browser Host); DB-match constraint limits spoofing to registered domains. | `73b680ca` + `38286eb16` | 8/8 source (original) + corrected implementation | **✅ CLOSED — with documented residual (proxy-chain Host trust)** |
 
 ### 9.2 � Findings pending verification or policy decision
 
@@ -1512,3 +1512,14 @@ CP-UX-03 and CP-UX-05 through CP-UX-09 remain provisional and unverified in this
 - WAL-04: fully test-verified (missing-wallet rollback + happy-path atomic commit, separate from WAL-03 tests).
 
 **Section 16 last updated:** 2026-12-05 (commits `9bd748aa7`, `bc7504fa5`, `a829a4314`)
+
+
+---
+
+### Section 16.1 — Production Deployment Blocker (separate from WAL closure)
+
+| ID | Title | Risk | Status | Required actions |
+|---|---|---|---|---|
+| DEPLOY-001 | Migration `20261205000001_cancellation_status_approving` not yet deployed to production (Supabase Sydney) | HIGH — admin cancellation approval fails against the old `chk_cancellation_status` constraint | **OPEN** | (1) Deploy migration to production. (2) Verify production constraint includes `APPROVING`. (3) Confirm an admin can approve a cancellation end-to-end. (4) Verify resulting DB state + audit record. (5) Confirm existing cancellation states still accepted. Until then: admin cancellation approval must NOT be considered production-ready. Test-DB success is not production evidence. |
+
+Registered 2026-12-05 per independent reviewer verdict. WAL-01/02 CLOSED; WAL-03/04 FIX-VERIFIED with DEPLOY-001 as the sole outstanding dependency.
