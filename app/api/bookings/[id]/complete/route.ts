@@ -151,14 +151,17 @@ export async function POST(
       );
     }
 
-    // Age cap: manual completion is blocked more than 7 days after the lesson.
-    // After 7 days contact admin support — this prevents retroactive completion
-    // of very old bookings from accidentally creating payout eligibility.
+    // Age cap: manual completion is blocked more than 14 days after the lesson.
+    // Weekly payouts run on Tuesdays with a 48h buffer from checkOutTime.
+    // 14 days (2 weekly cycles) gives instructors enough time to notice and
+    // correct a missed check-in without delaying payout by more than one extra
+    // week in the worst case. Beyond 14 days contact admin — the lesson cannot
+    // be reliably recalled and may require dispute investigation.
     const daysSinceEnd = (now.getTime() - endTime.getTime()) / (1000 * 60 * 60 * 24);
-    if (!isAdmin && daysSinceEnd > 7) {
+    if (!isAdmin && daysSinceEnd > 14) {
       return NextResponse.json(
         {
-          error: `This lesson ended ${Math.round(daysSinceEnd)} days ago. Manual completion is only available within 7 days of the lesson. Please contact support to resolve older bookings.`,
+          error: `This lesson ended ${Math.round(daysSinceEnd)} days ago. Manual completion is only available within 14 days of the lesson. Please contact support to resolve older bookings.`,
           code: 'COMPLETION_WINDOW_EXPIRED',
           daysSinceEnd: Math.round(daysSinceEnd),
         },

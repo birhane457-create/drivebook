@@ -277,6 +277,8 @@ export default function BookingsPage() {
       })
       if (res.ok) {
         const data = await res.json()
+        // Honest feedback — reports payment evidence only; the payout run
+        // applies its own buffer and eligibility rules
         const hasEvidence = data.paymentEvidence?.hasConfirmedPaymentEvidence
         showToast(
           hasEvidence === false ? 'error' : 'success',
@@ -285,7 +287,8 @@ export default function BookingsPage() {
         fetchBookings()
       } else {
         const error = await res.json()
-        showToast('error', error.error || 'Failed to complete booking.')
+        // Surface the specific error — especially COMPLETION_WINDOW_EXPIRED
+        showToast('error', error.error || error.details || 'Failed to complete booking.')
       }
     } catch {
       showToast('error', 'Failed to complete booking. Please try again.')
