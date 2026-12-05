@@ -1,4 +1,4 @@
-'use client'
+﻿'use client'
 
 import { useState, useEffect } from 'react'
 import { Calendar, Clock, MapPin, User, Plus, Search, ChevronDown, ChevronUp, Edit2, X, RefreshCw, Banknote, AlertTriangle } from 'lucide-react'
@@ -33,13 +33,14 @@ interface Booking {
   customerName?: string // offline bookings may not have a client record
 }
 
-// NF-01: replaces all window.confirm() calls — one state handles all action types
+// NF-01: replaces all window.confirm() calls â€” one state handles all action types
 type PendingAction = {
   id: string
   type: 'delete' | 'cancel' | 'checkIn' | 'checkOut' | 'confirm' | 'saveEdit' | 'completePast'
   message: string
   confirmLabel: string
   confirmClass: string
+  requiresReason?: boolean   // when true, shows a reason dropdown before confirming
 }
 
 export default function BookingsPage() {
@@ -54,8 +55,9 @@ export default function BookingsPage() {
   const [saving, setSaving] = useState(false)
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
   const [instructorTz, setInstructorTz] = useState(DEFAULT_TIMEZONE)
-  // NF-01: single inline confirm state — replaces all window.confirm() calls
+  // NF-01: single inline confirm state â€” replaces all window.confirm() calls
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
+  const [completionReason, setCompletionReason] = useState('')
   const { canCheckInOut } = usePermissions()
 
   useEffect(() => {
@@ -74,8 +76,9 @@ export default function BookingsPage() {
     setTimeout(() => setToast(null), 4000)
   }
 
-  // Request confirmation — sets the pending action, renders inline panel
+  // Request confirmation â€” sets the pending action, renders inline panel
   const requestConfirm = (action: PendingAction) => {
+    setCompletionReason('')
     setPendingAction(action)
   }
 
@@ -108,7 +111,7 @@ export default function BookingsPage() {
 
   const fetchBookings = async () => {
     try {
-      // Fetch with pagination — default 30 results
+      // Fetch with pagination â€” default 30 results
       const from = new Date(Date.now() - 90 * 86400000).toISOString()
       const to   = new Date(Date.now() + 60 * 86400000).toISOString()
       const res = await fetch(`/api/bookings?from=${from}&to=${to}&limit=30`)
@@ -134,7 +137,7 @@ export default function BookingsPage() {
     }
   }
 
-  // NF-01: action handlers no longer guard with window.confirm() — confirmation is via inline panel
+  // NF-01: action handlers no longer guard with window.confirm() â€” confirmation is via inline panel
   const handleDelete = (id: string) => requestConfirm({
     id, type: 'delete',
     message: 'Remove this booking from your list? The record will be retained for audit purposes.',
@@ -163,12 +166,18 @@ export default function BookingsPage() {
     confirmClass: 'bg-primary hover:bg-primary/90',
   })
 
-  const handleCompletePast = (id: string) => requestConfirm({
-    id, type: 'completePast',
-    message: 'Mark this past lesson as completed? Use this when the lesson took place but check-in was missed. The client will be notified and can then leave a review.',
-    confirmLabel: 'Mark Lesson Completed',
-    confirmClass: 'bg-emerald-600 hover:bg-green-700',
-  })
+  const handleCompletePast = (id: string, endTime?: string) => {
+    const daysAgo = endTime
+      ? Math.floor((Date.now() - new Date(endTime).getTime()) / (1000 * 60 * 60 * 24))
+      : null
+    requestConfirm({
+      id, type: 'completePast',
+      message: `Mark this lesson as completed?${daysAgo !== null ? ` (ended ${daysAgo} day${daysAgo !== 1 ? 's' : ''} ago)` : ''} The client will be notified and can then leave a review.`,
+      confirmLabel: 'Mark Lesson Completed',
+      confirmClass: 'bg-emerald-600 hover:bg-green-700',
+      requiresReason: true,
+    })
+  }
 
   const handleConfirm = (id: string) => requestConfirm({
     id, type: 'confirm',
@@ -258,16 +267,16 @@ export default function BookingsPage() {
   }
 
   const _doCompletePast = async (id: string) => {
+    // reason is captured in completionReason state â€” passed to API for audit trail
+    const reason = completionReason.trim()
     try {
       const res = await fetch(`/api/bookings/${id}/complete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ note: reason }),
       })
       if (res.ok) {
         const data = await res.json()
-        // Honest feedback — reports payment evidence only; the payout run
-        // applies its own buffer and eligibility rules
         const hasEvidence = data.paymentEvidence?.hasConfirmedPaymentEvidence
         showToast(
           hasEvidence === false ? 'error' : 'success',
@@ -351,14 +360,14 @@ export default function BookingsPage() {
 
     if (filter === 'upcoming') {
       // "Upcoming" = lesson hasn't started yet, OR hasn't ended yet (in progress)
-      // Exclude past CONFIRMED lessons — these are "Past — Awaiting Completion"
+      // Exclude past CONFIRMED lessons â€” these are "Past â€” Awaiting Completion"
       // and belong in the Past tab, not Upcoming.
       const isElapsed = booking.endTime && new Date(booking.endTime) < now
       if (isElapsed) return false
       return bookingDate >= now && matchesSearch && matchesSource
     }
     if (filter === 'past') {
-      // "Past" = lesson time has passed — includes NO_SHOW, elapsed CONFIRMED,
+      // "Past" = lesson time has passed â€” includes NO_SHOW, elapsed CONFIRMED,
       // completed lessons, etc.
       const isElapsed = booking.endTime
         ? new Date(booking.endTime) <= now
@@ -368,7 +377,7 @@ export default function BookingsPage() {
     return matchesSearch && matchesSource
   })
 
-  // KPI counts — Upcoming means lesson hasn't ended yet
+  // KPI counts â€” Upcoming means lesson hasn't ended yet
   const now = new Date()
   const upcomingCount  = bookings.filter(b => {
     const endTime = (b as any).endTime ? new Date((b as any).endTime) : null
@@ -407,7 +416,7 @@ export default function BookingsPage() {
       {/* Last-minute pending alert */}
       {bookings.filter((b: any) => b.status === 'PENDING' && new Date(b.startTime) < new Date(Date.now() + 2 * 60 * 60 * 1000)).length > 0 && (
         <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-xl flex items-start gap-3">
-          <span className="text-xl shrink-0">⚡</span>
+          <span className="text-xl shrink-0">âš¡</span>
           <div className="flex-1">
             <p className="font-bold text-amber-400">Last-minute booking requests need your approval</p>
             <p className="text-sm text-muted-foreground mt-0.5">
@@ -464,11 +473,11 @@ export default function BookingsPage() {
                 const startTime = bookingDate.toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit', ...tzOpts })
                 const endTime   = booking.endTime
                   ? new Date(booking.endTime).toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit', ...tzOpts })
-                  : '—'
+                  : 'â€”'
                 const canCheckIn  = canCheckInOut && booking.status === 'CONFIRMED' && !booking.checkInTime
                 const canCheckOut = canCheckInOut && booking.status === 'CONFIRMED' && !!booking.checkInTime && !booking.checkOutTime
                 const canConfirm = booking.status === 'PENDING'
-                // Elapsed CONFIRMED lesson the instructor never checked in/out —
+                // Elapsed CONFIRMED lesson the instructor never checked in/out â€”
                 // needs the manual completion action (check-in is blocked >24h late).
                 // Gated on the same capability as check-in/out (canAct: approved + subscribed).
                 const lessonElapsed = booking.endTime && new Date(booking.endTime) < new Date()
@@ -545,18 +554,18 @@ export default function BookingsPage() {
                             }}
                             className="flex-1 bg-yellow-600 text-foreground px-3 py-2 rounded-lg hover:bg-yellow-700 text-sm font-medium"
                           >
-                            ⚠️ Confirm Pending Booking
+                            âš ï¸ Confirm Pending Booking
                           </button>
                         )}
                         {canCompletePast && (
                           <button
                             onClick={(e) => {
                               e.stopPropagation()
-                              handleCompletePast(booking.id)
+                              handleCompletePast(booking.id, booking.endTime)
                             }}
                             className="flex-1 bg-emerald-600 text-foreground px-3 py-2 rounded-lg hover:bg-green-700 text-sm font-medium"
                           >
-                            ✓ Mark Lesson Completed
+                            âœ“ Mark Lesson Completed
                           </button>
                         )}
                         {canCheckIn && !canCompletePast && (
@@ -567,7 +576,7 @@ export default function BookingsPage() {
                             }}
                             className="flex-1 bg-emerald-600 text-foreground px-3 py-2 rounded-lg hover:bg-green-700 text-sm font-medium"
                           >
-                            ✓ Ready to Check In
+                            âœ“ Ready to Check In
                           </button>
                         )}
                         {canCheckOut && (
@@ -578,7 +587,7 @@ export default function BookingsPage() {
                             }}
                             className="flex-1 bg-primary text-foreground px-3 py-2 rounded-lg hover:bg-primary/90 text-sm font-medium"
                           >
-                            ✓ Ready to Check Out
+                            âœ“ Ready to Check Out
                           </button>
                         )}
                       </div>
@@ -602,11 +611,11 @@ export default function BookingsPage() {
                                 {booking.customer?.name || booking.customerName || 'Unknown Client'}
                               </div>
                               <div className="flex items-center gap-2">
-                                <span className="text-xs">📞</span>
+                                <span className="text-xs">ðŸ“ž</span>
                                 {booking.customer?.phone || booking.customerPhone || 'N/A'}
                               </div>
                               <div className="flex items-center gap-2">
-                                <span className="text-xs">✉️</span>
+                                <span className="text-xs">âœ‰ï¸</span>
                                 {booking.customer?.email || (booking as any).customerEmail || 'N/A'}
                               </div>
                             </div>
@@ -714,7 +723,7 @@ export default function BookingsPage() {
                                 disabled={saving}
                                 className="flex-1 min-w-[120px] bg-emerald-600 text-foreground px-4 py-2 rounded-lg hover:bg-emerald-700 disabled:opacity-50 flex items-center justify-center gap-2"
                               >
-                                {saving ? 'Saving...' : '✓ Save/Update'}
+                                {saving ? 'Saving...' : 'âœ“ Save/Update'}
                               </button>
                               <button
                                 onClick={(e) => { e.stopPropagation(); cancelEdit() }}
@@ -739,15 +748,15 @@ export default function BookingsPage() {
                                   onClick={(e) => { e.stopPropagation(); handleConfirm(booking.id) }}
                                   className="flex-1 min-w-[120px] bg-amber-500 text-foreground px-4 py-2 rounded-lg hover:bg-amber-600 flex items-center justify-center gap-2"
                                 >
-                                  ⚠️ Confirm Booking
+                                  âš ï¸ Confirm Booking
                                 </button>
                               )}
                               {canCompletePast && (
                                 <button
-                                  onClick={(e) => { e.stopPropagation(); handleCompletePast(booking.id) }}
+                                  onClick={(e) => { e.stopPropagation(); handleCompletePast(booking.id, booking.endTime) }}
                                   className="flex-1 min-w-[120px] bg-emerald-600 text-foreground px-4 py-2 rounded-lg hover:bg-emerald-700 flex items-center justify-center gap-2"
                                 >
-                                  ✓ Mark Completed
+                                  âœ“ Mark Completed
                                 </button>
                               )}
                               {canCheckIn && !canCompletePast && (
@@ -755,7 +764,7 @@ export default function BookingsPage() {
                                   onClick={(e) => { e.stopPropagation(); handleCheckIn(booking.id) }}
                                   className="flex-1 min-w-[120px] bg-emerald-600 text-foreground px-4 py-2 rounded-lg hover:bg-emerald-700 flex items-center justify-center gap-2"
                                 >
-                                  ✓ Check In
+                                  âœ“ Check In
                                 </button>
                               )}
                               {canCheckOut && (
@@ -763,7 +772,7 @@ export default function BookingsPage() {
                                   onClick={(e) => { e.stopPropagation(); handleCheckOut(booking.id) }}
                                   className="flex-1 min-w-[120px] bg-primary text-primary-foreground px-4 py-2 rounded-lg hover:bg-primary/90 flex items-center justify-center gap-2"
                                 >
-                                  ✓ Check Out
+                                  âœ“ Check Out
                                 </button>
                               )}
                               {booking.status !== 'CANCELLED' && booking.status !== 'COMPLETED' && (
@@ -813,7 +822,6 @@ export default function BookingsPage() {
           </div>
         )}
      
-
       {/* NF-01: Inline confirm panel — replaces all window.confirm() calls */}
       {pendingAction && (
         <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
@@ -822,22 +830,52 @@ export default function BookingsPage() {
               <AlertTriangle className="h-5 w-5 text-amber-400 shrink-0 mt-0.5" />
               <p className="text-sm text-foreground">{pendingAction.message}</p>
             </div>
+            {pendingAction.requiresReason && (
+              <div className="mb-4">
+                <label className="block text-xs font-semibold text-muted-foreground mb-1.5">
+                  Why wasn&apos;t check-in/out recorded? <span className="text-destructive">*</span>
+                </label>
+                <select
+                  value={completionReason}
+                  onChange={e => setCompletionReason(e.target.value)}
+                  className="w-full px-3 py-2 bg-secondary border border-border rounded-lg text-sm text-foreground focus:ring-2 focus:ring-primary focus:outline-none"
+                >
+                  <option value="">— Select a reason —</option>
+                  <option value="forgot_checkin">Forgot to check in / check out</option>
+                  <option value="no_signal">No signal or connectivity issue</option>
+                  <option value="app_unavailable">App was unavailable during the lesson</option>
+                  <option value="student_attended">Student attended — manually confirming</option>
+                  <option value="other">Other — please describe</option>
+                </select>
+                {completionReason === 'other' && (
+                  <input
+                    type="text"
+                    placeholder="Please describe the reason..."
+                    maxLength={200}
+                    className="mt-2 w-full px-3 py-2 bg-secondary border border-border rounded-lg text-sm text-foreground focus:ring-2 focus:ring-primary focus:outline-none"
+                    onChange={e => setCompletionReason('other: ' + e.target.value)}
+                  />
+                )}
+              </div>
+            )}
             <div className="flex gap-2">
               <button
-                onClick={() => setPendingAction(null)}
+                onClick={() => { setPendingAction(null); setCompletionReason('') }}
                 className="flex-1 py-2 border border-border text-muted-foreground text-sm rounded-lg hover:bg-accent transition"
               >
                 Cancel
               </button>
               <button
                 onClick={executeConfirmed}
-                disabled={saving}
+                disabled={saving || (!!pendingAction.requiresReason && !completionReason.trim())}
                 className={`flex-1 py-2 text-foreground text-sm rounded-lg font-semibold transition disabled:opacity-50 ${pendingAction.confirmClass}`}
               >
                 {saving ? 'Working...' : pendingAction.confirmLabel}
               </button>
             </div>
           </div>
+        </div>
+      )}
         </div>
       )}
 

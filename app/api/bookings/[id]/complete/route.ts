@@ -151,6 +151,21 @@ export async function POST(
       );
     }
 
+    // Age cap: manual completion is blocked more than 7 days after the lesson.
+    // After 7 days contact admin support — this prevents retroactive completion
+    // of very old bookings from accidentally creating payout eligibility.
+    const daysSinceEnd = (now.getTime() - endTime.getTime()) / (1000 * 60 * 60 * 24);
+    if (!isAdmin && daysSinceEnd > 7) {
+      return NextResponse.json(
+        {
+          error: `This lesson ended ${Math.round(daysSinceEnd)} days ago. Manual completion is only available within 7 days of the lesson. Please contact support to resolve older bookings.`,
+          code: 'COMPLETION_WINDOW_EXPIRED',
+          daysSinceEnd: Math.round(daysSinceEnd),
+        },
+        { status: 422 }
+      );
+    }
+
     // Payment evidence check — reports whether confirmed payment evidence
     // exists for this booking. The payout builder requires a Transaction with
     // type BOOKING_PAYMENT and status SETTLED or COMPLETED, and applies its
