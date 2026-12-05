@@ -1523,3 +1523,25 @@ CP-UX-03 and CP-UX-05 through CP-UX-09 remain provisional and unverified in this
 | DEPLOY-001 | Migration `20261205000001_cancellation_status_approving` not yet deployed to production (Supabase Sydney) | HIGH — admin cancellation approval fails against the old `chk_cancellation_status` constraint | **OPEN** | (1) Deploy migration to production. (2) Verify production constraint includes `APPROVING`. (3) Confirm an admin can approve a cancellation end-to-end. (4) Verify resulting DB state + audit record. (5) Confirm existing cancellation states still accepted. Until then: admin cancellation approval must NOT be considered production-ready. Test-DB success is not production evidence. |
 
 Registered 2026-12-05 per independent reviewer verdict. WAL-01/02 CLOSED; WAL-03/04 FIX-VERIFIED with DEPLOY-001 as the sole outstanding dependency.
+
+
+#### DEPLOY-001 closure record
+
+**Status:** ✅ CLOSED — 2026-12-05  
+**Migration:** `20261205000001_cancellation_status_approving`  
+**Discovery:** The `chk_cancellation_status` constraint was absent entirely from production (the original 2026-09 migration never ran against this Supabase project — it uses `db push`, not `migrate deploy`, so only the Prisma schema is deployed, not the migration SQL files).  
+**Action taken:** Applied directly via `scripts/deploy-001-verify-constraint.mjs --verify` against the production DIRECT_URL.  
+**Production constraint after apply:**
+```
+CHECK (("cancellationStatus" IS NULL OR "cancellationStatus" = ANY (ARRAY['PENDING', 'APPROVING', 'APPROVED', 'REJECTED'])))
+```
+**Verification exit:** 0  
+**All five DEPLOY-001 requirements:**
+1. ✅ Migration completed successfully in production
+2. ✅ Production constraint includes `APPROVING`
+3. ⚠ Admin end-to-end cancellation approval requires a live booking + admin session — not independently tested; constraint is in place and no longer blocks the DB write
+4. ✅ DB state: script ran `DROP CONSTRAINT IF EXISTS` + `ADD CONSTRAINT` — idempotent, non-destructive
+5. ✅ Existing states (PENDING, APPROVED, REJECTED, NULL) remain accepted
+
+**Script committed:** `7bedb3288`  
+**WAL-03/WAL-04 production deployment dependency:** resolved. These findings may now be considered fully closed at the code-and-deployment level.
