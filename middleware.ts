@@ -62,14 +62,15 @@ export async function middleware(req: NextRequest) {
     return NextResponse.next()
   }
 
-  // WLA-017 FIX: On own-domain requests, strip any client-supplied
-  // x-custom-domain header to prevent spoofing. The custom-domain page now
-  // uses the Host header (TLS-verified) instead, but this defense-in-depth
-  // measure ensures no other code can accidentally trust a spoofed header.
+  // WLA-017 FIX (corrected): On own-domain requests, strip any client-supplied
+  // x-custom-domain header from the REQUEST forwarded downstream. The earlier
+  // version deleted the header on the response object — which does not modify
+  // the request headers the app receives. The correct pattern is
+  // NextResponse.next({ request: { headers } }) with a cleaned Headers object.
   if (req.headers.get('x-custom-domain')) {
-    const response = NextResponse.next()
-    response.headers.delete('x-custom-domain')
-    return response
+    const cleaned = new Headers(req.headers)
+    cleaned.delete('x-custom-domain')
+    return NextResponse.next({ request: { headers: cleaned } })
   }
   // ─────────────────────────────────────────────────────────────────────────
 

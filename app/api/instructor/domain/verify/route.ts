@@ -120,6 +120,25 @@ export async function POST(req: NextRequest) {
       // Auto-add to Vercel project so SSL is provisioned and traffic is accepted
       const vercelResult = await addDomainToVercel(domain);
 
+      // WLA-006 (caller gap): a domain attached to a DIFFERENT Vercel project is a
+      // hard conflict — traffic would route to the other project. Verification must
+      // NOT proceed: the provider's DB row must not be marked domainVerified for a
+      // domain they do not control at the edge. Other Vercel failures (missing
+      // config, API down) allow DNS-verified + adminActionRequired flow.
+      if (vercelResult.code === 'DOMAIN_IN_USE') {
+        return NextResponse.json(
+          {
+            verified: false,
+            domain,
+            dnsValue,
+            dnsMethod,
+            error: vercelResult.error,
+            code: 'DOMAIN_IN_USE',
+          },
+          { status: 409 }
+        );
+      }
+
       // WLA-007 FIX: Use DB-level partial unique index to prevent concurrent claims.
       // The migration 20261027000001 creates:
       //   CREATE UNIQUE INDEX "Provider_customDomain_domainVerified_unique"
@@ -173,7 +192,7 @@ export async function POST(req: NextRequest) {
         adminActionRequired: !vercelResult.success,
         message: vercelResult.success
           ? 'Domain verified and added to Vercel. SSL will be ready within a minute.'
-          : 'Domain DNS verified. Note: Vercel API not configured — admin must add this domain manually in Vercel Dashboard.',
+          : `Domain DNS verified. Note: the domain could not be attached automatically (${vercelResult.error ?? 'Vercel attach failed'}) — admin must add this domain manually in the Vercel Dashboard.`,
       });
     }
 

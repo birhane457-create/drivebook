@@ -14,6 +14,8 @@ export interface VercelDomainResult {
   success: boolean;
   error?: string;
   alreadyOnThisProject?: boolean;
+  /** DOMAIN_IN_USE — the domain is attached to a DIFFERENT Vercel project (hard conflict) */
+  code?: 'DOMAIN_IN_USE';
 }
 
 /**
@@ -114,6 +116,7 @@ export async function addDomainToVercel(domain: string): Promise<VercelDomainRes
       console.warn(`[vercel-domains] Domain ${domain} is already attached to another Vercel project`);
       return {
         success: false,
+        code: 'DOMAIN_IN_USE',
         error: 'This domain is already attached to another Vercel project. Contact support to resolve the conflict.',
       };
     }
