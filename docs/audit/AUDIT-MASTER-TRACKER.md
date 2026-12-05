@@ -1489,3 +1489,25 @@ CP-UX-03 and CP-UX-05 through CP-UX-09 remain provisional and unverified in this
 - **Scope:** Phase 6 Section 14 remains closed and unchanged; the requested runtime tests were run without changing Phase 6 finding statuses.
 
 **Section 15 last updated:** 2026-11-19
+
+
+---
+
+## Section 16 — Wallet Booking & Financial-Integrity Audit (WAL Series, 2026-12-04)
+
+**Source:** Independent audit of client wallet booking, package booking, cancellation/refunds, wallet expiry, and financial records at HEAD `8fafae9e8`.
+**Scope:** `create-bulk/route.ts`, `wallet-booking.ts`, `booking-service.ts` (`approveCancellation`, `calculatePartialPackageRefund`), `checkProviderEligible.ts`, wallet expiry policy, refund flow.
+
+| ID | Title | Risk | Finding | Fix | Fix-Verified | Status |
+|---|---|---|---|---|---|---|
+| WAL-01 | Wallet expiry does not follow account inactivity | HIGH | CONFIRMED — `computeWalletBalanceDecimal` excludes CREDITs with `expiresAt < now`; expiry anchored to Stripe payment timestamp, never extended on activity. Conflicts with ToS 15.2/21 (12 months from last account activity). | Copy-only per policy ruling: 7 copy locations corrected to "12 months from last account activity" (`9bd748aa7`). Enforcement logic deliberately unchanged — activity-based expiry extension is a documented future item, not a copy defect. | Copy corrections source-verified. Enforcement gap acknowledged and accepted per package-entitlement-policy ruling. | **FIX-VERIFIED (copy scope)** — enforcement redesign tracked as future work |
+| WAL-02 | Zero-price protection missing in `create-bulk` path | HIGH | CONFIRMED — `checkProviderEligible` accepted zero/negative `hourlyRate`; no `serverPrice > 0` guard in route or `executeWalletBookingTransaction`. Legacy `confirm-package-booking` route had rate validation; the current bulk wallet path did not. | `9bd748aa7` — (1) `checkProviderEligible` rejects `hourlyRate <= 0` with 403 `INSTRUCTOR_INVALID_RATE`; (2) `executeWalletBookingTransaction` throws on `item.price <= 0` inside the SERIALIZABLE transaction (defence-in-depth). | 4/4 integration tests `wal-02-04-verification.test.ts` @ `bc7504fa5`: T1 zero-rate rejected, T2 null-rate rejected, T3 valid provider passes, T4 zero-price item rejected inside transaction with no booking created. | **FIX-VERIFIED** |
+| WAL-03 | Cancellation Stripe refund and DB transaction not atomic | HIGH | CONFIRMED — `approveCancellation`: Stripe refund outside `prisma.$transaction`; if DB tx fails after Stripe succeeds, booking stays APPROVING, no `stripeRefundId`, no wallet debit, no REFUND_ISSUED ledger. | `9bd748aa7` — (1) `assertPlatformPaymentMode` added before Stripe call (defence-in-depth for DIRECT-mode); (2) partial-failure path now stamps `stripeRefundId` onto the booking via direct `updateMany` (outside the failed transaction, best-effort) so the reconciliation cron can locate it; (3) audit metadata enriched. True atomicity is impossible (Stripe is external); mitigation is detection + reconciliation. | Source-level verification only. Runtime partial-failure test (Stripe success + DB failure simulation) not yet written — requires Stripe mock + DB fault injection. | **FIX-PARTIAL** — mitigation strengthened; runtime test pending |
+| WAL-04 | H-01 refund end-to-end reconciliation | MEDIUM | CONFIRMED (partial) — `calculatePartialPackageRefund` uses `SUM(child Booking.price)` (H-02 fix applied); wallet debit on refund was conditional on wallet existence — if `ClientWallet` missing, Stripe refund issues with no wallet debit (double-payment risk). | `9bd748aa7` — wallet debit now mandatory when refundAmount > 0: missing wallet throws inside the transaction, rolling back booking update and triggering the WAL-03 partial-failure path with reconciliation audit. | Source-level verification. Runtime test pending (requires Stripe mock + missing-wallet scenario). | **FIX-PARTIAL** — source fix complete; runtime test pending |
+
+**Closure boundaries:**
+- WAL-01: copy scope only; enforcement redesign (activity-based expiry extension) is a future architectural item, not part of this closure.
+- WAL-02: fully test-verified (4/4).
+- WAL-03/WAL-04: source fixes complete and type-checked; runtime tests require fault-injection infrastructure (Stripe success + DB failure) not yet available. Mitigations are detection-and-reconcile, not prevention — true cross-system atomicity is unachievable with an external payment provider.
+
+**Section 16 last updated:** 2026-12-05 (commits `9bd748aa7`, `bc7504fa5`)
