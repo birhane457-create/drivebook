@@ -164,7 +164,7 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({
         success: true,
-        message: `Refunded $${txn.amount.toFixed(2)} to client wallet`,
+        message: `Refunded $${Number(txn.amount).toFixed(2)} to client wallet`,
         action: 'refund_client',
       });
     }
@@ -195,7 +195,7 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({
         success: true,
-        message: `Instructor approved for payout ($${txn.providerPayout.toFixed(2)}). Funds will be sent during payout processing.`,
+        message: `Instructor approved for payout ($${Number(txn.providerPayout).toFixed(2)}). Funds will be sent during payout processing.`,
         action: 'approve_for_payout',
         pendingPayout: true,
       });
@@ -236,7 +236,7 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({
         success: true,
-        message: `Instructor penalty of $${txn.providerPayout.toFixed(2)} applied — deducted from next payout`,
+        message: `Instructor penalty of $${Number(txn.providerPayout).toFixed(2)} applied — deducted from next payout`,
         action: 'charge_instructor',
       });
     }

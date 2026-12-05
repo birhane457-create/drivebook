@@ -83,10 +83,13 @@ export async function GET(req: NextRequest) {
     // Falls back to price × (1 - commissionRate) for bookings missing providerPayout,
     // and ultimately to price × 0.85 (BASIC rate) for very old bookings.
     const completedCount = weeklyBookings.length
-    const totalEarned = weeklyBookings.reduce((sum: any, b: any) => {
-      if (b.providerPayout && b.providerPayout > 0) return sum + b.providerPayout
-      if (b.commissionRate != null) return sum + b.price * (1 - b.commissionRate)
-      return sum + b.price * 0.85 // BASIC fallback
+    const totalEarned = weeklyBookings.reduce((sum: number, b: any) => {
+      const payout = Number(b.providerPayout)
+      const price  = Number(b.price)
+      const rate   = b.commissionRate != null ? Number(b.commissionRate) : null
+      if (payout > 0) return sum + payout
+      if (rate  != null) return sum + price * (1 - rate)
+      return sum + price * 0.85 // BASIC fallback
     }, 0)
 
     // FIX BUG-2: AU date format DD/MM, not US format MM/DD
@@ -103,11 +106,14 @@ export async function GET(req: NextRequest) {
       hourlyRate: instructor.hourlyRate,
       // FIX DATA-3: return providerPayout per booking, not gross price
       bookings: weeklyBookings.map((b: any) => {
-        const net = b.providerPayout && b.providerPayout > 0
-          ? b.providerPayout
-          : b.commissionRate != null
-            ? b.price * (1 - b.commissionRate)
-            : b.price * 0.85
+        const payout = Number(b.providerPayout)
+        const price  = Number(b.price)
+        const rate   = b.commissionRate != null ? Number(b.commissionRate) : null
+        const net = payout > 0
+          ? payout
+          : rate != null
+            ? price * (1 - rate)
+            : price * 0.85
         return {
           id: b.id,
           date: b.startTime ? new Date(b.startTime).toISOString().slice(0, 10) : null,
