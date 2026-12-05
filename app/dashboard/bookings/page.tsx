@@ -58,6 +58,7 @@ export default function BookingsPage() {
   // NF-01: single inline confirm state â€” replaces all window.confirm() calls
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
   const [completionReason, setCompletionReason] = useState('')
+  const [completionReasonOther, setCompletionReasonOther] = useState('')
   const { canCheckInOut } = usePermissions()
 
   useEffect(() => {
@@ -79,6 +80,7 @@ export default function BookingsPage() {
   // Request confirmation â€” sets the pending action, renders inline panel
   const requestConfirm = (action: PendingAction) => {
     setCompletionReason('')
+    setCompletionReasonOther('')
     setPendingAction(action)
   }
 
@@ -267,8 +269,9 @@ export default function BookingsPage() {
   }
 
   const _doCompletePast = async (id: string) => {
-    // reason is captured in completionReason state â€” passed to API for audit trail
-    const reason = completionReason.trim()
+    const reason = completionReason === 'other'
+      ? (completionReasonOther.trim() ? 'other: ' + completionReasonOther.trim() : 'other')
+      : completionReason
     try {
       const res = await fetch(`/api/bookings/${id}/complete`, {
         method: 'POST',
@@ -277,8 +280,6 @@ export default function BookingsPage() {
       })
       if (res.ok) {
         const data = await res.json()
-        // Honest feedback — reports payment evidence only; the payout run
-        // applies its own buffer and eligibility rules
         const hasEvidence = data.paymentEvidence?.hasConfirmedPaymentEvidence
         showToast(
           hasEvidence === false ? 'error' : 'success',
@@ -287,13 +288,14 @@ export default function BookingsPage() {
         fetchBookings()
       } else {
         const error = await res.json()
-        // Surface the specific error — especially COMPLETION_WINDOW_EXPIRED
         showToast('error', error.error || error.details || 'Failed to complete booking.')
       }
     } catch {
       showToast('error', 'Failed to complete booking. Please try again.')
     }
   }
+    }
+  
 
   const _doConfirm = async (id: string) => {
     try {
@@ -853,24 +855,28 @@ export default function BookingsPage() {
                 {completionReason === 'other' && (
                   <input
                     type="text"
+                    value={completionReasonOther}
                     placeholder="Please describe the reason..."
                     maxLength={200}
                     className="mt-2 w-full px-3 py-2 bg-secondary border border-border rounded-lg text-sm text-foreground focus:ring-2 focus:ring-primary focus:outline-none"
-                    onChange={e => setCompletionReason('other: ' + e.target.value)}
+                    onChange={e => setCompletionReasonOther(e.target.value)}
                   />
                 )}
               </div>
             )}
             <div className="flex gap-2">
               <button
-                onClick={() => { setPendingAction(null); setCompletionReason('') }}
+                onClick={() => { setPendingAction(null); setCompletionReason(''); setCompletionReasonOther('') }}
                 className="flex-1 py-2 border border-border text-muted-foreground text-sm rounded-lg hover:bg-accent transition"
               >
                 Cancel
               </button>
               <button
                 onClick={executeConfirmed}
-                disabled={saving || (!!pendingAction.requiresReason && !completionReason.trim())}
+                disabled={saving || (!!pendingAction.requiresReason && (
+                  !completionReason.trim() ||
+                  (completionReason === 'other' && !completionReasonOther.trim())
+                ))}
                 className={`flex-1 py-2 text-foreground text-sm rounded-lg font-semibold transition disabled:opacity-50 ${pendingAction.confirmClass}`}
               >
                 {saving ? 'Working...' : pendingAction.confirmLabel}
@@ -879,8 +885,7 @@ export default function BookingsPage() {
           </div>
         </div>
       )}
-        </div>
-      )}
+    
 
       {/* Toast notifications */}
       {toast && (
@@ -896,3 +901,4 @@ export default function BookingsPage() {
     </DashboardPageLayout>
   )
 }
+
