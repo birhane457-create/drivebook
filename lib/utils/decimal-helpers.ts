@@ -491,6 +491,66 @@ export function fromPrismaDecimal(value: Decimal | null | undefined): number {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// BOUNDARY UTILITIES — Prisma → JSON-safe
+// Use these at the API route boundary before NextResponse.json() to prevent
+// "toFixed is not a function" errors from Prisma Decimal objects in routes.
+// ═══════════════════════════════════════════════════════════════════════════
+
+/**
+ * Convert a single value to a JSON-safe number.
+ * Accepts Prisma Decimal, number, string, null, undefined.
+ * Returns `null` when the input is null/undefined (preserves nullable semantics).
+ * Returns 0 for unparseable strings.
+ *
+ * Usage:
+ *   price: toCurrencyNumber(booking.price)   // Decimal → number
+ */
+export function toCurrencyNumber(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * Sanitise a Prisma record for JSON serialisation.
+ * Converts every Decimal / numeric-string field in `decimalFields` to a plain JS number.
+ *
+ * Usage:
+ *   return NextResponse.json(sanitizePrismaDecimals(booking, [
+ *     'price', 'providerPayout', 'platformFee', 'commissionRate', 'amount'
+ *   ]));
+ *
+ * Or over an array:
+ *   return NextResponse.json(bookings.map(b =>
+ *     sanitizePrismaDecimals(b, ['price', 'providerPayout'])
+ *   ));
+ */
+export function sanitizePrismaDecimals<T extends Record<string, unknown>>(
+  record: T,
+  decimalFields: (keyof T)[],
+): T {
+  const result = { ...record };
+  for (const field of decimalFields) {
+    const v = result[field];
+    if (v !== undefined) {
+      (result as Record<string, unknown>)[field as string] =
+        v === null ? null : Number(v);
+    }
+  }
+  return result;
+}
+
+/** Standard money fields shared across booking, transaction, and payout records. */
+export const BOOKING_DECIMAL_FIELDS = [
+  'price', 'providerPayout', 'platformFee', 'commissionRate',
+  'lockedHourlyRate', 'adminOverrideAmount', 'packageTotalPaid',
+] as const;
+
+export const TRANSACTION_DECIMAL_FIELDS = [
+  'amount', 'platformFee', 'providerPayout', 'commissionRate',
+] as const;
+
+// ═══════════════════════════════════════════════════════════════════════════
 // EXPORT ALL FOR CONVENIENCE
 // ═══════════════════════════════════════════════════════════════════════════
 

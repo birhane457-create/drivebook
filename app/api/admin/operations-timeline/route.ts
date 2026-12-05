@@ -170,7 +170,7 @@ export async function GET(req: NextRequest) {
         type: cfg.type,
         severity: cfg.severity,
         title: cfg.title,
-        detail: `${customerName} with ${instructorName}${(row as any).price ? ` · $${(row as any).price.toFixed(0)}` : ''}`,
+        detail: `${customerName} with ${instructorName}${(row as any).price ? ` · $${Number((row as any).price).toFixed(0)}` : ''}`,
         actorName: instructorName,
         link: `/admin/bookings`,
         timestamp: (row as any).updatedAt.toISOString(),
@@ -192,7 +192,7 @@ export async function GET(req: NextRequest) {
     }).catch(() => [])
 
     for (const row of payoutRows) {
-      const amount = `$${(row.netAmount / 100).toFixed(0)}`
+      const amount = `$${(Number(row.netAmount) / 100).toFixed(0)}`
       const instructorName = row.provider?.name ?? 'Unknown'
       let type: EventType = 'payout_created'
       let severity: EventSeverity = 'info'
@@ -231,7 +231,7 @@ export async function GET(req: NextRequest) {
 
     for (const row of disputeRows) {
       const isResolved = ['won', 'lost', 'charge_refunded', 'warning_closed'].includes(row.status)
-      const amount = `$${(row.amount / 100).toFixed(0)}`
+      const amount = `$${(Number(row.amount) / 100).toFixed(0)}`
       events.push({
         id: `dispute-${row.id}`,
         type: isResolved ? 'dispute_resolved' : 'dispute_opened',

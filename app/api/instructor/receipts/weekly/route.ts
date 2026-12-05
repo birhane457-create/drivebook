@@ -126,16 +126,16 @@ export async function GET(req: NextRequest) {
       }
       
       dailyBreakdown[dayKey].lessons += t.booking ? 1 : 0;
-      dailyBreakdown[dayKey].gross += t.amount;
-      dailyBreakdown[dayKey].platformFee += t.platformFee;
-      dailyBreakdown[dayKey].net += t.providerPayout;
+      dailyBreakdown[dayKey].gross += Number(t.amount);
+      dailyBreakdown[dayKey].platformFee += Number(t.platformFee);
+      dailyBreakdown[dayKey].net += Number(t.providerPayout);
       dailyBreakdown[dayKey].transactions.push({
         description: t.description,
         customerName: t.booking?.customer.name || 'N/A',
         time: t.booking ? new Date(t.booking.startTime).toISOString().slice(11, 16) : '',
-        gross: t.amount,
-        platformFee: t.platformFee,
-        net: t.providerPayout,
+        gross: Number(t.amount),
+        platformFee: Number(t.platformFee),
+        net: Number(t.providerPayout),
         isFromPackage: t.booking?.isPackageBooking && t.booking?.parentBookingId
       });
     });
