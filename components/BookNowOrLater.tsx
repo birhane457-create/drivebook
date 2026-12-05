@@ -110,7 +110,7 @@ export default function BookNowOrLater() {
 
       {/* Info note at bottom with spacing */}
       <div className="bg-blue-50 border-2 border-blue-200 rounded-lg p-3 max-w-2xl mx-auto text-center text-sm text-blue-700 font-medium shadow-sm">
-        <span className="font-bold">Note:</span> Your wallet credit is valid for 12 months from last account activity
+        <span className="font-bold">Note:</span> Your wallet credit is valid for 12 months from the date of purchase
       </div>
     </div>
   );
