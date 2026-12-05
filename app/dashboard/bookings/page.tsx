@@ -472,7 +472,10 @@ export default function BookingsPage() {
                 // needs the manual completion action (check-in is blocked >24h late).
                 // Gated on the same capability as check-in/out (canAct: approved + subscribed).
                 const lessonElapsed = booking.endTime && new Date(booking.endTime) < new Date()
-                const canCompletePast = canCheckInOut && booking.status === 'CONFIRMED' && lessonElapsed && !booking.checkOutTime
+                const canCompletePast = canCheckInOut && (
+                  (booking.status === 'CONFIRMED' && lessonElapsed && !booking.checkOutTime) ||
+                  booking.status === 'NO_SHOW'   // instructor can override auto-no-show
+                )
 
                 return (
                   <div key={booking.id} className="hover:bg-accent transition">
@@ -580,8 +583,8 @@ export default function BookingsPage() {
                         )}
                       </div>
                     )}
-                    {/* Show lock hint when check-in/out is available but not permitted */}
-                    {!canCheckInOut && (booking.status === 'CONFIRMED') && !booking.checkOutTime && !isExpanded && (
+                    {/* Show lock hint when complete action is available but not permitted */}
+                    {!canCheckInOut && (booking.status === 'CONFIRMED' || booking.status === 'NO_SHOW') && !booking.checkOutTime && !isExpanded && (
                       <div className="px-4 pb-3">
                         <PermissionGate capability="canCheckInOut" showLockCard />
                       </div>
@@ -789,7 +792,7 @@ export default function BookingsPage() {
                                   </button>
                                 </>
                               )}
-                              {(booking.status === 'CANCELLED' || booking.status === 'COMPLETED') && (
+                              {(booking.status === 'CANCELLED' || booking.status === 'COMPLETED' || booking.status === 'NO_SHOW') && (
                                 <button
                                   onClick={(e) => { e.stopPropagation(); handleDelete(booking.id) }}
                                   className="flex-1 min-w-[120px] border border-border text-foreground px-4 py-2 rounded-lg hover:bg-accent flex items-center justify-center gap-2"
