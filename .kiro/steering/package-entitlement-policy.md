@@ -140,22 +140,19 @@ Both fields may continue to be updated as a convenience. They must not be read i
 
 The legal terms of service (`app/terms/page.tsx` clauses 15.2 and 21) are the authoritative expiry policy:
 
-> Wallet credits expire after 12 months of **account inactivity**.
-> "Inactivity" means no booking has been made and no wallet transaction has occurred within the preceding 12 months.
+> Wallet credits expire **12 months after the date of the successful payment that created them** (per funding lot).
+> DriveBook notifies the customer by email 30 days and 7 days before each lot's expiry.
+> The expiry clock does NOT reset on account activity.
 
-**Contradictions to correct (do not change expiry enforcement logic — correct copy only):**
+This matches the enforcement: each CREDIT `WalletTransaction.expiresAt` is set to `paymentTimestamp + walletCreditValidityMonths` (default 12) at webhook confirmation time and is never extended.
 
-| File | Current copy | Required correction |
-|---|---|---|
-| `components/BulkBookingForm.tsx:379` | "Credits never expire" | "Credit is valid for 12 months from last account activity" |
-| `app/dashboard/credits/add-funds/page.tsx:247` | "Credits never expire" | Same |
-| `lib/services/receipt-email.ts:399,533` | "Credits never expire and can be used with any instructor on DriveBook" | "Credit is valid for 12 months from last activity and can be used with any instructor on DriveBook" |
-| `components/BookNowOrLater.tsx:113` | "Your hours are valid for 12 months from purchase date" | "Your credit is valid for 12 months from last activity" |
-| `components/PackageSelector.tsx:213` | "Hours secured & valid for 12 months from purchase" | "Credit secured — valid for 12 months from last activity" |
-| `app/lessons/packages/page.tsx:94,130,167` | Three claims of "12 months from purchase date" | "12 months from last account activity" |
-| `app/api/public/bookings/bulk/route.ts:647` | Stripe product description: "Valid for 12 months from purchase" | "Valid for 12 months from last account activity" |
+**Copy standard (applies to every wallet-credit expiry mention):**
+- "Credit is valid for 12 months from the date of purchase"
+- Never claim activity-based or non-expiring credit
 
-**Do not retroactively expire existing credit.** Do not change any enforcement code. Correct copy only to match the existing legal terms.
+**Historical note:** an earlier draft of this policy document described an inactivity-based expiry drawn from a superseded ToS revision. That revision was replaced; the payment-date-per-lot rule above is current. Copy written to the old inactivity wording was corrected back to purchase-date wording in December 2026.
+
+**Do not retroactively expire existing credit.** Do not change any enforcement code.
 
 ---
 
