@@ -14,6 +14,7 @@ import { paymentService } from '@/lib/services/payment'
 import { getWalletBalance } from '@/lib/services/wallet-helpers'
 import { notifyPaymentReceived } from '@/lib/services/notifications'
 import { getNotifChannels, getBookingSettings } from '@/lib/config/platform-settings'
+import { validateBookingSubmission } from '@/lib/booking/validateBookingSubmission'
 import { requireActiveSubscription } from '@/lib/middleware/subscriptionValidation'
 import { bookingRateLimit, checkRateLimit, getRateLimitIdentifier } from '@/lib/ratelimit'
 import { getCommissionRate, getPlatformFeeRate } from '@/lib/services/platform-pricing'
@@ -316,6 +317,28 @@ export async function POST(req: NextRequest) {
     const commissionRate = commissionRatePct / 100
     const providerPayout = parseFloat((lessonPrice * (1 - commissionRate)).toFixed(2))
 
+    // ── Shared submission validation (PROVIDER profile) ──────────────────────
+    // Durations, working-hours containment, availability exceptions, and the
+    // buffer/travel gap apply (D1). Min-advance is exempt (PB-SEC-02): the
+    // instructor may arrange last-minute lessons. Service-area is exempt with
+    // an explicit audited exception when the pickup is beyond the effective
+    // radius (D3) — the SERVICE_AREA_EXCEPTION warning is written into the
+    // booking's audit record below.
+    const providerValidation = await validateBookingSubmission({
+      providerId,
+      profile: 'PROVIDER',
+      slots: [{ startUtc: newStart, durationMinutes: Math.round(durationHours * 60) }],
+      pickupAddress: data.pickupAddress || null,
+    })
+    if (!providerValidation.ok) {
+      const f = providerValidation.failure as any
+      const status = f.code === 'BUFFER_CONFLICT' ? 409 : 400
+      return NextResponse.json({ error: f.message, code: f.code }, { status })
+    }
+    const serviceAreaException = providerValidation.ok
+      ? providerValidation.warnings.find(w => w.code === 'SERVICE_AREA_EXCEPTION') ?? null
+      : null
+
     // -- WALLET CHECK ----------------------------------------------------------
     // Every client added via POST /api/clients now has a userId (silently
     // created). The no-account path is a legacy edge case — handle gracefully.
@@ -496,7 +519,15 @@ export async function POST(req: NextRequest) {
         actorRole:  'provider',
         targetType: 'BOOKING',
         targetId:   pendingBooking.id,
-        metadata:   { customerId: data.customerId, price: pendingBooking.price, pendingPayment: true },
+        metadata:   {
+          customerId: data.customerId,
+          price: pendingBooking.price,
+          pendingPayment: true,
+          // D3: provider-authored booking outside the effective service radius is
+          // the approved service-area exception — recorded explicitly, not as a
+          // generic booking-created entry.
+          ...(serviceAreaException ? { serviceAreaException: true, ...serviceAreaException } : {}),
+        },
       })
 
       return NextResponse.json({
@@ -637,7 +668,13 @@ export async function POST(req: NextRequest) {
           actorRole:  'provider',
           targetType: 'BOOKING',
           targetId:   newBooking.id,
-          metadata:   { customerId: data.customerId, price: lessonPrice, durationHours, isPaid: true },
+          metadata:   {
+            customerId: data.customerId,
+            price: lessonPrice,
+            durationHours,
+            isPaid: true,
+            ...(serviceAreaException ? { serviceAreaException: true, ...serviceAreaException } : {}),
+          },
         })
 
         return newBooking
