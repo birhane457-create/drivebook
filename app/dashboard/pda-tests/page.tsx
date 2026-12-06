@@ -150,7 +150,22 @@ export default function PDATestsPage() {
     setAvailableCentres(centres)
     // Auto-select if only one centre
     const autoId = centres.length === 1 ? centres[0].id : ''
-    setForm(f => ({ ...f, testCentreId: autoId, testDate: '', selectedSlot: '', price: String(config.price) }))
+    // Initialise the price field with the server-equivalent discounted price —
+    // the same formula the server uses for configBasePrice. This ensures the
+    // instructor sees $270 when the config is $300 at 10% discount, and that
+    // leaving the price unchanged does not trigger the adjustment-reason requirement.
+    const configDiscountedPrice = config.discountPercent
+      ? parseFloat((config.price * (1 - config.discountPercent / 100)).toFixed(2))
+      : config.price
+    setForm(f => ({
+      ...f,
+      testCentreId: autoId,
+      testDate: '',
+      selectedSlot: '',
+      price: String(configDiscountedPrice),
+      // Clear any stale reason from a previous config selection
+      priceAdjustmentReason: '',
+    }))
     setSlots([])
   }, [form.configId, configs])
 
@@ -325,9 +340,16 @@ export default function PDATestsPage() {
               {selectedConfig && (
                 <div className="flex flex-wrap gap-2 text-xs">
                   <span className="bg-blue-900/40 text-primary px-2.5 py-1 rounded-full">{selectedConfig.durationMinutes} min</span>
-                  <span className="bg-emerald-900/40 text-emerald-300 px-2.5 py-1 rounded-full">${selectedConfig.price}</span>
-                  {selectedConfig.discountPercent && (
-                    <span className="bg-purple-900/40 text-purple-300 px-2.5 py-1 rounded-full">{selectedConfig.discountPercent}% discount applied</span>
+                  {selectedConfig.discountPercent ? (
+                    <>
+                      <span className="bg-emerald-900/40 text-emerald-300 px-2.5 py-1 rounded-full line-through opacity-60">${selectedConfig.price}</span>
+                      <span className="bg-emerald-900/40 text-emerald-300 px-2.5 py-1 rounded-full">
+                        ${parseFloat((selectedConfig.price * (1 - selectedConfig.discountPercent / 100)).toFixed(2))}
+                      </span>
+                      <span className="bg-purple-900/40 text-purple-300 px-2.5 py-1 rounded-full">{selectedConfig.discountPercent}% discount applied</span>
+                    </>
+                  ) : (
+                    <span className="bg-emerald-900/40 text-emerald-300 px-2.5 py-1 rounded-full">${selectedConfig.price}</span>
                   )}
                   <span className="bg-secondary/70/60 text-foreground px-2.5 py-1 rounded-full">{selectedConfig.testCentres.length} centre{selectedConfig.testCentres.length !== 1 ? 's' : ''} available</span>
                 </div>
@@ -422,7 +444,11 @@ export default function PDATestsPage() {
                     type="number"
                     min="0"
                     step="0.01"
-                    placeholder={selectedConfig ? String(selectedConfig.price) : '0.00'}
+                    placeholder={selectedConfig
+                      ? String(selectedConfig.discountPercent
+                          ? parseFloat((selectedConfig.price * (1 - selectedConfig.discountPercent / 100)).toFixed(2))
+                          : selectedConfig.price)
+                      : '0.00'}
                     value={form.price}
                     onChange={e => setForm(f => ({ ...f, price: e.target.value, priceAdjustmentReason: '' }))}
                     className="w-full px-3 py-2.5 border border-border bg-background text-foreground rounded-lg text-sm focus:ring-2 focus:ring-primary/50 outline-none"
