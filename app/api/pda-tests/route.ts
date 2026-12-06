@@ -181,17 +181,33 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'This PDA test configuration is no longer active' }, { status: 400 });
       }
 
-      // Test-centre must be linked to this config when both are supplied
-      if (data.testCentreId) {
-        const linked = configRecord.testCentres.some(
-          (j: any) => j.testCentreId === data.testCentreId
+      // Test-centre enforcement for config-based bookings (Issue 1 fix):
+      // When a config is selected the test centre must come from the config's
+      // linked centre list. Manual name/address entry is only permitted for
+      // standalone bookings (no configId). This prevents a config-based booking
+      // from silently using an unvalidated centre.
+      if (!data.testCentreId) {
+        return NextResponse.json(
+          { error: 'A test centre must be selected when using a configured PDA package. Manual centre entry is only available for standalone bookings.' },
+          { status: 400 },
         );
-        if (!linked) {
-          return NextResponse.json(
-            { error: 'The selected test centre is not linked to this PDA configuration' },
-            { status: 400 },
-          );
-        }
+      }
+      const linkedJoin = configRecord.testCentres.find(
+        (j: any) => j.testCentreId === data.testCentreId
+      );
+      if (!linkedJoin) {
+        return NextResponse.json(
+          { error: 'The selected test centre is not linked to this PDA configuration' },
+          { status: 400 },
+        );
+      }
+      // Also verify the centre itself is still active
+      const linkedCentreActive = linkedJoin.testCentre?.isActive !== false;
+      if (!linkedCentreActive) {
+        return NextResponse.json(
+          { error: 'The selected test centre is no longer active' },
+          { status: 400 },
+        );
       }
 
       // Server-authoritative base price from config
@@ -230,6 +246,30 @@ export async function POST(req: NextRequest) {
       finalPrice = serverBasePrice;
     }
     finalPrice = parseFloat(finalPrice.toFixed(2));
+
+    // Issue 5 fix: require an adjustment reason whenever the instructor changes
+    // the price from the server-derived base. This keeps financial records
+    // auditable when the charge differs from the configured package price.
+    if (data.price !== undefined && finalPrice !== serverBasePrice && !data.priceAdjustmentReason?.trim()) {
+      return NextResponse.json(
+        { error: 'Please provide a reason when adjusting the price from the configured amount.' },
+        { status: 400 },
+      );
+    }
+
+    // Issue 2 fix: cap applies to the final price regardless of source.
+    // The check above covers the instructor-override path; this catches the
+    // case where the config or profile price itself exceeds the platform cap.
+    if (finalPrice > MAX_PDA_PRICE) {
+      return NextResponse.json(
+        {
+          error: `The derived price ($${finalPrice}) exceeds the platform maximum of $${MAX_PDA_PRICE} AUD. Please contact support to raise the cap or update the package price.`,
+          derivedPrice: finalPrice,
+          maxAllowed: MAX_PDA_PRICE,
+        },
+        { status: 400 },
+      );
+    }
 
     // ── Test centre name + address ───────────────────────────────────────────
     let centreName = data.testCenterName || '';
@@ -277,52 +317,53 @@ export async function POST(req: NextRequest) {
 
     // ── Free/complimentary path ──────────────────────────────────────────────
     // A zero-price PDA test is a complimentary booking: no Stripe payment needed.
-    // Create it as CONFIRMED + isPaid: true so the payment page is never reached.
+    // Created as CONFIRMED + isPaid: true so the payment page is never reached.
+    // Note: the create-intent route also guards against zero-amount PaymentIntents,
+    // but free bookings from this route will be rejected there earlier by the
+    // isPaid + status check — that is correct and not a vulnerability.
     const isFree = finalPrice === 0;
 
-    // ── Create booking ───────────────────────────────────────────────────────
-    const booking = await prisma.booking.create({
-      data: {
-        providerId: session!.user!.providerId,
-        customerId: data.customerId,
-        customerName: client.name,
-        customerPhone: client.phone,
-        bookingType: 'PDA_TEST',
-        startTime,
-        endTime,
-        duration: durationMinutes,
-        price: finalPrice,
-        platformFee: 0,
-        providerPayout: finalPrice,
-        commissionRate: 0,
-        isPaid: isFree,
-        paidAt: isFree ? new Date() : undefined,
-        // Store centre address as pickupAddress for availability blocking
-        pickupAddress: centreAddress,
-        // Store "CentreName|CentreAddress" in notes for structured retrieval
-        notes: `${centreName}|${centreAddress}`,
-        instructorNotes: 'RESULT: PENDING',
-        // Free bookings are CONFIRMED immediately (no payment required)
-        // Paid bookings are PENDING_PAYMENT until the student completes payment
-        status: isFree ? 'CONFIRMED' : 'PENDING_PAYMENT',
-        source: data.configId ? 'platform_config' : 'platform',
-        createdBy: 'provider',
-        originalStartTime: startTime,
-      } as any,
-      include: { customer: true },
-    });
+    // ── Create booking + audit atomically (Issue 3 fix) ─────────────────────
+    // Both writes are inside a single transaction so a price adjustment always
+    // has its audit record. If the audit write fails the booking is rolled back
+    // rather than existing without a price-history record.
+    const booking = await prisma.$transaction(async (tx) => {
+      const newBooking = await tx.booking.create({
+        data: {
+          providerId: session!.user!.providerId,
+          customerId: data.customerId,
+          customerName: client.name,
+          customerPhone: client.phone,
+          bookingType: 'PDA_TEST',
+          startTime,
+          endTime,
+          duration: durationMinutes,
+          price: finalPrice,
+          platformFee: 0,
+          providerPayout: finalPrice,
+          commissionRate: 0,
+          isPaid: isFree,
+          paidAt: isFree ? new Date() : undefined,
+          pickupAddress: centreAddress,
+          notes: `${centreName}|${centreAddress}`,
+          instructorNotes: 'RESULT: PENDING',
+          status: isFree ? 'CONFIRMED' : 'PENDING_PAYMENT',
+          source: data.configId ? 'platform_config' : 'platform',
+          createdBy: 'provider',
+          originalStartTime: startTime,
+        } as any,
+        include: { customer: true },
+      });
 
-    // ── Audit log (non-fatal) ────────────────────────────────────────────────
-    // Stores original config/profile price alongside the final adjusted price
-    // so disputes and financial reconciliation can verify the adjustment.
-    try {
-      await prisma.auditLog.create({
+      // Audit is inside the transaction — a failed audit write rolls back the
+      // booking so a price adjustment is never created without its record.
+      await tx.auditLog.create({
         data: {
           action: 'BOOKING_CREATED',
           actorId: session!.user.id!,
           actorRole: 'provider',
           targetType: 'BOOKING',
-          targetId: booking.id,
+          targetId: newBooking.id,
           success: true,
           metadata: {
             bookingType: 'PDA_TEST',
@@ -332,22 +373,21 @@ export async function POST(req: NextRequest) {
             testTime: data.testTime,
             centreName,
             centreAddress,
-            // BV-10 fix: preserve price history
             configId: data.configId ?? null,
-            configBasePrice: configBasePrice,
+            configBasePrice,
             serverBasePrice,
             instructorAdjustedPrice: data.price !== undefined ? data.price : null,
             priceAdjustmentReason: data.priceAdjustmentReason ?? null,
             finalPrice,
             durationMinutes,
             isFree,
-            source: booking.source,
+            source: newBooking.source,
           },
         },
       });
-    } catch (auditErr) {
-      console.error('Audit log failed for PDA test creation:', auditErr);
-    }
+
+      return newBooking;
+    });
 
     return NextResponse.json(
       {
