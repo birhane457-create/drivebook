@@ -95,8 +95,12 @@ export default function BookingDetailsForm() {
   const bookedHours = scheduledBookings.reduce((sum: any, booking: any) => sum + (booking.duration / 60), 0);
   const remainingHours = hours - bookedHours;
 
-  // Get instructor's allowed durations
-  const allowedDurations = (instructor as any)?.allowedDurations || [60, 120];
+  // Get instructor's allowed durations.
+  // D1: the API routes now always return at least [60] (the platform default).
+  // The fallback here matches so server and client agree when data is loading.
+  const allowedDurations: number[] = Array.isArray((instructor as any)?.allowedDurations)
+    ? ((instructor as any).allowedDurations as number[])
+    : [60];
 
   // Fetch available slots when date OR duration changes.
   // Duration is included here so React state is guaranteed settled before the fetch runs —

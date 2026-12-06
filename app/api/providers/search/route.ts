@@ -6,6 +6,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { geocodeAddress, calculateDistance } from '@/lib/utils/distance';
 import { resolveLocationStatic } from '@/lib/services/resolve-location';
+import { getBookingSettingsAsync } from '@/lib/config/platform-settings';
 
 export const dynamic = 'force-dynamic';
 
@@ -50,6 +51,9 @@ export async function GET(req: NextRequest) {
   }
 
   // Build response — attach distance if we have coords
+  // D1: resolve the platform default duration list once so unconfigured
+  // instructors consistently show [60] min rather than a null/empty list.
+  const defaultDurations = (await getBookingSettingsAsync()).defaultAllowedDurations;
   const withDistance = providers.map((p) => {
     let distance = 0;
     if (searchCoords && p.baseLatitude != null && p.baseLongitude != null) {
@@ -70,10 +74,12 @@ export async function GET(req: NextRequest) {
       totalReviews: p.totalReviews ?? 0,
       baseAddress: p.baseAddress,
       serviceRadiusKm: p.serviceRadiusKm ?? 20,
-      // Pass through only the instructor's configured durations — no fabricated defaults
+      // Pass through only the instructor's configured durations — fall back to
+      // the platform default (D1: [60]) when unset so the UI and the server
+      // validator agree on what an unconfigured instructor offers.
       allowedDurations: Array.isArray(p.allowedDurations)
         ? (p.allowedDurations as number[])
-        : null,
+        : defaultDurations,
       distance: Math.round(distance * 10) / 10,
     };
   });

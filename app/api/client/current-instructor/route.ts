@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth/next'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { mergeDrivingProfile } from '@/lib/extensions/driving/providerProfile'
+import { getBookingSettingsAsync } from '@/lib/config/platform-settings'
 
 export const dynamic = 'force-dynamic'
 
@@ -180,7 +181,7 @@ export async function GET(req: NextRequest) {
         totalReviews: instructor.totalReviews || 0,
         allowedDurations: Array.isArray(instructor.allowedDurations)
           ? (instructor.allowedDurations as number[])
-          : null,
+          : (await getBookingSettingsAsync()).defaultAllowedDurations,
         services: dynamicServices,
       },
       packageInfo,
