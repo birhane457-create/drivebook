@@ -498,7 +498,7 @@ export default function PDATestsPage() {
                           <div className="flex items-center gap-2 mb-0.5">
                             <h3 className="font-semibold truncate text-foreground">{test.customer.name}</h3>
                             <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${resultColor(test.result)}`}>{test.result}</span>
-                            {test.price > 0 && <span className="text-xs text-muted-foreground">${test.price.toFixed(0)}</span>}
+                            {Number(test.price) > 0 && <span className="text-xs text-muted-foreground">${Number(test.price).toFixed(0)}</span>}
                           </div>
                           <div className="flex items-center gap-3 text-sm text-muted-foreground">
                             <span className="flex items-center gap-1"><Calendar className="h-3 w-3" />{testDate.toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric', timeZone: instructorTz })}</span>
@@ -563,7 +563,7 @@ export default function PDATestsPage() {
                                 <div className="font-medium text-foreground">{test.testCenterName}</div>
                                 <div className="flex items-start gap-2"><MapPin className="h-4 w-4 text-muted-foreground/60 mt-0.5 shrink-0" />{test.testCenterAddress}</div>
                                 {test.price > 0 && (
-                                  <div className="flex items-center gap-2"><DollarSign className="h-4 w-4 text-muted-foreground/60" />${test.price.toFixed(2)}</div>
+                                  <div className="flex items-center gap-2"><DollarSign className="h-4 w-4 text-muted-foreground/60" />${Number(test.price).toFixed(2)}</div>
                                 )}
                               </div>
                             </div>

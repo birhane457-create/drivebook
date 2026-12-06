@@ -995,7 +995,7 @@ export default function SettingsPage() {
                                         <span className="text-xs text-muted-foreground">·</span>
                                         <span className="text-xs text-muted-foreground">{durationStr}</span>
                                         <span className="text-xs text-muted-foreground">·</span>
-                                        <span className="text-xs text-foreground font-medium">${config.price.toFixed(2)}</span>
+                                        <span className="text-xs text-foreground font-medium">${Number(config.price).toFixed(2)}</span>
                                         {selectedCentresPreview.length > 0 && (
                                           <>
                                             <span className="text-xs text-muted-foreground">·</span>
@@ -1129,7 +1129,7 @@ export default function SettingsPage() {
                                         step="0.1"
                                         className="w-full px-3 py-2 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-primary/50"
                                       />
-                                      {config.discountPercent && <p className="text-xs text-emerald-400 mt-1">${(config.price * (1 - config.discountPercent / 100)).toFixed(2)}</p>}
+                                      {config.discountPercent && <p className="text-xs text-emerald-400 mt-1">${(Number(config.price) * (1 - Number(config.discountPercent) / 100)).toFixed(2)}</p>}
                                     </div>
                                   </div>
 
