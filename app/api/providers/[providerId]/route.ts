@@ -53,7 +53,7 @@ export async function GET(
       distance: 0, // Not calculated in this route — only relevant after location search
       allowedDurations: Array.isArray(provider.allowedDurations)
         ? (provider.allowedDurations as number[])
-        : null,
+        : (await (await import('@/lib/config/platform-settings')).getBookingSettingsAsync()).defaultAllowedDurations,
     });
   } catch (error) {
     console.error('Error fetching provider:', error);
