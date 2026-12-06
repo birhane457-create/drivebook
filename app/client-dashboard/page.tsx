@@ -427,7 +427,7 @@ export default function ClientDashboard() {
                           <p className="text-xs font-semibold text-muted-foreground">{service.name}</p>
                           <p className="text-xs text-muted-foreground">per hour</p>
                         </div>
-                        <p className="text-base font-bold text-blue-900">${currentInstructor.currentInstructor!.hourlyRate.toFixed(2)}</p>
+                        <p className="text-base font-bold text-blue-900">${Number(currentInstructor.currentInstructor!.hourlyRate).toFixed(2)}</p>
                       </div>
                     );
                   }
@@ -446,7 +446,7 @@ export default function ClientDashboard() {
                         )}
                       </div>
                       {service.price ? (
-                        <p className="text-base font-bold text-indigo-400">${service.price.toFixed(2)}</p>
+                        <p className="text-base font-bold text-indigo-400">${Number(service.price).toFixed(2)}</p>
                       ) : (
                         <p className="text-xs text-muted-foreground">Contact</p>
                       )}
@@ -1145,3 +1145,4 @@ export default function ClientDashboard() {
     </div>
   );
 }
+

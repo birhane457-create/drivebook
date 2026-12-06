@@ -455,7 +455,7 @@ export default function BookLessonPage() {
     // Check credits
     if (walletBalance < selectedService.price) {
       setError(
-        `Insufficient credits. You need $${selectedService.price.toFixed(2)} but only have $${walletBalance.toFixed(2)}`
+        `Insufficient credits. You need $${Number(selectedService.price).toFixed(2)} but only have $${walletBalance.toFixed(2)}`
       );
       setShowTopUp(true);
       return;
@@ -962,7 +962,7 @@ export default function BookLessonPage() {
                 {selectedService && (
                   <div>
                     <label className="block text-sm font-semibold text-gray-700 dark:text-foreground mb-3">
-                      Selected Duration: <span className="text-primary">{selectedService.duration}h - ${selectedService.price.toFixed(2)}</span>
+                      Selected Duration: <span className="text-primary">{selectedService.duration}h - ${Number(selectedService.price).toFixed(2)}</span>
                     </label>
                   </div>
                 )}
@@ -1153,7 +1153,7 @@ export default function BookLessonPage() {
                       <div className="text-sm text-gray-500 dark:text-muted-foreground">
                         {item.date} at {item.time} â€¢ {item.service}
                       </div>
-                      <div className="text-right font-bold text-primary">${item.price.toFixed(2)}</div>
+                      <div className="text-right font-bold text-primary">${Number(item.price).toFixed(2)}</div>
                     </div>
                   ))}
                   {pdaCart.map((item) => (
@@ -1162,7 +1162,7 @@ export default function BookLessonPage() {
                       <div className="text-sm text-gray-500 dark:text-muted-foreground">
                         {item.instructorName} Â· {item.testDate} at {item.testTime} Â· {item.testCentreName}
                       </div>
-                      <div className="text-right font-bold text-primary">${item.price.toFixed(2)}</div>
+                      <div className="text-right font-bold text-primary">${Number(item.price).toFixed(2)}</div>
                     </div>
                   ))}
                 </div>
@@ -1309,7 +1309,7 @@ export default function BookLessonPage() {
                         <div className="flex items-start justify-between">
                           <div className="text-sm flex-1">
                             <p className="font-semibold text-gray-900 dark:text-foreground">{item.instructorName}</p>
-                            <p className="text-xs text-gray-500 dark:text-muted-foreground">{item.duration}h â€¢${item.price.toFixed(2)}</p>
+                            <p className="text-xs text-gray-500 dark:text-muted-foreground">{item.duration}h â€¢${Number(item.price).toFixed(2)}</p>
                             <p className="text-xs text-gray-400 dark:text-muted-foreground/60">{item.date} @ {item.time}</p>
                           </div>
                           <button
@@ -1326,7 +1326,7 @@ export default function BookLessonPage() {
                         <div className="flex items-start justify-between">
                           <div className="text-sm flex-1">
                             <p className="font-semibold text-gray-900 dark:text-foreground">PDA: {item.configName}</p>
-                            <p className="text-xs text-gray-500 dark:text-muted-foreground">{item.instructorName} Â· ${item.price.toFixed(2)}</p>
+                            <p className="text-xs text-gray-500 dark:text-muted-foreground">{item.instructorName} Â· ${Number(item.price).toFixed(2)}</p>
                             <p className="text-xs text-gray-400 dark:text-muted-foreground/60">
                               {item.testDate} @ {item.testTime} Â· {item.testCentreName}
                             </p>
@@ -1451,4 +1451,5 @@ export default function BookLessonPage() {
     </div>
   );
 }
+
 
