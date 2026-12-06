@@ -242,10 +242,24 @@ async function handleBookingPaymentIntent(bookingId: string, amount?: number, se
     }
 
     // BLOCKER-001 FIX: use the canonical payable-amount helper.
-    // See lib/payments/payable-amount.ts — single source of truth shared
-    // with the webhook so the two can never diverge.
     const { getPayableAmount } = await import('@/lib/payments/payable-amount');
     const paymentAmount = getPayableAmount(booking as any);
+
+    // BV-10 fix: complimentary/free booking path — skip Stripe entirely.
+    // This applies when an instructor creates a PDA test at $0 (waived fee).
+    // Attempting to create a Stripe PaymentIntent with amount=0 would be
+    // rejected by Stripe (minimum charge is 50 cents AUD).
+    if (paymentAmount === 0) {
+      await prisma.booking.update({
+        where: { id: bookingId },
+        data: { isPaid: true, paidAt: new Date(), status: 'CONFIRMED' } as any,
+      });
+      return NextResponse.json({
+        status: 'free',
+        message: 'Complimentary booking confirmed — no payment required.',
+        bookingId,
+      });
+    }
 
     // âœ… SECURITY FIX: PaymentIntent deduplication with DB-level advisory lock.
     //

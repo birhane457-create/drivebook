@@ -13,6 +13,8 @@ export interface BookingSettings {
   serviceAreaGraceKm: number;
   /** Daily appointment cap per provider — recorded as unenforced (BV-19); kept for future implementation. */
   maxAppointmentsPerDayPerProvider: number;
+  /** Maximum price (AUD) an instructor may set on a PDA test booking (BV-10). Default $500. */
+  maxPdaTestPrice: number;
 }
 
 export interface PlatformSettings {
@@ -29,6 +31,7 @@ const DEFAULTS: PlatformSettings = {
     defaultAllowedDurations: [60],
     serviceAreaGraceKm: 2,
     maxAppointmentsPerDayPerProvider: 8,
+    maxPdaTestPrice: 500,
   },
   notifications: {
     BOOKING_REQUEST:     { inApp: true,  email: false, sms: false },
@@ -100,6 +103,8 @@ export async function getBookingSettingsAsync(): Promise<BookingSettings> {
           : (typeof stored.maxLessonsPerDayPerInstructor === 'number'
               ? stored.maxLessonsPerDayPerInstructor
               : fileBooking.maxAppointmentsPerDayPerProvider),
+      maxPdaTestPrice:
+        typeof stored.maxPdaTestPrice === 'number' ? stored.maxPdaTestPrice : fileBooking.maxPdaTestPrice,
     }
   } catch {
     return fileBooking
