@@ -100,7 +100,7 @@ export default function AdminRevenuePage() {
     fetchRevenue(fromDate, toDate);
   };
 
-  const fmt = (n: number) => `$${(n || 0).toFixed(2)}`;
+  const fmt = (n: number | string | null | undefined) => `$${(Number(n) || 0).toFixed(2)}`;
   const fmtDate = (s: string) => s ? new Date(s).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
 
   const exportCSV = (rows: TxnRow[], filename: string) => {

@@ -319,7 +319,7 @@ function BookingEditDrawer({
             </div>
             <div>
               <p className="text-muted-foreground/60">Price</p>
-              <p className="font-medium text-foreground">${booking.price.toFixed(2)}</p>
+              <p className="font-medium text-foreground">${Number(booking.price).toFixed(2)}</p>
             </div>
           </div>
         )}
@@ -369,7 +369,7 @@ function BookingEditDrawer({
                       <p className={`text-sm font-medium ${rules.canComplete ? 'text-primary' : 'text-muted-foreground/60'}`}>Mark as Completed</p>
                       {rules.completeBlockReason
                         ? <p className="text-xs text-amber-600 flex items-center gap-1 mt-0.5"><Clock className="h-3 w-3 shrink-0" /> {rules.completeBlockReason}</p>
-                        : <p className="text-xs text-muted-foreground/60 mt-0.5">Releases instructor payout of ${(booking.providerPayout || 0).toFixed(2)}</p>
+                        : <p className="text-xs text-muted-foreground/60 mt-0.5">Releases instructor payout of ${Number(booking.providerPayout || 0).toFixed(2)}</p>
                       }
                     </div>
                     {updating === 'COMPLETED' && <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600" />}
@@ -626,7 +626,7 @@ export default function AdminBookingsPage() {
                         </span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-right font-medium text-foreground">${b.price.toFixed(2)}</td>
+                    <td className="px-4 py-3 text-right font-medium text-foreground">${Number(b.price).toFixed(2)}</td>
                     <td className="px-4 py-3 text-center">
                       {!rules.isFinal ? (
                         <button onClick={() => setEditBooking(b)}
