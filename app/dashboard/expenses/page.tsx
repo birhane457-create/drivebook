@@ -483,7 +483,7 @@ export default function ExpensesPage() {
               {byCategory.map(c => (
                 <div key={c.key} className="flex items-center justify-between">
                   <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${c.color}`}>{c.label}</span>
-                  <span className="text-sm font-semibold text-rose-400">−${c.total.toFixed(2)}</span>
+                  <span className="text-sm font-semibold text-rose-400">−${Number(c.total).toFixed(2)}</span>
                 </div>
               ))}
               <div className="flex items-center justify-between border-t border-border pt-2 mt-2">
@@ -532,7 +532,7 @@ export default function ExpensesPage() {
                     </div>
                   </div>
                   <div className="flex items-center gap-3 shrink-0 ml-3">
-                    <span className="text-sm font-semibold text-rose-400">−${exp.amount.toFixed(2)}</span>
+                    <span className="text-sm font-semibold text-rose-400">−${Number(exp.amount).toFixed(2)}</span>
                     <button
                       onClick={() => confirmDelete(exp.id, exp.description)}
                       className="p-1.5 text-muted-foreground/60 hover:text-rose-400 hover:bg-red-950 rounded-lg transition-colors"
