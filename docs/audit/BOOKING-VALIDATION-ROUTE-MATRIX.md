@@ -4,11 +4,14 @@ Independent verification of every booking-creation entry point against the six p
 
 Status: **Ready for policy closure, not implementation.** Default duration list, no-area fallback, grace band, exception mechanism, and packageBypassMinAdvance semantics require explicit decisions before the shared validator is built.
 
-Open decisions:
-- ~~D1 Default durations~~ **SETTLED**: `[60]` only — the 60-minute lesson is the universal default; no extended durations unless the instructor configures them; unconfigured providers accept 60 min only (never any-duration).
-- ~~D2 No-service-area fallback~~ **SETTLED**: no service area configured → not applicable, booking proceeds; geocoding fails → allow, set `pickupValidated: false`, notify instructor; pickup outside permitted area → reject with an explanation.
-- ~~D3 Grace band and exception~~ **SETTLED (amended)**: 2 km is a permitted service-area *extension*, not an exception. With radius 20 km: ≤20 km allow; 20–22 km allow + flag to instructor; >22 km reject (effective radius 22 km). Beyond effective radius, the instructor-created booking route is the exception mechanism, with these mandatory conditions: authenticated instructor explicitly creates the booking; recorded against that instructor and client; the audit record identifies the booking as outside the permitted service area (a generic BOOKING_CREATED entry is not sufficient); never via a student-facing route.
-- ~~D4 packageBypassMinAdvance~~ **SETTLED (approved)**: minimum advance notice applies to every scheduled student-facing lesson, including the first lesson in a package. Every scheduled slot is checked, not just the first. The stricter of platform and instructor settings is used. Provider-authored bookings remain exempt under the documented PB-SEC-02 policy. Package purchases without scheduled lessons carry no advance-notice check. `packageBypassMinAdvance` is removed from live configuration and the admin form (no remaining consumer). Closes BV-03 and BV-08.
+Status: **Phase 2 implementation complete** (D1-D4 fixes pushed, HEAD `cdff05d5e`). Remaining gaps (BV-04/BV-05/BV-06/BV-09/BV-10/BV-11/BV-12/BV-15/BV-16/BV-17) tracked below.
+
+Settled decisions (all closed):
+- **D1** — default duration `[60]` min only. Unconfigured providers accept 60-minute lessons only.
+- **D2** — no-area fallback: unconfigured = not applicable; geocode failure = allow with instructor notification flag in notes; outside permitted area = reject with explanation.
+- **D3** — 2 km permitted service-area extension. Effective radius = configured + 2 km. Within grace: allow + flag. Beyond: reject for students; instructor route records a service-area-exception audit entry.
+- **D4** — min-advance enforced on every scheduled student-facing slot. Provider-authored bookings remain exempt (PB-SEC-02). `packageBypassMinAdvance` removed from config and admin form.
+- **BV-19** — daily appointment cap `maxAppointmentsPerDayPerProvider` configured but unenforced — recorded separately, out of scope this phase.
 
 Design safeguards adopted: explicit validation profiles (student online / provider-created / offline back-entry / admin override — each names the rules it skips and why, auditable); whole-booking checks (duration membership, working-hours containment incl. duration, exception overlap, buffer/travel gap, min-advance, service area); validator is advisory, transactions retain in-tx conflict recheck (wallet-booking.ts pattern).
 
@@ -47,25 +50,26 @@ Booking-mutating: `/api/public/bookings/[id]/reschedule` changes startTime witho
 
 | ID | Finding | Status | Priority |
 |---|---|---|---|
-| BV-01 | allowedDurations not enforced on any create route | GAP | HIGH |
-| BV-02 | Working-hours containment not enforced on any create route | GAP | HIGH |
-| BV-03 | Wallet bulk (create-bulk) missing min-advance enforcement | GAP | HIGH |
-| BV-04 | Combined lesson/PDA creation not atomic (partial results possible) | GAP | HIGH |
-| BV-05 | Combined route missing lockedHourlyRate/commissionRate | GAP | HIGH |
-| BV-06 | Mobile + admin routes missing rate lock | GAP | MEDIUM |
-| BV-07 | Public single route missing min-advance check entirely | GAP | HIGH |
-| BV-08 | Public bulk min-advance checks first scheduled slot only | GAP | MEDIUM |
-| BV-09 | Reschedule mutates time without re-validation | GAP | MEDIUM |
-| BV-10 | Instructor pda-tests price partially client-set | GAP | HIGH |
-| BV-11 | Admin route debits stored `clientWallet.balance` field instead of ledger aggregate; no slot conflict check; no eligibility gate | GAP | HIGH |
-| BV-12 | Batch route: no eligibility gate, no rollback on partial failure | GAP | MEDIUM |
-| BV-13 | Public bulk PDA creation failure silently swallowed (outside tx) | GAP | HIGH |
-| BV-14 | Service-area enforcement absent everywhere (advisory endpoint only) | GAP (policy now approved) | MEDIUM |
-| BV-15 | Availability exception windows not checked by create routes | GAP | MEDIUM |
-| BV-16 | Buffer/travel-time gap applied to generated slots only — create routes use plain overlap | GAP | MEDIUM |
-| BV-17 | Timezone: `getAvailableSlots` weekday from server-local `format(date,'EEEE')` vs UTC date string; day window uses UTC boundaries not instructor-local day | GAP | MEDIUM |
+| BV-01 | allowedDurations not enforced on any create route | ✅ FIXED (D1) — `validateBookingSubmission` enforces durations on all student-facing routes | HIGH |
+| BV-02 | Working-hours containment not enforced on any create route | ✅ FIXED — validator checks whole-booking fit (incl. duration) against workingHours JSON | HIGH |
+| BV-03 | Wallet bulk (create-bulk) missing min-advance enforcement | ✅ FIXED (D4) — validator checks every slot with stricter-of rule | HIGH |
+| BV-04 | Combined lesson/PDA creation not atomic (partial results possible) | OPEN — separate transaction-integrity fix, next phase | HIGH |
+| BV-05 | Combined route missing lockedHourlyRate/commissionRate | ✅ FIXED — combined route now locks both fields on lesson booking | HIGH |
+| BV-06 | Mobile + admin routes missing rate lock | OPEN — admin/mobile hardening, next phase | MEDIUM |
+| BV-07 | Public single route missing min-advance check entirely | ✅ FIXED (D4) — validator wired with STUDENT_ONLINE profile | HIGH |
+| BV-08 | Public bulk min-advance checks first scheduled slot only | ✅ FIXED (D4) — validator checks every scheduled slot | MEDIUM |
+| BV-09 | Reschedule mutates time without re-validation | OPEN — mutation path, next phase | MEDIUM |
+| BV-10 | Instructor pda-tests price partially client-set | OPEN — instructor route hardening, next phase | HIGH |
+| BV-11 | Admin route debits stored balance field, no slot conflict, no eligibility | OPEN — admin hardening, next phase | HIGH |
+| BV-12 | Batch route: no eligibility gate, no rollback on partial failure | OPEN — next phase | MEDIUM |
+| BV-13 | Public bulk PDA creation silently swallowed outside tx | ✅ FIXED — PDA config validated before tx; PDA booking created inside tx atomically | HIGH |
+| BV-14 | Service-area enforcement absent everywhere | ✅ FIXED (D2/D3) — validator enforces with grace band; advisor endpoint replaced | MEDIUM |
+| BV-15 | Availability exceptions not checked by create routes | ✅ FIXED — validator checks all exception windows | MEDIUM |
+| BV-16 | Buffer/travel gap applied to generated slots only | ✅ FIXED — validator applies effectiveGapMinutes against existing bookings | MEDIUM |
+| BV-17 | Slot generation timezone weekday mismatch (BV-17) | OPEN — `getAvailableSlots` weekday from server-local `format()`, not from instructor tz | MEDIUM |
 | BV-18 | Min-advance soft-enforcement claim from Phase 1 | REJECTED — hard 400 SHORT_NOTICE exists in public/bulk and combined | — |
-| BV-19 | maxAppointmentsPerDayPerProvider (8) configured but never enforced on any route | GAP — recorded separately, out of scope this phase | LOW (separate phase) |
+| BV-19 | maxAppointmentsPerDayPerProvider (8) configured but never enforced | GAP — recorded separately, out of scope this phase | LOW |
+| BV-20 | Admin settings route writes to DB; `getBookingSettings()` reads JSON file — admin edits never reached booking routes | ✅ FIXED — `getBookingSettingsAsync()` reads DB first; booking validation uses it | HIGH |
 
 Deliberate bypasses to preserve (documented, not defects): provider-authored routes skip min-advance (PB-SEC-02 policy); offline back-entry; admin override.
 

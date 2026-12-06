@@ -104,10 +104,40 @@ Everything is grouped by feature domain. Each entry shows: page → API route �
 | Rate change scheduler UI | `components/admin/RateChangeScheduler.tsx` |
 | Subscription plans UI | `components/SubscriptionPlans.tsx` |
 | Subscription config | `lib/config/subscriptions.ts` |
-| Platform settings config | `lib/config/platform-settings.ts` |
+| Platform settings config | `lib/config/platform-settings.ts` — `getBookingSettings()` (sync, file/legacy); `getBookingSettingsAsync()` (async, DB-backed, authoritative for booking validation) |
 | Stripe service | `lib/services/stripe.ts` |
-| DB models | `Subscription`, `PlatformRateChange` in schema |
+| DB models | `Subscription`, `PlatformRateChange`, `PlatformSettings` (key: `'default'`, metadata stores `bookingSettings` and `notificationChannels`) in schema |
 | Docs | `docs/DOCROLEBASE/07-subscriptions/` |
+
+---
+
+## BOOKING SUBMISSION VALIDATION
+
+**What it does:** Single authoritative server-side validation for all provider booking settings, enforced before any booking is created.
+
+| Layer | File |
+|-------|------|
+| Shared validator | `lib/booking/validateBookingSubmission.ts` |
+| Provider eligibility gate | `lib/booking/checkProviderEligible.ts` |
+| Availability / working hours | `lib/services/availability.ts` — `parseWorkingHours`, `parseTimeUTC`, `WorkingHours`, `TimeSlot` |
+| Distance utils | `lib/utils/distance.ts` — `calculateDistance`, `geocodeAddress` |
+| Location resolver | `lib/services/resolve-location.ts` — `resolveLocationStatic` |
+
+**Validation profiles:**
+
+| Profile | Routes | Min-advance | Durations | Working hrs | Service area |
+|---|---|---|---|---|---|
+| `STUDENT_ONLINE` | public/bulk, public single, combined, wallet bulk | Enforced (every slot) | Enforced | Enforced | Hard reject + grace band |
+| `PROVIDER` | provider single | Exempt (PB-SEC-02) | Enforced | Enforced | Exception path with audit |
+| `OFFLINE` | offline back-entry | All exempt | Exempt | Exempt | Exempt |
+| `ADMIN` | admin-created | All exempt | Exempt | Exempt | Exempt |
+
+**Platform defaults (admin-configurable via `/api/admin/settings`):**
+- `defaultAllowedDurations`: `[60]` — applied when provider has not configured `allowedDurations`
+- `serviceAreaGraceKm`: `2` — bookings within grace are allowed and flagged to instructor; beyond are rejected
+- `minAdvanceHours`: `2` — platform minimum; instructor setting takes effect if stricter
+
+**BV-20 fix:** The admin settings route writes to `PlatformSettings.metadata.bookingSettings` in the DB. The sync `getBookingSettings()` reads a JSON file (legacy, often absent). `getBookingSettingsAsync()` reads the DB first; all booking validation routes use this function. Admin edits now reach booking routes.
 
 ---
 
