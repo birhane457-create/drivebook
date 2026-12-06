@@ -87,6 +87,7 @@ export default function PDATestsPage() {
     testDate:    '',
     selectedSlot: '', // HH:mm
     price:       '',  // override
+    priceAdjustmentReason: '', // required when price differs from config price
   })
 
   // Derived from selected config
@@ -203,14 +204,16 @@ export default function PDATestsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           customerId:     form.customerId,
-          testDate:     form.testDate,
-          testTime:     form.selectedSlot,
-          testCentreId: form.testCentreId,
+          testDate:       form.testDate,
+          testTime:       form.selectedSlot,
+          testCentreId:   form.testCentreId || undefined,
+          configId:       form.configId || undefined,
           price: form.price ? parseFloat(form.price) : undefined,
+          priceAdjustmentReason: form.priceAdjustmentReason.trim() || undefined,
         }),
       })
       if (res.ok) {
-        setForm({ customerId: '', configId: '', testCentreId: '', testDate: '', selectedSlot: '', price: '' })
+        setForm({ customerId: '', configId: '', testCentreId: '', testDate: '', selectedSlot: '', price: '', priceAdjustmentReason: '' })
         setShowForm(false)
         setSlots([])
         fetchAll()
@@ -258,7 +261,7 @@ export default function PDATestsPage() {
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
           <h1 className="text-2xl sm:text-3xl font-bold text-foreground">PDA Tests ({tests.length})</h1>
           <button
-            onClick={() => { setShowForm(!showForm); setForm({ customerId: '', configId: '', testCentreId: '', testDate: '', selectedSlot: '', price: '' }); setSlots([]) }}
+            onClick={() => { setShowForm(!showForm); setForm({ customerId: '', configId: '', testCentreId: '', testDate: '', selectedSlot: '', price: '', priceAdjustmentReason: '' }); setSlots([]) }}
             className="w-full sm:w-auto bg-primary text-foreground px-4 py-2 rounded-lg flex items-center justify-center gap-2 hover:bg-primary/90"
           >
             {showForm ? <X className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
@@ -421,10 +424,37 @@ export default function PDATestsPage() {
                     step="0.01"
                     placeholder={selectedConfig ? String(selectedConfig.price) : '0.00'}
                     value={form.price}
-                    onChange={e => setForm(f => ({ ...f, price: e.target.value }))}
+                    onChange={e => setForm(f => ({ ...f, price: e.target.value, priceAdjustmentReason: '' }))}
                     className="w-full px-3 py-2.5 border border-border bg-background text-foreground rounded-lg text-sm focus:ring-2 focus:ring-primary/50 outline-none"
                   />
                   <p className="text-xs text-muted-foreground/60 mt-1">Leave blank to use the package price.</p>
+                </div>
+              )}
+
+              {/* Adjustment reason — required when price differs from config base */}
+              {form.selectedSlot && form.price !== '' && selectedConfig && (() => {
+                const configBase = selectedConfig.discountPercent
+                  ? parseFloat(((selectedConfig.price) * (1 - selectedConfig.discountPercent / 100)).toFixed(2))
+                  : selectedConfig.price
+                const enteredPrice = parseFloat(form.price)
+                return !isNaN(enteredPrice) && enteredPrice !== configBase
+              })() && (
+                <div>
+                  <label className="block text-sm font-medium text-foreground mb-1">
+                    Reason for price adjustment <span className="text-destructive">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={255}
+                    placeholder="e.g. Concession rate, promotional discount, repeat student…"
+                    value={form.priceAdjustmentReason}
+                    onChange={e => setForm(f => ({ ...f, priceAdjustmentReason: e.target.value }))}
+                    className="w-full px-3 py-2.5 border border-border bg-background text-foreground rounded-lg text-sm focus:ring-2 focus:ring-primary/50 outline-none"
+                  />
+                  <p className="text-xs text-muted-foreground/60 mt-1">
+                    Required when the price differs from the configured package price. Stored in the audit record.
+                  </p>
                 </div>
               )}
 

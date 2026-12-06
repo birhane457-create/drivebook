@@ -280,6 +280,11 @@ export async function POST(req: NextRequest) {
         where: { id: data.testCentreId },
       });
       if (!centre) return NextResponse.json({ error: 'Test centre not found' }, { status: 404 });
+      // Active-centre check for standalone path: reject inactive centres whenever
+      // a centre record is supplied, regardless of whether a config is in use.
+      if (centre.isActive === false) {
+        return NextResponse.json({ error: 'The selected test centre is no longer active' }, { status: 400 });
+      }
       centreName = centre.name;
       centreAddress = `${centre.address}, ${centre.suburb} ${centre.state}`;
     }
