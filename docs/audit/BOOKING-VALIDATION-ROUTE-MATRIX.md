@@ -59,7 +59,7 @@ Booking-mutating: `/api/public/bookings/[id]/reschedule` changes startTime witho
 | BV-07 | Public single route missing min-advance check entirely | ✅ FIXED (D4) — validator wired with STUDENT_ONLINE profile | HIGH |
 | BV-08 | Public bulk min-advance checks first scheduled slot only | ✅ FIXED (D4) — validator checks every scheduled slot | MEDIUM |
 | BV-09 | Reschedule mutates time without re-validation | OPEN — mutation path, next phase | MEDIUM |
-| BV-10 | Instructor pda-tests price partially client-set | OPEN — instructor route hardening, next phase | HIGH |
+| BV-10 | Instructor pda-tests price partially client-set; disconnected from PDATestConfig | ✅ FIXED (e5848030b) — config ownership + test-centre validated when configId supplied; duration from config.durationMinutes or profile fallback; instructor price capped at platform maxPdaTestPrice ($500); price history (configBasePrice, adjustment, reason) stored in audit; free/complimentary path for price=0 bypasses Stripe; test-centre filter added (state/region/configId); `@ts-nocheck` removed | HIGH |
 | BV-11 | Admin route debits stored balance field, no slot conflict, no eligibility | OPEN — admin hardening, next phase | HIGH |
 | BV-12 | Batch route: no eligibility gate, no rollback on partial failure | OPEN — next phase | MEDIUM |
 | BV-13 | Public bulk PDA creation silently swallowed outside tx | ✅ FIXED — PDA config validated before tx; PDA booking created inside tx atomically | HIGH |
