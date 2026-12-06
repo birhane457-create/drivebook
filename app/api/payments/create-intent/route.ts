@@ -246,9 +246,16 @@ async function handleBookingPaymentIntent(bookingId: string, amount?: number, se
     const paymentAmount = getPayableAmount(booking as any);
 
     // BV-10 fix: complimentary/free booking path — skip Stripe entirely.
-    // This applies when an instructor creates a PDA test at $0 (waived fee).
-    // Attempting to create a Stripe PaymentIntent with amount=0 would be
-    // rejected by Stripe (minimum charge is 50 cents AUD).
+    // This applies when any route creates a booking with price = 0.
+    //
+    // Interaction with the instructor PDA route (app/api/pda-tests):
+    //   Free PDA bookings are created as CONFIRMED + isPaid: true in that route.
+    //   They will be blocked earlier in this function by the `freshBooking.isPaid`
+    //   guard (returns 'already_paid', not 'free'). That is the correct outcome —
+    //   no Stripe call is made and the caller never reaches this guard for those
+    //   bookings. This guard still provides defence-in-depth for any other route
+    //   that creates a PENDING_PAYMENT booking with price = 0 (e.g. misconfigured
+    //   package prices on the client pda-bookings route).
     if (paymentAmount === 0) {
       await prisma.booking.update({
         where: { id: bookingId },
