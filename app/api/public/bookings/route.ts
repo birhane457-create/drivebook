@@ -1,6 +1,7 @@
 ﻿import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { checkProviderEligible } from '@/lib/booking/checkProviderEligible'
+import { validateBookingSubmission } from '@/lib/booking/validateBookingSubmission'
 import { emailService } from '@/lib/services/email'
 import { googleCalendarService } from '@/lib/services/googleCalendar'
 import { calculateTravelTimeToNextBooking } from '@/lib/services/travelTime'
@@ -103,6 +104,26 @@ export async function POST(req: NextRequest) {
       )
     }
     const instructor = eligible.provider
+
+    // ── Shared submission validation (BV-01/02/07/14/15/16) ───────────────────
+    // Durations, working-hours containment, min/max advance, availability
+    // exceptions, buffer/travel gap, and service-area policy (D1-D4) —
+    // one authoritative implementation for every student-facing route.
+    const slotDurationMinutes = Math.round((endTime.getTime() - startTime.getTime()) / 60000)
+    const validation = await validateBookingSubmission({
+      providerId: data.providerId,
+      profile: 'STUDENT_ONLINE',
+      slots: [{ startUtc: startTime, durationMinutes: slotDurationMinutes }],
+      pickupAddress: data.pickupAddress,
+    })
+    if (!validation.ok) {
+      const status = validation.failure.code === 'BUFFER_CONFLICT' ? 409 : 400
+      return NextResponse.json(
+        { error: validation.failure.message, code: validation.failure.code, ...(validation.failure as any) },
+        { status },
+      )
+    }
+    const pickupUnvalidated = validation.warnings.some(w => w.code === 'PICKUP_UNVALIDATED')
 
     // Fetch user email + phone for booking confirmation notification only
     const instructorContact = instructor.userId
@@ -252,7 +273,9 @@ export async function POST(req: NextRequest) {
             providerPayout: commission.providerPayout,
             commissionRate: commission.commissionRate,
             isFirstBooking: commission.isFirstBooking,
-            notes: data.notes,
+            notes: pickupUnvalidated
+              ? [data.notes, '[Pickup address could not be verified — instructor to confirm]'].filter(Boolean).join(' ')
+              : data.notes,
             createdBy: 'customer',
             originalStartTime: startTime,
             travelTimeMinutes: travelTime,

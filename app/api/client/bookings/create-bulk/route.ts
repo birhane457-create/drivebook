@@ -9,6 +9,7 @@ import { paymentService } from '@/lib/services/payment';
 import { notifyBookingRequest, notifyClientBookingConfirmed } from '@/lib/services/notifications';
 import { sendWalletLessonReceipt } from '@/lib/services/receipt-email';
 import { checkProviderEligible } from '@/lib/booking/checkProviderEligible';
+import { validateBookingSubmission } from '@/lib/booking/validateBookingSubmission';
 import { localDateTimeToUTC, resolveTimezone, DEFAULT_TIMEZONE } from '@/lib/utils/timezone';
 import {
   calculatePdaTestPrice,
@@ -219,6 +220,51 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    // ── Shared submission validation (BV-01/02/03) ───────────────────────────
+    // Durations, working-hours containment, min-advance (every slot), availability
+    // exceptions, and buffer/travel gap — one authoritative implementation
+    // (D1-D4). Runs per provider for that provider's cart lessons.
+    const cartSlotsByProvider = new Map<string, Array<{ date: string; time: string; durationMinutes: number; pickupLocation?: string }>>();
+    for (const item of cartItems) {
+      const list = cartSlotsByProvider.get(item.providerId) ?? []
+      list.push({
+        date: item.date,
+        time: item.time,
+        durationMinutes: Math.round(item.duration * 60),
+        pickupLocation: item.pickupLocation,
+      })
+      cartSlotsByProvider.set(item.providerId, list)
+    }
+    const unvalidatedPickups: string[] = []
+    for (const [pid, slots] of cartSlotsByProvider) {
+      const providerSlots = slots.map(({ date, time, durationMinutes }) => ({ date, time, durationMinutes }))
+      if (providerSlots.length === 0) continue
+      // Pickup validation: use the first non-empty pickup among this provider's items
+      const pickup = slots.map(s => s.pickupLocation).find(p => p && p.trim()) ?? null
+      const validation = await validateBookingSubmission({
+        providerId: pid,
+        profile: 'STUDENT_ONLINE',
+        slots: providerSlots,
+        pickupAddress: pickup,
+      })
+      if (!validation.ok) {
+        const f = validation.failure as any
+        const status = f.code === 'BUFFER_CONFLICT' ? 409 : 400
+        return NextResponse.json(
+          {
+            error: f.slot
+              ? `Lesson on ${f.slot.date} at ${f.slot.time}: ${f.message}`
+              : f.message,
+            code: f.code,
+            ...(f.code === 'DURATION_NOT_ALLOWED' ? { allowedDurations: f.allowedDurations } : {}),
+            ...(f.code === 'SHORT_NOTICE' ? { minAdvanceHours: f.minAdvanceHours } : {}),
+          },
+          { status },
+        )
+      }
+      if (validation.warnings.some(w => w.code === 'PICKUP_UNVALIDATED')) unvalidatedPickups.push(pid)
+    }
+
     const priceChanges = cartItems.flatMap(item => {
       const info = eligibilityMap.get(item.providerId)!;
       const currentPrice = parseFloat((info.hourlyRate * item.duration).toFixed(2));
@@ -245,7 +291,12 @@ export async function POST(request: NextRequest) {
     const recalculatedItems = cartItems.map(item => {
       const info = eligibilityMap.get(item.providerId)!;
       const serverPrice = parseFloat((info.hourlyRate * item.duration).toFixed(2));
-      return { ...item, price: serverPrice };
+      return {
+        ...item,
+        price: serverPrice,
+        // D2: pickup geocoding failed — instructor confirms the address later
+        pickupUnvalidated: unvalidatedPickups.includes(item.providerId),
+      };
     });
 
     const resolvedPdaBookings = [];
