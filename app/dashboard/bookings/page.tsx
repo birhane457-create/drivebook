@@ -294,8 +294,6 @@ export default function BookingsPage() {
       showToast('error', 'Failed to complete booking. Please try again.')
     }
   }
-    }
-  
 
   const _doConfirm = async (id: string) => {
     try {
@@ -900,5 +898,9 @@ export default function BookingsPage() {
       )}
     </DashboardPageLayout>
   )
+}
+
+function showToast(arg0: string, arg1: string) {
+  throw new Error('Function not implemented.')
 }
 

@@ -31,8 +31,8 @@ const settingsSchema = z.object({
     saturday:  z.array(z.object({ start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Must be HH:MM'), end: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Must be HH:MM') })).optional(),
     sunday:    z.array(z.object({ start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Must be HH:MM'), end: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Must be HH:MM') })).optional(),
   }).optional(),
-  licenseNumber: z.string().optional(),
-  insuranceNumber: z.string().optional(),
+  licenseNumber: z.string().optional().nullable(),
+  insuranceNumber: z.string().optional().nullable(),
   // New booking slot configuration fields
   allowedDurations: z.array(z.number().min(30).max(180)).min(1).optional(),
   bookingBufferMinutes: z.number().min(10).max(20).optional(),
