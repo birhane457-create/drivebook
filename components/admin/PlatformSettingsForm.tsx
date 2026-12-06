@@ -13,7 +13,8 @@ interface Settings {
   booking: {
     minAdvanceHours: number;
     maxAdvanceDays: number;
-    packageBypassMinAdvance: boolean;
+    defaultAllowedDurations: number[];
+    serviceAreaGraceKm: number;
     maxLessonsPerDayPerInstructor: number;
   };
   notifications: Record<NotifKey, NotifChannel>;
@@ -151,22 +152,38 @@ export default function PlatformSettingsForm() {
               className="w-full border border-border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
             />
           </div>
-          <div className="flex flex-col justify-center">
-            <div className="flex items-start gap-3 p-4 bg-blue-900/20 border border-blue-700/50 rounded-xl">
-              <button
-                type="button"
-                onClick={() => setBooking({ packageBypassMinAdvance: !s.booking.packageBypassMinAdvance })}
-                className={`relative inline-flex h-6 w-11 rounded-full transition-colors shrink-0 mt-0.5 ${s.booking.packageBypassMinAdvance ? 'bg-primary' : 'bg-gray-300'}`}
-              >
-                <span className={`inline-block h-5 w-5 rounded-full bg-card shadow transform transition-transform mt-0.5 ${s.booking.packageBypassMinAdvance ? 'translate-x-5' : 'translate-x-0.5'}`} />
-              </button>
-              <div>
-                <p className="text-sm font-medium text-blue-200">Packages bypass min advance window</p>
-                <p className="text-xs text-blue-700 mt-0.5">
-                  When on, clients buying a full package (6/10/15 lessons) can book the first lesson immediately — prevents second thoughts and bypasses the minimum window. Smart for conversion.
-                </p>
-              </div>
-            </div>
+          <div>
+            <label className="block text-sm font-medium text-foreground mb-1">
+              Default lesson durations (minutes)
+            </label>
+            <input
+              type="text"
+              value={s.booking.defaultAllowedDurations?.join(', ') ?? '60'}
+              onChange={e => setBooking({
+                defaultAllowedDurations: e.target.value
+                  .split(',')
+                  .map(v => parseInt(v.trim(), 10))
+                  .filter(v => Number.isFinite(v) && v >= 15 && v <= 480),
+              })}
+              placeholder="60"
+              className="w-full border border-border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
+            />
+            <p className="text-xs text-muted-foreground/60 mt-1">
+              Platform default for instructors who haven't configured durations. Comma-separated minutes. Default: 60 only.
+            </p>
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-foreground mb-1">
+              Service-area grace (km)
+            </label>
+            <input
+              type="number" min={0} max={50} value={s.booking.serviceAreaGraceKm}
+              onChange={e => setBooking({ serviceAreaGraceKm: parseFloat(e.target.value) || 0 })}
+              className="w-full border border-border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
+            />
+            <p className="text-xs text-muted-foreground/60 mt-1">
+              Permitted extension beyond a provider's configured service radius. Pickups within the grace are allowed and flagged to the instructor; beyond it they are rejected.
+            </p>
           </div>
         </div>
       </div>

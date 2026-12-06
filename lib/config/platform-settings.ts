@@ -1,15 +1,22 @@
 import fs from 'fs';
 import path from 'path';
+import { prisma } from '@/lib/prisma';
 
 export interface NotifChannels { inApp: boolean; email: boolean; sms: boolean; }
 
+export interface BookingSettings {
+  minAdvanceHours: number;
+  maxAdvanceDays: number;
+  /** Platform default lesson durations (minutes) when a provider has not configured allowedDurations. D1: [60] only. */
+  defaultAllowedDurations: number[];
+  /** Permitted service-area extension beyond a provider's configured radius (km). D3: 2 km. */
+  serviceAreaGraceKm: number;
+  /** Daily appointment cap per provider — recorded as unenforced (BV-19); kept for future implementation. */
+  maxAppointmentsPerDayPerProvider: number;
+}
+
 export interface PlatformSettings {
-  booking: {
-    minAdvanceHours: number;
-    maxAdvanceDays: number;
-    packageBypassMinAdvance: boolean;
-    maxAppointmentsPerDayPerProvider: number;
-  };
+  booking: BookingSettings;
   notifications: Record<string, NotifChannels>;
 }
 
@@ -19,7 +26,8 @@ const DEFAULTS: PlatformSettings = {
   booking: {
     minAdvanceHours: 2,
     maxAdvanceDays: 60,
-    packageBypassMinAdvance: true,
+    defaultAllowedDurations: [60],
+    serviceAreaGraceKm: 2,
     maxAppointmentsPerDayPerProvider: 8,
   },
   notifications: {
@@ -57,4 +65,43 @@ export function getNotifChannels(event: string): NotifChannels {
 
 export function getBookingSettings() {
   return getPlatformSettings().booking;
+}
+
+/**
+ * Authoritative booking settings — reads the DB-backed PlatformSettings
+ * (key: 'default', metadata.bookingSettings, written by the admin settings
+ * route) merged over the defaults above. Falls back to the file/sync source
+ * when the DB row is missing or unreadable.
+ *
+ * BV-20 fix: the admin settings route has always persisted to the DB while
+ * getBookingSettings() read the (usually absent) settings-config.json — so
+ * admin edits never reached the booking routes. Booking validation reads
+ * through this function; the sync getBookingSettings() remains for legacy
+ * callers only.
+ */
+export async function getBookingSettingsAsync(): Promise<BookingSettings> {
+  const fileBooking = getPlatformSettings().booking
+  try {
+    const ps = await (prisma as any).platformSettings.findUnique({ where: { key: 'default' } })
+    const stored = ((ps?.metadata as Record<string, any>) ?? {}).bookingSettings
+    if (!stored || typeof stored !== 'object') return fileBooking
+    return {
+      minAdvanceHours: typeof stored.minAdvanceHours === 'number' ? stored.minAdvanceHours : fileBooking.minAdvanceHours,
+      maxAdvanceDays: typeof stored.maxAdvanceDays === 'number' ? stored.maxAdvanceDays : fileBooking.maxAdvanceDays,
+      defaultAllowedDurations:
+        Array.isArray(stored.defaultAllowedDurations) && stored.defaultAllowedDurations.length > 0
+          ? stored.defaultAllowedDurations
+          : fileBooking.defaultAllowedDurations,
+      serviceAreaGraceKm:
+        typeof stored.serviceAreaGraceKm === 'number' ? stored.serviceAreaGraceKm : fileBooking.serviceAreaGraceKm,
+      maxAppointmentsPerDayPerProvider:
+        typeof stored.maxAppointmentsPerDayPerProvider === 'number'
+          ? stored.maxAppointmentsPerDayPerProvider
+          : (typeof stored.maxLessonsPerDayPerInstructor === 'number'
+              ? stored.maxLessonsPerDayPerInstructor
+              : fileBooking.maxAppointmentsPerDayPerProvider),
+    }
+  } catch {
+    return fileBooking
+  }
 }

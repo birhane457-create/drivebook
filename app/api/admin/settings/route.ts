@@ -28,7 +28,8 @@ const schema = z.object({
   booking: z.object({
     minAdvanceHours: z.number().min(0).max(168),
     maxAdvanceDays: z.number().min(1).max(365),
-    packageBypassMinAdvance: z.boolean(),
+    defaultAllowedDurations: z.array(z.number().int().min(15).max(480)).min(1),
+    serviceAreaGraceKm: z.number().min(0).max(50),
     maxLessonsPerDayPerInstructor: z.number().min(1).max(20),
   }),
   notifications: z.object({
@@ -63,7 +64,8 @@ const NOTIFICATION_DEFAULTS = {
 const BOOKING_DEFAULTS = {
   minAdvanceHours: 2,
   maxAdvanceDays: 60,
-  packageBypassMinAdvance: true,
+  defaultAllowedDurations: [60],
+  serviceAreaGraceKm: 2,
   maxLessonsPerDayPerInstructor: 8,
 }
 
@@ -71,8 +73,13 @@ async function readSettings() {
   try {
     const ps = await (prisma as any).platformSettings.findUnique({ where: { key: 'default' } })
     const meta = (ps?.metadata as Record<string, any>) ?? {}
+    const storedBooking = meta.bookingSettings ?? {}
+    // Merge over defaults so rows written before defaultAllowedDurations /
+    // serviceAreaGraceKm existed still expose the full shape, and the removed
+    // packageBypassMinAdvance field is never surfaced (D4 removal).
+    const { packageBypassMinAdvance: _removed, ...storedRest } = storedBooking
     return {
-      booking: meta.bookingSettings ?? BOOKING_DEFAULTS,
+      booking: { ...BOOKING_DEFAULTS, ...storedRest },
       notifications: meta.notificationChannels ?? NOTIFICATION_DEFAULTS,
     }
   } catch {
