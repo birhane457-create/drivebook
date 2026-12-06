@@ -223,7 +223,19 @@ export default function PDATestsPage() {
           testTime:       form.selectedSlot,
           testCentreId:   form.testCentreId || undefined,
           configId:       form.configId || undefined,
-          price: form.price ? parseFloat(form.price) : undefined,
+          // Only send price when it differs from the server-derived base.
+          // Submitting the unchanged discounted price as an override would
+          // appear as an instructor adjustment in the audit record. When no
+          // price is sent, the server uses its own calculation unchanged.
+          price: (() => {
+            if (!form.price) return undefined
+            const entered = parseFloat(form.price)
+            if (isNaN(entered)) return undefined
+            const configBase = selectedConfig?.discountPercent
+              ? parseFloat((selectedConfig.price * (1 - selectedConfig.discountPercent / 100)).toFixed(2))
+              : selectedConfig?.price ?? undefined
+            return configBase !== undefined && entered === configBase ? undefined : entered
+          })(),
           priceAdjustmentReason: form.priceAdjustmentReason.trim() || undefined,
         }),
       })
