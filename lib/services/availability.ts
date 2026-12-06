@@ -1,12 +1,12 @@
 import { prisma } from '../prisma'
 import { addMinutes, format } from 'date-fns'
 
-interface TimeSlot {
+export interface TimeSlot {
   start: string
   end: string
 }
 
-interface WorkingHours {
+export interface WorkingHours {
   [key: string]: TimeSlot[]
 }
 
@@ -77,7 +77,7 @@ export function invalidateAvailabilityCache(providerId: string, dateStr: string)
  * Returns the parsed WorkingHours if valid, or null if malformed.
  * Logs a specific error so the instructor can diagnose the issue.
  */
-function parseWorkingHours(raw: unknown, providerId: string): WorkingHours | null {
+export function parseWorkingHours(raw: unknown, providerId: string): WorkingHours | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     // This should not happen — settings route validates on write, but DB may have legacy data
     console.error(`[Availability] Invalid workingHours structure for instructor ${providerId}:`, typeof raw)
@@ -131,7 +131,7 @@ function parseWorkingHours(raw: unknown, providerId: string): WorkingHours | nul
 // Falls back to Perth (AWST = UTC+8) for instructors who haven't set their timezone.
 import { localDateTimeToUTC, resolveTimezone, timezoneFromState, DEFAULT_TIMEZONE } from '@/lib/utils/timezone'
 
-function parseTimeUTC(hhMm: string, dateStr: string, timezone = DEFAULT_TIMEZONE): Date {
+export function parseTimeUTC(hhMm: string, dateStr: string, timezone = DEFAULT_TIMEZONE): Date {
   return localDateTimeToUTC(dateStr, hhMm, resolveTimezone(timezone))
 }
 
