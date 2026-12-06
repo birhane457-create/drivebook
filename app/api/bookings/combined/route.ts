@@ -3,10 +3,10 @@ import { getServerSession } from 'next-auth/next'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { checkProviderEligible } from '@/lib/booking/checkProviderEligible'
+import { validateBookingSubmission } from '@/lib/booking/validateBookingSubmission'
 import { bookingRateLimit, checkRateLimit, getRateLimitIdentifier } from '@/lib/ratelimit'
 import { z } from 'zod'
 import { localDateTimeToUTC, resolveTimezone } from '@/lib/utils/timezone'
-import { getBookingSettings } from '@/lib/config/platform-settings'
 
 export const dynamic = 'force-dynamic'
 
@@ -129,25 +129,32 @@ export async function POST(req: NextRequest) {
     }
     const instructor = eligible.provider
 
-    // Enforce instructor's minimum advance notice for student-facing bookings.
-    // Apply the stricter of the platform minimum and the instructor's configured minimum,
-    // matching the policy in the bulk booking route and app/api/bookings/route.ts.
+    // ── Shared submission validation (BV-01/02/05-pre) ─────────────────────────
+    // Durations, working-hours containment, min/max advance, availability
+    // exceptions, buffer/travel gap, and service-area policy (D1-D4) —
+    // one authoritative implementation. Replaces the previous inline
+    // min-advance-only check (which also left durations and working hours
+    // unvalidated). The PDA test component is intentionally excluded: the
+    // test happens at a test centre, outside the instructor's working hours.
+    let lessonDurationMinutes = 0
+    let pickupUnvalidated = false
     if (data.lesson) {
-      const lessonStart = new Date(data.lesson.startTime)
-      const platformMinAdvance = getBookingSettings().minAdvanceHours
-      const instructorMinAdvance = Number((instructor as any).minAdvanceHours ?? 2)
-      const effectiveMinAdvance = Math.max(platformMinAdvance, instructorMinAdvance)
-      if (lessonStart.getTime() - Date.now() < effectiveMinAdvance * 60 * 60 * 1000) {
-        const name = (instructor as any).businessName || (instructor as any).name
+      lessonDurationMinutes = data.lesson.duration
+      const validation = await validateBookingSubmission({
+        providerId: data.providerId,
+        profile: 'STUDENT_ONLINE',
+        slots: [{ startUtc: data.lesson.startTime, durationMinutes: lessonDurationMinutes }],
+        pickupAddress: data.lesson.pickupAddress,
+      })
+      if (!validation.ok) {
+        const f = validation.failure as any
+        const status = f.code === 'BUFFER_CONFLICT' ? 409 : 400
         return NextResponse.json(
-          {
-            error: `This slot is too soon to book online. ${name} requires at least ${effectiveMinAdvance} hour${effectiveMinAdvance === 1 ? '' : 's'} notice.`,
-            code: 'SHORT_NOTICE',
-            minAdvanceHours: effectiveMinAdvance,
-          },
-          { status: 400 }
+          { error: f.message, code: f.code, ...(f.code === 'SHORT_NOTICE' ? { minAdvanceHours: f.minAdvanceHours } : {}) },
+          { status },
         )
       }
+      pickupUnvalidated = validation.warnings.some(w => w.code === 'PICKUP_UNVALIDATED')
     }
 
     const bookings: any = {}
@@ -175,7 +182,15 @@ export async function POST(req: NextRequest) {
       }
 
       // Calculate lesson price
-      const lessonPrice = (instructor.hourlyRate || 0) * (data.lesson.duration / 60)
+      const lessonPrice = parseFloat(((instructor.hourlyRate || 0) * (data.lesson.duration / 60)).toFixed(2))
+
+      // BV-05 fix: lock commission rate and hourly rate at booking creation —
+      // payout must never re-fetch live values (parity with public/bulk and
+      // the provider single-booking route).
+      const { getCommissionRate } = await import('@/lib/services/platform-pricing')
+      const commissionRatePct = await getCommissionRate((instructor as any).subscriptionTier ?? 'BASIC')
+      const commissionRate = commissionRatePct / 100
+      const providerPayout = parseFloat((lessonPrice * (1 - commissionRate)).toFixed(2))
 
       const lessonBooking = await prisma.booking.create({
         data: {
@@ -188,10 +203,15 @@ export async function POST(req: NextRequest) {
           endTime,
           duration: data.lesson.duration,
           price: lessonPrice,
+          providerPayout,
+          commissionRate,
+          lockedHourlyRate: instructor.hourlyRate,
           pickupAddress: data.lesson.pickupAddress,
           pickupLatitude: data.lesson.pickupLatitude,
           pickupLongitude: data.lesson.pickupLongitude,
-          notes: data.lesson.notes,
+          notes: pickupUnvalidated
+            ? [data.lesson.notes, '[Pickup address could not be verified — instructor to confirm]'].filter(Boolean).join(' ')
+            : data.lesson.notes,
           status: 'PENDING',
           bookingType: 'LESSON',
           source: 'platform'

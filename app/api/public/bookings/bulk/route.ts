@@ -12,8 +12,8 @@ import { getDisplayName } from '@/lib/utils/account';
 import { calculatePackagePriceDynamic } from '@/lib/config/packages';
 import crypto from 'crypto';
 import { invalidateAvailabilityCache } from '@/lib/services/availability';
+import { validateBookingSubmission } from '@/lib/booking/validateBookingSubmission';
 import { resolveTimezone, timezoneFromState, localDateTimeToUTC } from '@/lib/utils/timezone';
-import { getBookingSettings } from '@/lib/config/platform-settings';
 
 // P0-2 FIX: Define constant here (was missing Ã¢â‚¬â€ caused key.length > undefined to always be false)
 const MAX_IDEMPOTENCY_KEY_LENGTH = 128;
@@ -933,27 +933,88 @@ export async function POST(req: NextRequest) {
       endTime = new Date(startTime.getTime() + firstLessonDurationMinutes * 60 * 1000);
     }
 
-    // PB-SEC-02 FIX: replace approval-queue with instructor-configurable minimum advance notice.
-    // A PENDING booking that accepts payment but webhook rejects is worse than a clean upfront rejection.
-    // Apply the stricter of the platform minimum and the instructor's configured minimum so neither
-    // can be bypassed by the other — matching the policy in app/api/bookings/route.ts.
-    const platformMinAdvance = getBookingSettings().minAdvanceHours;
-    const instructorMinAdvance = Number((instructor as any).minAdvanceHours ?? 2);
-    const minAdvanceHours = Math.max(platformMinAdvance, instructorMinAdvance);
-    const isShortNotice = startTime
-      ? (startTime.getTime() - Date.now()) < minAdvanceHours * 60 * 60 * 1000
-      : false;
+    // ── Shared submission validation (D1-D4, BV-01/02/08/14/15/16) ────────────
+    // One authoritative check for every scheduled slot: duration membership,
+    // working-hours containment, min/max advance (D4: every slot, not just the
+    // first — BV-08), availability exceptions, buffer/travel gap, and the
+    // service-area policy (D2/D3). Short-notice is a hard 400 rejection; the
+    // booking can never be PENDING-short-notice after this point.
+    let isShortNotice = false;
+    let pickupUnvalidated = false;
+    if (hasScheduledSlot) {
+      const validation = await validateBookingSubmission({
+        providerId: resolvedInstructorId,
+        profile: 'STUDENT_ONLINE',
+        slots: data.scheduledBookings!.map(s => ({
+          date: s.date,
+          time: s.time,
+          durationMinutes: s.duration,
+        })),
+        pickupAddress: data.scheduledBookings!.map(s => s.pickupLocation).find(p => p && p.trim()) ?? null,
+      });
+      if (!validation.ok) {
+        const f = validation.failure as any
+        const status = f.code === 'BUFFER_CONFLICT' ? 409 : 400
+        return NextResponse.json(
+          {
+            error: f.slot
+              ? `Lesson on ${f.slot.date} at ${f.slot.time}: ${f.message}`
+              : f.message,
+            code: f.code,
+            ...(f.code === 'SHORT_NOTICE' ? { minAdvanceHours: f.minAdvanceHours } : {}),
+            ...(f.code === 'DURATION_NOT_ALLOWED' ? { allowedDurations: f.allowedDurations } : {}),
+          },
+          { status },
+        )
+      }
+      pickupUnvalidated = validation.warnings.some(w => w.code === 'PICKUP_UNVALIDATED')
+    }
 
-    if (isShortNotice) {
-      const displayName = (instructor as any).businessName || instructor.name;
-      return NextResponse.json(
-        {
-          error: `This slot is too soon to book online. ${displayName} requires at least ${minAdvanceHours} hour${minAdvanceHours === 1 ? '' : 's'} notice. Please contact them directly to arrange a last-minute lesson.`,
-          code: 'SHORT_NOTICE',
-          minAdvanceHours,
-        },
-        { status: 400 }
-      );
+    // ── PDA plan resolved BEFORE the transaction (BV-13 fix) ─────────────────
+    // Previously the PDA config lookup ran after the lesson booking committed
+    // and any failure was silently swallowed — a student who paid for
+    // includeTestPackage could end up with no PDA booking. Resolve the config
+    // and test centre up front (hard 400 when unavailable) and create the PDA
+    // booking inside the same transaction as the lesson booking.
+    let pdaPlan: {
+      configId: string
+      testCentreId: string
+      price: any
+      discountPercent: any
+    } | null = null
+    if (data.includeTestPackage) {
+      const instructor_with_pda = await (prisma.provider.findUnique({
+        where: { id: resolvedInstructorId },
+        select: {
+          pdaConfigs: {
+            where: { isActive: true },
+            include: { testCentres: { include: { testCentre: true } } }
+          }
+        }
+      } as any) as any);
+
+      const pdaConfigs = instructor_with_pda?.pdaConfigs ?? [];
+      if (pdaConfigs.length === 0) {
+        return NextResponse.json(
+          { error: 'This instructor has no active PDA test package configuration. Remove the test package option and try again.' },
+          { status: 400 },
+        );
+      }
+      const pdaConfig = pdaConfigs[0];
+      const firstActiveJoin = pdaConfig.testCentres.find((j: any) => j?.testCentre?.isActive !== false);
+      const testCentre = firstActiveJoin?.testCentre as any;
+      if (!testCentre) {
+        return NextResponse.json(
+          { error: 'No active test centre is linked to this instructor\'s PDA test package. Remove the test package option and try again.' },
+          { status: 400 },
+        );
+      }
+      pdaPlan = {
+        configId: pdaConfig.id,
+        testCentreId: testCentre.id,
+        price: pdaConfig.price,
+        discountPercent: pdaConfig.discountPercent,
+      };
     }
 
     let booking: any;
@@ -1110,7 +1171,11 @@ export async function POST(req: NextRequest) {
             // Payout service uses this stored value, never re-fetches the live rate.
             commissionRate: commissionRateDecimal,
             pickupAddress: data.scheduledBookings?.[0]?.pickupLocation || null,
-            notes: data.scheduledBookings?.[0]?.notes || null,
+            notes: [
+              data.scheduledBookings?.[0]?.notes || null,
+              // D2: pickup geocoding failed — flag for the instructor
+              pickupUnvalidated ? '[Pickup address could not be verified — instructor to confirm]' : null,
+            ].filter(Boolean).join(' ') || null,
             isPackageBooking: data.hours > 1,
             packageHours: data.hours,
             packageHoursRemaining: data.hours - firstLessonDurationHours,
@@ -1129,13 +1194,34 @@ export async function POST(req: NextRequest) {
 
         // AUDIT FIX #14: Validate package booking price is per-lesson rate, not package total
         if (newBooking.isPackageBooking && newBooking.price === newBooking.packageTotalPaid) {
-          logger.error('ðŸš¨ Package price corruption detected', {
+          logger.error('Package price corruption detected', {
             bookingId: newBooking.id,
             price: newBooking.price,
             packageTotalPaid: newBooking.packageTotalPaid,
             expectedPrice: firstLessonPrice,
           });
           throw new Error('INVALID_PACKAGE_PRICE: Booking price should be per-lesson rate, not package total');
+        }
+
+        // BV-13 fix: PDA test booking created INSIDE the transaction, atomically
+        // with the lesson booking. Placeholder date 30 days out; the client
+        // selects the real test date/time later. Failure here rolls back the
+        // whole booking — a paid includeTestPackage can no longer be lost.
+        if (pdaPlan) {
+          await tx.pDATestBooking.create({
+            data: {
+              providerId: resolvedInstructorId,
+              customerId: customerId!,
+              configId: pdaPlan.configId,
+              testCentreId: pdaPlan.testCentreId,
+              testDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+              testTime: 'TBD',
+              price: pdaPlan.price,
+              discountPercent: pdaPlan.discountPercent,
+              status: 'PENDING_PAYMENT',
+              parentBookingId: newBooking.id,
+            },
+          });
         }
 
         // PH5-SCH-30 FIX (continued): Update the claimed key with real bookingId and response.
@@ -1218,56 +1304,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Ã¢â€â‚¬Ã¢â€â‚¬ Create PDA Test Booking if included Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
-    // If user selected "include PDA test package", create PDATestBooking linked to this booking
-    if (data.includeTestPackage) {
-      try {
-        // Get instructor's PDA configs
-        const instructor_with_pda = await (prisma.provider.findUnique({
-          where: { id: resolvedInstructorId },
-          select: {
-            pdaConfigs: {
-              where: { isActive: true },
-              include: { testCentres: { include: { testCentre: true } } }
-            }
-          }
-        } as any) as any);
+    // PDA test booking (when includeTestPackage) is created inside the booking
+    // transaction above, atomically with the lesson booking (BV-13 fix). No
+    // post-transaction PDA creation remains here.
 
-        const pdaConfigs = instructor_with_pda?.pdaConfigs ?? [];
-        if (pdaConfigs.length > 0) {
-          const pdaConfig = pdaConfigs[0]; // Use first active config
-          
-          // Use first active test centre
-          const firstActiveJoin = pdaConfig.testCentres.find((j: any) => j?.testCentre?.isActive !== false);
-          const testCentre = firstActiveJoin?.testCentre as any;
-          if (testCentre) {
-            
-            // Create PDA test booking linked to parent booking
-            const pdaTest = await prisma.pDATestBooking.create({
-              data: {
-                providerId: resolvedInstructorId,
-                customerId: customerId!,
-                configId: pdaConfig.id,
-                testCentreId: testCentre.id,
-                testDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), // 30 days from now (TBD by client)
-                testTime: 'TBD', // Client selects time later
-                price: pdaConfig.price,
-                discountPercent: pdaConfig.discountPercent,
-                status: isShortNotice ? 'PENDING' : 'PENDING_PAYMENT',
-                parentBookingId: booking.id // Link to main booking
-              }
-            });
-            
-            logger.info('PDA test booking created:', { pdaTestId: pdaTest.id, parentBookingId: booking.id });
-          }
-        }
-      } catch (pdaErr) {
-        // Log but don't fail Ã¢â‚¬â€ PDA test booking failure shouldn't cancel the main booking
-        logger.error('Failed to create PDA test booking', {
-          error: pdaErr instanceof Error ? pdaErr.message : String(pdaErr),
-        });
-      }
-    }
 
     // Ã¢â€â‚¬Ã¢â€â‚¬ Send Booking Notification Email to Student Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
     // FIX: Bulk bookings now send email notification (was previously missing)

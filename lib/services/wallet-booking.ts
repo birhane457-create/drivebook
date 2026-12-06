@@ -419,7 +419,11 @@ export async function executeWalletBookingTransaction(
                 // Without this, the raw 15 overflows the column (max 9.9999).
                 commissionRate:    commission.commissionRate.div(100),
                 isFirstBooking:    commission.isFirstBooking,
-                notes:             item.service || null,
+                notes: [
+                  item.service || null,
+                  // D2: pickup geocoding failed — flag for the instructor
+                  (item as any).pickupUnvalidated ? '[Pickup address could not be verified — instructor to confirm]' : null,
+                ].filter(Boolean).join(' ') || null,
                 createdBy:         'customer',
                 originalStartTime: startTime,
                 isPaid:            true,
