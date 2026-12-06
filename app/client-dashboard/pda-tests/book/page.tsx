@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import { useRef, useState, useEffect } from 'react';
 import { useSession } from 'next-auth/react';
@@ -237,7 +237,7 @@ export default function BookPDATestPage() {
             <CheckCircle className="w-16 h-16 mx-auto mb-4 text-green-500" />
             <h2 className="text-2xl font-bold text-foreground mb-2">Booking Confirmed!</h2>
             <p className="text-foreground mb-2">
-              Your PDA test has been booked and your wallet was charged ${successDetails?.price.toFixed(2)}.
+              Your PDA test has been booked and your wallet was charged ${Number(successDetails?.price).toFixed(2)}.
             </p>
             <p className="text-sm text-muted-foreground mb-6">
               Wallet balance remaining: ${successDetails?.remainingBalance.toFixed(2)}
@@ -288,7 +288,7 @@ export default function BookPDATestPage() {
                             {config.discountPercent && config.discountPercent > 0 ? (
                               <div>
                                 <div className="text-xs line-through text-muted-foreground/60">
-                                  ${config.price.toFixed(2)}
+                                  ${Number(config.price).toFixed(2)}
                                 </div>
                                 <div className="font-bold text-green-500">
                                   ${finalPrice.toFixed(2)}
@@ -319,3 +319,4 @@ export default function BookPDATestPage() {
     </div>
   );
 }
+
