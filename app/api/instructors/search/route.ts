@@ -50,6 +50,7 @@ export async function GET(req: NextRequest) {
       where: isAdmin ? {} : {
         approvalStatus: 'APPROVED',
         isActive: true,
+        hourlyRate: { gt: 0 },
         OR: [
           { subscriptionStatus: 'ACTIVE' },
           { subscriptionStatus: 'TRIAL', trialEndsAt: { gt: now } },

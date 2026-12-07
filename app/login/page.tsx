@@ -282,6 +282,17 @@ export default function LoginPage() {
           localStorage.setItem(lastCheckKey, now.toString())
 
           if (deviceData.isNewDevice && role === 'provider') {
+            // Compute the final redirect (onboarding check) BEFORE showing OTP,
+            // so the OTP modal sends the provider to the right place after verification.
+            let postOtpRedirect = redirectTo
+            try {
+              const bizRes = await fetch('/api/business', { cache: 'no-store' })
+              if (bizRes.ok) {
+                const biz = await bizRes.json()
+                if (!biz?.name?.trim()) postOtpRedirect = `${mainDomain}/onboarding?from=register`
+              }
+            } catch { /* non-fatal */ }
+
             // Send OTP to the instructor's email and show the modal
             const otpRes  = await fetch('/api/verifications/otp', {
               method: 'POST',
@@ -292,7 +303,7 @@ export default function LoginPage() {
 
             if (otpData.verificationId) {
               // Hold navigation — OtpModal will navigate when code is confirmed
-              setOtpState({ email, verificationId: otpData.verificationId, redirectTo })
+              setOtpState({ email, verificationId: otpData.verificationId, redirectTo: postOtpRedirect })
               setLoading(false)
               return
             }
@@ -306,16 +317,19 @@ export default function LoginPage() {
       }
 
       // Known device, non-instructor, or OTP unavailable → navigate immediately
-      // New instructors (registered < 10 min ago) go to onboarding first
+      // Check whether this instructor has completed onboarding (has a Business name set).
+      // This is more reliable than a time-window check: it works on any login,
+      // correctly skips providers who already finished, and correctly catches providers
+      // who registered but never completed the wizard.
       let finalRedirect = redirectTo
       if (role === 'provider') {
         try {
-          const profileRes = await fetch('/api/instructor/profile', { cache: 'no-store' })
-          if (profileRes.ok) {
-            const profile = await profileRes.json()
-            const createdAt = profile.createdAt ? new Date(profile.createdAt) : null
-            const isNew = createdAt && (Date.now() - createdAt.getTime()) < 10 * 60 * 1000
-            if (isNew) finalRedirect = `${mainDomain}/onboarding?from=register`
+          const bizRes = await fetch('/api/business', { cache: 'no-store' })
+          if (bizRes.ok) {
+            const biz = await bizRes.json()
+            // A provider without a business name has not completed onboarding
+            const hasCompletedSetup = !!(biz?.name?.trim())
+            if (!hasCompletedSetup) finalRedirect = `${mainDomain}/onboarding?from=register`
           }
         } catch { /* non-fatal — use default redirect */ }
       }
