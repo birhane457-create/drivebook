@@ -115,6 +115,28 @@ export async function PUT(req: NextRequest) {
       );
     }
 
+    // BUG-2 fix: validate with the same constraints as the web settings route.
+    // The mobile route previously passed values straight to the DB, allowing
+    // negative buffers, out-of-range durations and invalid radii.
+    if (body.bookingBufferMinutes !== undefined) {
+      const v = Number(body.bookingBufferMinutes)
+      if (!Number.isInteger(v) || v < 0 || v > 120) {
+        return NextResponse.json({ error: 'bookingBufferMinutes must be 0–120' }, { status: 400 })
+      }
+    }
+    if (body.travelTimeMinutes !== undefined) {
+      const v = Number(body.travelTimeMinutes)
+      if (!Number.isInteger(v) || v < 0 || v > 120) {
+        return NextResponse.json({ error: 'travelTimeMinutes must be 0–120' }, { status: 400 })
+      }
+    }
+    if (body.serviceRadiusKm !== undefined) {
+      const v = Number(body.serviceRadiusKm)
+      if (v < 1 || v > 100) {
+        return NextResponse.json({ error: 'serviceRadiusKm must be 1–100' }, { status: 400 })
+      }
+    }
+
     if (body.allowedDurations && body.allowedDurations.length === 0) {
       return NextResponse.json(
         { error: 'At least one lesson duration must be selected' },
