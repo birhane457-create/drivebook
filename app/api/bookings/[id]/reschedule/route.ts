@@ -80,6 +80,23 @@ export async function PATCH(
       }, { status: 200 })
     }
 
+    // BV-09 fix: validate the new time slot against the instructor's scheduling
+    // rules before delegating to the financial layer. The PROVIDER profile is used
+    // because this is an instructor-authenticated action — it enforces durations,
+    // working-hours containment, availability exceptions, and buffer/travel gap,
+    // but exempts min-advance and service area (PB-SEC-02).
+    const { validateBookingSubmission } = await import('@/lib/booking/validateBookingSubmission')
+    const durationMinutesForValidation = Math.round((newEnd.getTime() - newStart.getTime()) / 60000)
+    const rescheduleValidation = await validateBookingSubmission({
+      providerId: booking.providerId,
+      profile: 'PROVIDER',
+      slots: [{ startUtc: newStart, durationMinutes: durationMinutesForValidation }],
+    })
+    if (!rescheduleValidation.ok) {
+      const f = rescheduleValidation.failure as any
+      return NextResponse.json({ error: f.message, code: f.code }, { status: 400 })
+    }
+
     // Delegate to the shared service (PAY-H-02 FIX: financial invariants enforced there)
     const { rescheduleBooking } = await import('@/lib/services/booking-service')
     const result = await rescheduleBooking(

@@ -103,6 +103,25 @@ export async function PUT(
       });
     }
 
+    // BV-09 fix: validate the new time slot against the instructor's scheduling rules.
+    // Uses STUDENT_ONLINE profile — enforces durations, working hours, min-advance,
+    // availability exceptions, and buffer gap.
+    const { validateBookingSubmission } = await import('@/lib/booking/validateBookingSubmission');
+    const durationMinutesForValidation = Math.round((newEndTime.getTime() - newStartTime.getTime()) / 60000);
+    const rescheduleValidation = await validateBookingSubmission({
+      providerId: booking.providerId,
+      profile: 'STUDENT_ONLINE',
+      slots: [{ startUtc: newStartTime, durationMinutes: durationMinutesForValidation }],
+    });
+    if (!rescheduleValidation.ok) {
+      const f = rescheduleValidation.failure as any;
+      const httpStatus = f.code === 'BUFFER_CONFLICT' ? 409 : 400;
+      return NextResponse.json(
+        { error: f.message, code: f.code, ...(f.code === 'SHORT_NOTICE' ? { minAdvanceHours: f.minAdvanceHours } : {}) },
+        { status: httpStatus },
+      );
+    }
+
     // Delegate all financial logic and atomicity to shared service
     const result = await rescheduleBooking(
       bookingId,
