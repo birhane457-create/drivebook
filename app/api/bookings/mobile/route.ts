@@ -184,9 +184,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Instructor not found' }, { status: 404 });
     }
 
-    // Calculate price
+    // Calculate price — always server-side from instructor's current rate
     const durationMinutes = (end.getTime() - start.getTime()) / (1000 * 60);
-    const price = instructor.hourlyRate * (durationMinutes / 60);
+    const price = parseFloat((instructor.hourlyRate * (durationMinutes / 60)).toFixed(2));
+
+    // BV-06 fix: lock commission rate and hourly rate at booking creation so
+    // payout service and refund attribution always use the rate that was in
+    // effect when the student paid. Matches provider single-booking route.
+    const { getCommissionRate, getPlatformFeeRate } = await import('@/lib/services/platform-pricing');
+    const commissionRatePct = await getCommissionRate((instructor as any).subscriptionTier ?? 'BASIC');
+    const commissionRate = commissionRatePct / 100;
+    const platformFeeRate = await getPlatformFeeRate();
+    const platformFee = parseFloat((price * (platformFeeRate / 100)).toFixed(2));
+    const providerPayout = parseFloat((price * (1 - commissionRate)).toFixed(2));
 
     // WLA-008-B fix (v2): balance check, booking creation, and wallet debit are
     // all performed inside a single $transaction. This prevents two concurrent
@@ -254,6 +264,10 @@ export async function POST(req: NextRequest) {
           pickupAddress: bookingType === 'PDA_TEST' ? testCenterAddress : pickupAddress,
           dropoffAddress: bookingType === 'PDA_TEST' ? testCenterAddress : (dropoffAddress || pickupAddress),
           price,
+          platformFee,
+          providerPayout,
+          commissionRate,
+          lockedHourlyRate: instructor.hourlyRate,
           notes,
           status: bookingStatus,
           isPaid: bookingStatus === 'CONFIRMED',
