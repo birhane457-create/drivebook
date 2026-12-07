@@ -161,204 +161,191 @@ export async function POST(req: NextRequest) {
     let subtotal = 0
     let totalDiscount = 0
 
-    // Create lesson booking if provided
+    // ── Pre-flight conflict checks (fast-fail before opening the transaction) ───
+    // These are advisory — the authoritative checks run again inside the tx.
     if (data.lesson) {
       const startTime = new Date(data.lesson.startTime)
       const endTime = new Date(startTime.getTime() + data.lesson.duration * 60 * 1000)
-
-      // Check for conflicts using availability service
       const { availabilityService } = await import('@/lib/services/availability')
-      const hasConflict = await availabilityService.checkDoubleBooking(
-        data.providerId,
-        startTime,
-        endTime
-      )
-
-      if (hasConflict) {
-        return NextResponse.json(
-          { error: 'Time slot not available - conflict with existing booking' },
-          { status: 409 }
-        )
+      if (await availabilityService.checkDoubleBooking(data.providerId, startTime, endTime)) {
+        return NextResponse.json({ error: 'Time slot not available - conflict with existing booking' }, { status: 409 })
       }
-
-      // Calculate lesson price
-      const lessonPrice = parseFloat(((instructor.hourlyRate || 0) * (data.lesson.duration / 60)).toFixed(2))
-
-      // BV-05 fix: lock commission rate and hourly rate at booking creation —
-      // payout must never re-fetch live values (parity with public/bulk and
-      // the provider single-booking route).
-      const { getCommissionRate } = await import('@/lib/services/platform-pricing')
-      const commissionRatePct = await getCommissionRate((instructor as any).subscriptionTier ?? 'BASIC')
-      const commissionRate = commissionRatePct / 100
-      const providerPayout = parseFloat((lessonPrice * (1 - commissionRate)).toFixed(2))
-
-      const lessonBooking = await prisma.booking.create({
-        data: {
-          providerId: data.providerId,
-          customerId: client.id,
-          customerName: client.name || 'Unknown',
-          customerPhone: client.phone || '',
-          customerEmail: user.email,
-          startTime,
-          endTime,
-          duration: data.lesson.duration,
-          price: lessonPrice,
-          providerPayout,
-          commissionRate,
-          lockedHourlyRate: instructor.hourlyRate,
-          pickupAddress: data.lesson.pickupAddress,
-          pickupLatitude: data.lesson.pickupLatitude,
-          pickupLongitude: data.lesson.pickupLongitude,
-          notes: pickupUnvalidated
-            ? [data.lesson.notes, '[Pickup address could not be verified — instructor to confirm]'].filter(Boolean).join(' ')
-            : data.lesson.notes,
-          status: 'PENDING',
-          bookingType: 'LESSON',
-          source: 'platform'
-        }
-      })
-
-      bookings.lesson = {
-        id: lessonBooking.id,
-        startTime: lessonBooking.startTime,
-        duration: lessonBooking.duration,
-        price: lessonBooking.price,
-        status: lessonBooking.status
-      }
-
-      subtotal += lessonPrice
     }
 
-    // Create PDA test booking if provided
+    // ── Resolve PDA config outside the transaction (read-only) ──────────────────
+    let configRecord: any = null
+    let testDateTime: Date | null = null
+    let testEnd: Date | null = null
+    let pdaPrice = 0
+    let pdaTotalDiscount = 0
+
     if (data.pdaTest) {
-      // Verify PDA config exists and belongs to instructor
-      const config = await prisma.pDATestConfig.findUnique({
+      configRecord = await prisma.pDATestConfig.findUnique({
         where: { id: data.pdaTest.configId },
         include: {
           testCentres: {
-            where: {
-              testCentreId: data.pdaTest.testCentreId
-            }
-          }
-        }
+            where: { testCentreId: data.pdaTest.testCentreId },
+          },
+          testCentre: false,
+        } as any,
       })
 
-      if (!config) {
+      if (!configRecord) {
         return NextResponse.json({ error: 'PDA config not found' }, { status: 404 })
       }
-
-      if (config.providerId !== data.providerId) {
-        return NextResponse.json(
-          { error: 'PDA config does not belong to this instructor' },
-          { status: 403 }
-        )
+      if (configRecord.providerId !== data.providerId) {
+        return NextResponse.json({ error: 'PDA config does not belong to this instructor' }, { status: 403 })
+      }
+      if (configRecord.testCentres.length === 0) {
+        return NextResponse.json({ error: 'Test centre not available for this config' }, { status: 404 })
       }
 
-      if (config.testCentres.length === 0) {
-        return NextResponse.json(
-          { error: 'Test centre not available for this config' },
-          { status: 404 }
-        )
-      }
-
-      // Parse test date and time
-      const testDateTime = localDateTimeToUTC(
-        data.pdaTest.testDate,
-        data.pdaTest.testTime,
-        resolveTimezone(instructor.timezone),
-      )
-
-      // Verify test date is in the future
+      testDateTime = localDateTimeToUTC(data.pdaTest.testDate, data.pdaTest.testTime, resolveTimezone(instructor.timezone))
       if (testDateTime < new Date()) {
-        return NextResponse.json(
-          { error: 'Test date must be in the future' },
-          { status: 400 }
-        )
+        return NextResponse.json({ error: 'Test date must be in the future' }, { status: 400 })
       }
+      testEnd = new Date(testDateTime.getTime() + configRecord.durationMinutes * 60 * 1000)
 
-      // Check for conflicts with other PDA bookings
-      const testStart = testDateTime
-      const testEnd = new Date(testStart.getTime() + config.durationMinutes * 60 * 1000)
-
-      const conflict = await prisma.pDATestBooking.findFirst({
-        where: {
-          providerId: data.providerId,
-          testCentreId: data.pdaTest.testCentreId,
-          testDate: {
-            gte: testDateTime,
-            lt: localDateTimeToUTC(
-              (() => {
-                const next = new Date(`${data.pdaTest.testDate}T12:00:00Z`)
-                next.setUTCDate(next.getUTCDate() + 1)
-                return next.toISOString().slice(0, 10)
-              })(),
-              '00:00',
-              resolveTimezone(instructor.timezone),
-            ),
-          },
-          status: { in: ['PENDING', 'CONFIRMED'] }
-        },
-        include: {
-          config: { select: { durationMinutes: true } }
-        }
-      })
-
-      if (conflict && conflict.testTime) {
-        const conflictStart = new Date(testStart.toDateString() + ' ' + conflict.testTime)
-        const conflictEnd = new Date(
-          conflictStart.getTime() + (conflict.config?.durationMinutes || 180) * 60 * 1000
-        )
-
-        if (
-          (testStart >= conflictStart && testStart < conflictEnd) ||
-          (testEnd > conflictStart && testEnd <= conflictEnd) ||
-          (testStart <= conflictStart && testEnd >= conflictEnd)
-        ) {
-          return NextResponse.json(
-            { error: 'This PDA test time slot is not available' },
-            { status: 409 }
-          )
-        }
+      pdaPrice = Number(configRecord.price)
+      if (configRecord.discountPercent) {
+        const discounted = pdaPrice * (1 - Number(configRecord.discountPercent) / 100)
+        pdaTotalDiscount = pdaPrice - discounted
+        pdaPrice = discounted
       }
-
-      // Calculate PDA price with discount
-      let pdaPrice = Number(config.price)
-      if (config.discountPercent) {
-        pdaPrice = Number(config.price) * (1 - Number(config.discountPercent) / 100)
-        totalDiscount += Number(config.price) - pdaPrice
-      }
-
-      const pdaBooking = await prisma.pDATestBooking.create({
-        data: {
-          providerId: data.providerId,
-          customerId: client.id,
-          configId: data.pdaTest.configId,
-          testCentreId: data.pdaTest.testCentreId,
-          testDate: testDateTime,
-          testTime: data.pdaTest.testTime,
-          price: pdaPrice,
-          discountPercent: config.discountPercent,
-          status: 'PENDING_PAYMENT'
-        },
-        include: {
-          testCentre: true
-        }
-      })
-
-      bookings.pdaTest = {
-        id: pdaBooking.id,
-        configName: config.name,
-        testCentre: pdaBooking.testCentre.name,
-        testDate: pdaBooking.testDate,
-        testTime: pdaBooking.testTime,
-        price: pdaBooking.price,
-        discountPercent: pdaBooking.discountPercent,
-        includes: config.includes,
-        status: pdaBooking.status
-      }
-
-      subtotal += pdaPrice
     }
+
+    // ── Atomic transaction: both creates or neither ──────────────────────────────
+    // BV-04 fix: lesson and PDA bookings are created inside a single $transaction.
+    // If PDA creation fails (e.g. slot conflict or constraint violation) the lesson
+    // is rolled back — no partial state.
+    await prisma.$transaction(async (tx) => {
+      // Lesson create
+      if (data.lesson) {
+        const startTime = new Date(data.lesson.startTime)
+        const endTime = new Date(startTime.getTime() + data.lesson.duration * 60 * 1000)
+
+        // Authoritative slot conflict check inside the transaction
+        const slotConflict = await tx.booking.findFirst({
+          where: {
+            providerId: data.providerId,
+            status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
+            OR: [
+              { startTime: { lte: startTime }, endTime: { gt: startTime } },
+              { startTime: { lt: endTime }, endTime: { gte: endTime } },
+              { startTime: { gte: startTime }, endTime: { lte: endTime } },
+            ],
+          },
+          select: { id: true },
+        })
+        if (slotConflict) throw Object.assign(new Error('LESSON_SLOT_TAKEN'), { code: 'LESSON_SLOT_TAKEN' })
+
+        const lessonPrice = parseFloat(((instructor.hourlyRate || 0) * (data.lesson.duration / 60)).toFixed(2))
+        const { getCommissionRate } = await import('@/lib/services/platform-pricing')
+        const commissionRatePct = await getCommissionRate((instructor as any).subscriptionTier ?? 'BASIC')
+        const commissionRate = commissionRatePct / 100
+        const providerPayout = parseFloat((lessonPrice * (1 - commissionRate)).toFixed(2))
+
+        const lessonBooking = await tx.booking.create({
+          data: {
+            providerId: data.providerId,
+            customerId: client.id,
+            customerName: client.name || 'Unknown',
+            customerPhone: client.phone || '',
+            customerEmail: user.email,
+            startTime,
+            endTime,
+            duration: data.lesson.duration,
+            price: lessonPrice,
+            providerPayout,
+            commissionRate,
+            lockedHourlyRate: instructor.hourlyRate,
+            pickupAddress: data.lesson.pickupAddress,
+            pickupLatitude: data.lesson.pickupLatitude,
+            pickupLongitude: data.lesson.pickupLongitude,
+            notes: pickupUnvalidated
+              ? [data.lesson.notes, '[Pickup address could not be verified — instructor to confirm]'].filter(Boolean).join(' ')
+              : data.lesson.notes,
+            status: 'PENDING',
+            bookingType: 'LESSON',
+            source: 'platform',
+          },
+        })
+
+        bookings.lesson = {
+          id: lessonBooking.id,
+          startTime: lessonBooking.startTime,
+          duration: lessonBooking.duration,
+          price: lessonBooking.price,
+          status: lessonBooking.status,
+        }
+        subtotal += lessonPrice
+      }
+
+      // PDA test create
+      if (data.pdaTest && configRecord && testDateTime && testEnd) {
+        // Authoritative PDA slot conflict check inside the transaction
+        const pdaConflict = await tx.pDATestBooking.findFirst({
+          where: {
+            providerId: data.providerId,
+            testCentreId: data.pdaTest.testCentreId,
+            testDate: {
+              gte: localDateTimeToUTC(data.pdaTest.testDate, '00:00', resolveTimezone(instructor.timezone)),
+              lt:  localDateTimeToUTC(
+                (() => {
+                  const next = new Date(`${data.pdaTest.testDate}T12:00:00Z`)
+                  next.setUTCDate(next.getUTCDate() + 1)
+                  return next.toISOString().slice(0, 10)
+                })(),
+                '00:00',
+                resolveTimezone(instructor.timezone),
+              ),
+            },
+            status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
+          },
+          include: { config: { select: { durationMinutes: true } } },
+        })
+        if (pdaConflict?.testTime) {
+          const conflictStart = localDateTimeToUTC(
+            data.pdaTest.testDate,
+            pdaConflict.testTime.padStart(5, '0'),
+            resolveTimezone(instructor.timezone),
+          )
+          const conflictEnd = new Date(conflictStart.getTime() + (pdaConflict.config?.durationMinutes || 180) * 60 * 1000)
+          if (testDateTime < conflictEnd && testEnd > conflictStart) {
+            throw Object.assign(new Error('PDA_SLOT_TAKEN'), { code: 'PDA_SLOT_TAKEN' })
+          }
+        }
+
+        const pdaBooking = await tx.pDATestBooking.create({
+          data: {
+            providerId: data.providerId,
+            customerId: client.id,
+            configId: data.pdaTest.configId,
+            testCentreId: data.pdaTest.testCentreId,
+            testDate: testDateTime,
+            testTime: data.pdaTest.testTime,
+            price: pdaPrice,
+            discountPercent: configRecord.discountPercent,
+            status: 'PENDING_PAYMENT',
+          },
+          include: { testCentre: true },
+        })
+
+        bookings.pdaTest = {
+          id: pdaBooking.id,
+          configName: configRecord.name,
+          testCentre: pdaBooking.testCentre.name,
+          testDate: pdaBooking.testDate,
+          testTime: pdaBooking.testTime,
+          price: pdaBooking.price,
+          discountPercent: pdaBooking.discountPercent,
+          includes: configRecord.includes,
+          status: pdaBooking.status,
+        }
+        subtotal += pdaPrice
+        totalDiscount += pdaTotalDiscount
+      }
+    })
 
     const total = subtotal - totalDiscount
 
