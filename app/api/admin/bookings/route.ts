@@ -8,6 +8,11 @@ import { resolveTimezone, timezoneFromState, DEFAULT_TIMEZONE } from '@/lib/util
 import { requirePermission } from '@/lib/auth/requireRole';
 import { PERM } from '@/lib/rbac/permissions';
 import { validateStateTransition } from '@/lib/services/booking-state-machine';
+import { checkProviderEligible } from '@/lib/booking/checkProviderEligible';
+import { computeWalletBalanceDecimal } from '@/lib/services/wallet-booking';
+import { withSerializableRetry } from '@/lib/utils/transaction-retry';
+import { recordBookingPayment } from '@/lib/services/ledger-operations';
+import { Prisma } from '@prisma/client';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,7 +20,7 @@ async function getAdminSession() {
   return getServerSession(authOptions);
 }
 
-// GET â€” list all bookings with filters
+// GET — list all bookings with filters
 export async function GET(req: NextRequest) {
   const session = await getAdminSession();
   const deny = await requirePermission(session, PERM.OPERATIONS_BOOKINGS_VIEW);
@@ -38,7 +43,6 @@ export async function GET(req: NextRequest) {
       if (from) where.startTime.gte = new Date(from)
       if (to) where.startTime.lte = new Date(to + 'T23:59:59')
     }
-    // Push search into Prisma where â€” avoids the 200-row cap miss
     if (search) {
       where.OR = [
         { customerName: { contains: search, mode: 'insensitive' } },
@@ -49,7 +53,6 @@ export async function GET(req: NextRequest) {
       ]
     }
 
-    // Get total count for pagination
     const total = await prisma.booking.count({ where })
 
     const bookings = await prisma.booking.findMany({
@@ -68,11 +71,7 @@ export async function GET(req: NextRequest) {
       },
     }) as any[]
 
-    const filtered = bookings // search already applied in DB
-
     const now = new Date();
-    // C-11 fix: stats use full-DB counts, not .filter() on the page slice.
-    // The old approach gave wrong counts on page 2+.
     const [confirmedCount, pendingCount, completedCount, cancelledCount, noShowCount, endedConfirmedCount] = await Promise.all([
       prisma.booking.count({ where: { ...where, status: 'CONFIRMED' } }),
       prisma.booking.count({ where: { ...where, status: 'PENDING' } }),
@@ -92,7 +91,7 @@ export async function GET(req: NextRequest) {
     };
 
     return NextResponse.json({
-      bookings: filtered,
+      bookings,
       stats,
       pagination: {
         page,
@@ -108,7 +107,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-// PATCH â€” update booking status (mark complete, no-show, etc.)
+// PATCH — update booking status (mark complete, no-show, etc.)
 export async function PATCH(req: NextRequest) {
   const session = await getAdminSession();
   const deny = await requirePermission(session, PERM.OPERATIONS_BOOKINGS_CANCEL);
@@ -122,21 +121,19 @@ export async function PATCH(req: NextRequest) {
     const allowed = ['CONFIRMED', 'COMPLETED', 'CANCELLED', 'NO_SHOW', 'PENDING'];
     if (!allowed.includes(status)) return NextResponse.json({ error: 'Invalid status' }, { status: 400 });
 
-    // FIX #4: Validate state transition before update
-    const currentBooking = await prisma.booking.findUnique({ 
+    const currentBooking = await prisma.booking.findUnique({
       where: { id: bookingId },
-      select: { status: true }
+      select: { status: true },
     });
-    
+
     if (currentBooking) {
       const transitionResult = validateStateTransition(
         currentBooking.status as any,
         status as any,
-        { isAdmin: true, allowAdminOverride: true }
+        { isAdmin: true, allowAdminOverride: true },
       );
-      
       if (!transitionResult.valid) {
-        return NextResponse.json({ 
+        return NextResponse.json({
           error: transitionResult.error,
           requiresOverride: transitionResult.requiresAdminOverride,
         }, { status: 422 });
@@ -149,15 +146,12 @@ export async function PATCH(req: NextRequest) {
       select: { id: true, status: true, transactions: { select: { id: true } } },
     });
 
-    // If marking NO_SHOW, store party on the booking AND tag the transaction description
     if (status === 'NO_SHOW' && noShowParty) {
-      // Write to proper field
       await (prisma as any).booking.update({
         where: { id: bookingId },
         data: { noShowParty },
       });
 
-      // Also tag transaction description for backward compat with payouts dispute detection
       const txnId = (booking as any).transactions?.[0]?.id;
       if (txnId) {
         const partyLabel = noShowParty === 'provider' ? 'INSTRUCTOR_NO_SHOW'
@@ -170,7 +164,6 @@ export async function PATCH(req: NextRequest) {
       }
     }
 
-    // AuditLog â€” every admin booking status change is recorded
     await prisma.auditLog.create({
       data: {
         action: status === 'COMPLETED' ? 'BOOKING_COMPLETED'
@@ -193,10 +186,24 @@ export async function PATCH(req: NextRequest) {
   }
 }
 
-// POST â€” admin creates a booking on behalf of a client
+// POST — admin creates a booking on behalf of a client
+//
+// Admin bypass profile (BV-11 policy decisions):
+//   BYPASS: acceptingBookings, minAdvanceHours, service area, working hours, durations
+//   HARD BLOCK: approvalStatus, isActive, subscription validity, document expiry
+//
+// Financial integrity:
+//   - Balance re-read as ledger aggregate inside SERIALIZABLE isolation (BV-11-A)
+//   - Slot conflict checked inside same transaction (BV-11-B)
+//   - WalletTransaction created with deterministic idempotency key (BV-11-F)
+//   - AuditLog written inside transaction — atomic with booking creation (BV-11-D)
+//   - FinancialLedger record written after commit (BV-11-G)
 export async function POST(req: NextRequest) {
   const session = await getAdminSession();
-  const deny = await requirePermission(session, PERM.OPERATIONS_BOOKINGS_VIEW);
+  // BV-11-E fix: POST is a write action — use CANCEL permission (write-level),
+  // not VIEW (read-level). A dedicated BOOKINGS_CREATE permission can be added
+  // when RBAC is next extended.
+  const deny = await requirePermission(session, PERM.OPERATIONS_BOOKINGS_CANCEL);
   if (deny) return deny;
 
   try {
@@ -208,18 +215,37 @@ export async function POST(req: NextRequest) {
 
     const newStart = new Date(startTime);
     const newEnd = new Date(endTime);
+    if (isNaN(newStart.getTime()) || isNaN(newEnd.getTime()) || newEnd <= newStart) {
+      return NextResponse.json({ error: 'Invalid startTime or endTime' }, { status: 400 });
+    }
 
-    const [client, instructor] = await Promise.all([
-      prisma.customer.findUnique({ where: { id: customerId }, select: { id: true, name: true, phone: true, userId: true, email: true } }),
-      prisma.provider.findUnique({ where: { id: providerId }, select: { id: true, name: true, hourlyRate: true, subscriptionTier: true, timezone: true, state: true } }),
-    ]);
-
+    const client = await prisma.customer.findUnique({
+      where: { id: customerId },
+      select: { id: true, name: true, phone: true, userId: true, email: true },
+    });
     if (!client) return NextResponse.json({ error: 'Client not found' }, { status: 404 });
-    if (!instructor) return NextResponse.json({ error: 'Instructor not found' }, { status: 404 });
     if (!client.userId) return NextResponse.json({ error: 'Client has no DriveBook account' }, { status: 422 });
 
+    // BV-11-C fix: provider eligibility — hard blocks only; admin bypasses pause/advance/area.
+    const eligibility = await checkProviderEligible(providerId, prisma);
+    if (!eligibility.allowed) {
+      // Always block hard-compliance failures (approval, active flag, subscription, documents).
+      // acceptingBookings (INSTRUCTOR_PAUSED) is explicitly bypassed for admin.
+      if (eligibility.code !== 'INSTRUCTOR_PAUSED') {
+        return NextResponse.json(
+          { error: eligibility.error, code: eligibility.code },
+          { status: eligibility.status },
+        );
+      }
+    }
+
+    const instructor = await prisma.provider.findUnique({
+      where: { id: providerId },
+      select: { id: true, name: true, hourlyRate: true, subscriptionTier: true, timezone: true, state: true },
+    });
+    if (!instructor) return NextResponse.json({ error: 'Instructor not found' }, { status: 404 });
+
     const durationHours = (newEnd.getTime() - newStart.getTime()) / (1000 * 60 * 60);
-    // Always calculate server-side â€” never accept client-supplied price
     const lessonPrice = parseFloat((instructor.hourlyRate * durationHours).toFixed(2));
     const { getPlatformFeeRate } = await import('@/lib/services/platform-pricing');
     const platformFeeRate = await getPlatformFeeRate();
@@ -228,83 +254,155 @@ export async function POST(req: NextRequest) {
     const commissionRate = commissionRatePct / 100;
     const providerPayout = parseFloat((lessonPrice * (1 - commissionRate)).toFixed(2));
 
-    // FIX #3: Balance check moved INSIDE transaction (prevents TOCTOU race)
-    // Previously: check outside transaction → two concurrent bookings could overdraw
-    // Now: query + validate + deduct all atomic inside single transaction
-    const booking = await prisma.$transaction(async (tx) => {
-      const wallet = await tx.clientWallet.findUnique({ 
-        where: { userId: client.userId! },
-        select: { id: true, balance: true }
+    const adminBookingTz = instructor.timezone
+      ? resolveTimezone(instructor.timezone)
+      : timezoneFromState(instructor.state) || DEFAULT_TIMEZONE;
+
+    // BV-11-A/B/D/F fix: SERIALIZABLE transaction — balance from ledger aggregate, slot
+    // conflict check, booking create, wallet debit, and audit all atomic.
+    const booking = await withSerializableRetry(
+      () => prisma.$transaction(async (tx) => {
+        // BV-11-B: slot conflict check inside the transaction (TOCTOU-safe)
+        const slotConflict = await tx.booking.findFirst({
+          where: {
+            providerId,
+            status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
+            OR: [
+              { startTime: { lte: newStart }, endTime: { gt: newStart } },
+              { startTime: { lt: newEnd }, endTime: { gte: newEnd } },
+              { startTime: { gte: newStart }, endTime: { lte: newEnd } },
+            ],
+          },
+          select: { id: true },
+        });
+        if (slotConflict) {
+          throw Object.assign(new Error('SLOT_CONFLICT'), {
+            code: 'SLOT_CONFLICT',
+            conflictingBookingId: slotConflict.id,
+          });
+        }
+
+        // BV-11-A: re-read ledger aggregate inside the transaction — never trust the
+        // stored clientWallet.balance field, which can drift from the true balance.
+        const walletWithTxns = await tx.clientWallet.findUnique({
+          where: { userId: client.userId! },
+          include: { transactions: { where: { status: 'CONFIRMED' } } },
+        });
+        if (!walletWithTxns) {
+          throw Object.assign(new Error('Wallet not found'), { code: 'WALLET_NOT_FOUND' });
+        }
+        const ledgerBalance = computeWalletBalanceDecimal(walletWithTxns.transactions, new Date());
+        const requiredAmount = new Prisma.Decimal(lessonPrice.toFixed(2));
+        if (ledgerBalance.lessThan(requiredAmount)) {
+          throw Object.assign(
+            new Error(`Insufficient balance. Client has $${ledgerBalance.toFixed(2)}, needs $${requiredAmount.toFixed(2)}`),
+            { code: 'INSUFFICIENT_BALANCE', balance: ledgerBalance.toNumber(), required: lessonPrice },
+          );
+        }
+
+        const newBooking = await tx.booking.create({
+          data: {
+            providerId,
+            customerId,
+            customerName: client.name,
+            customerPhone: client.phone,
+            startTime: newStart,
+            endTime: newEnd,
+            duration: durationHours * 60,
+            price: lessonPrice,
+            platformFee,
+            providerPayout,
+            commissionRate,
+            lockedHourlyRate: instructor.hourlyRate,
+            isPaid: true,
+            paidAt: new Date(),
+            notes: notes || 'Booked by admin',
+            status: 'CONFIRMED',
+            createdBy: 'admin',
+            originalStartTime: newStart,
+          } as any,
+        });
+
+        await tx.clientWallet.update({
+          where: { id: walletWithTxns.id },
+          data: { balance: { decrement: lessonPrice } },
+        });
+
+        await tx.walletTransaction.create({
+          data: {
+            walletId: walletWithTxns.id,
+            type: 'DEBIT',
+            amount: lessonPrice,
+            description: `Lesson booking (admin) — ${newStart.toLocaleDateString('en-AU', { timeZone: adminBookingTz })}`,
+            status: 'CONFIRMED',
+            // BV-11-F: deterministic idempotency key prevents duplicate debits on retry
+            idempotencyKey: `admin-booking-debit-${newBooking.id}`,
+          } as any,
+        });
+
+        // BV-11-D: audit log inside the transaction — if this fails, the booking
+        // rolls back. Admin-created bookings must always have an audit trail.
+        await tx.auditLog.create({
+          data: {
+            action: 'BOOKING_CREATED',
+            actorId: session!.user!.id!,
+            actorRole: 'ADMIN',
+            targetType: 'BOOKING',
+            targetId: newBooking.id,
+            success: true,
+            metadata: {
+              customerId,
+              providerId,
+              price: lessonPrice,
+              durationHours,
+              createdBy: 'admin',
+              ledgerBalanceBefore: ledgerBalance.toNumber(),
+            },
+          },
+        });
+
+        return newBooking;
+      }, { isolationLevel: 'Serializable', maxWait: 5000, timeout: 15000 }),
+      { operationName: 'admin-create-booking' },
+    );
+
+    // BV-11-G: FinancialLedger record — written after commit, matching provider single-booking.
+    // Idempotent via idempotencyKey — safe on retry.
+    try {
+      const bPrice  = Number(booking.price ?? 0);
+      const bPayout = Number(booking.providerPayout ?? 0);
+      const ledgerFee = parseFloat((bPrice - bPayout).toFixed(2));
+      await recordBookingPayment({
+        bookingId: booking.id,
+        userId: client.userId!,
+        providerId,
+        totalAmount: booking.price,
+        platformFee: ledgerFee,
+        providerPayout: booking.providerPayout ?? 0,
+        createdBy: session!.user!.id!,
       });
-      
-      if (!wallet) {
-        throw Object.assign(new Error('Wallet not found'), { code: 'WALLET_NOT_FOUND' });
-      }
-
-      // Re-check balance INSIDE transaction (authoritative check)
-      const balance = Number(wallet.balance);
-      if (balance < lessonPrice) {
-        throw Object.assign(
-          new Error(`Insufficient balance. Client has $${balance.toFixed(2)}, needs $${lessonPrice.toFixed(2)}`),
-          { code: 'INSUFFICIENT_BALANCE', balance, required: lessonPrice }
-        );
-      }
-
-      // Now safe to deduct
-      // Deduct from stored balance field
-      await tx.clientWallet.update({
-        where: { id: wallet.id },
-        data: { balance: { decrement: lessonPrice } },
+    } catch (ledgerErr) {
+      console.error('[CRITICAL] Admin booking: FinancialLedger write failed after commit', {
+        bookingId: booking.id,
+        error: ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr),
       });
-
-      const adminBookingTz = instructor?.timezone
-        ? resolveTimezone(instructor.timezone)
-        : timezoneFromState(instructor?.state);
-
-      await tx.walletTransaction.create({
-        data: {
-          walletId: wallet.id,
-          type: 'DEBIT',
-          amount: lessonPrice,
-          description: `Lesson booking (admin) â€” ${newStart.toLocaleDateString('en-AU', { timeZone: adminBookingTz })}`,
-          status: 'CONFIRMED',
-        },
-      });
-
-      const newBooking = await tx.booking.create({
-        data: {
-          providerId,
-          customerId,
-          customerName: client.name,
-          customerPhone: client.phone,
-          startTime: newStart,
-          endTime: newEnd,
-          duration: durationHours * 60,
-          price: lessonPrice,
-          platformFee,
-          providerPayout,
-          commissionRate,
-          isPaid: true,
-          paidAt: new Date(),
-          notes: notes || `Booked by admin`,
-          status: 'CONFIRMED',
-          createdBy: 'admin',
-          originalStartTime: newStart,
-        } as any,
-      });
-
-      return newBooking;
-    });
+      // Booking is committed — do not roll back. Alert for manual reconciliation.
+    }
 
     return NextResponse.json({ success: true, booking }, { status: 201 });
   } catch (error: any) {
     console.error('Admin create booking error:', error);
-    
-    // FIX #3: Handle specific transaction error codes
+
+    if (error?.code === 'SLOT_CONFLICT') {
+      return NextResponse.json({
+        error: 'This time slot is already booked for this instructor.',
+        code: 'SLOT_CONFLICT',
+        conflictingBookingId: error.conflictingBookingId,
+      }, { status: 409 });
+    }
     if (error?.code === 'WALLET_NOT_FOUND') {
       return NextResponse.json({ error: 'Client wallet not found' }, { status: 404 });
     }
-    
     if (error?.code === 'INSUFFICIENT_BALANCE') {
       return NextResponse.json({
         error: error.message,
@@ -313,7 +411,7 @@ export async function POST(req: NextRequest) {
         required: error.required,
       }, { status: 422 });
     }
-    
+
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }
