@@ -12,32 +12,81 @@ Everything is grouped by feature domain. Each entry shows: page → API route �
 
 **What it does:** Learner searches for instructors, selects a slot, pays, gets SMS confirmation.
 
+### Booking creation entry points
+
+| Route | Actor | Profile | Notes |
+|-------|-------|---------|-------|
+| `app/api/public/bookings/route.ts` | Public (student) | STUDENT_ONLINE | Single lesson, public flow |
+| `app/api/public/bookings/bulk/route.ts` | Public (student/voice) | STUDENT_ONLINE | Package purchase + slot scheduling; voice AI primary entry point |
+| `app/api/bookings/combined/route.ts` | Authenticated client | STUDENT_ONLINE | Lesson + PDA test, atomic `$transaction` (BV-04) |
+| `app/api/client/bookings/create-bulk/route.ts` | Authenticated client | STUDENT_ONLINE | Wallet bulk booking (SERIALIZABLE, `executeWalletBookingTransaction`) |
+| `app/api/bookings/route.ts` | Authenticated instructor | PROVIDER | Instructor books for own client; min-advance exempt (PB-SEC-02) |
+| `app/api/bookings/batch/route.ts` | Authenticated instructor | PROVIDER | Multi-client batch; partial failure intentional; document-expiry gate |
+| `app/api/bookings/offline/route.ts` | Authenticated instructor | OFFLINE | Cash/back-entry; no scheduling validation by design |
+| `app/api/bookings/mobile/route.ts` | Instructor JWT | PROVIDER | Mobile app; stores `lockedHourlyRate`, `commissionRate` (BV-06) |
+| `app/api/admin/bookings/route.ts` (POST) | Admin | ADMIN | Bypasses pause/advance/area; enforces eligibility hard blocks; SERIALIZABLE + ledger-aggregate balance |
+
+### Shared validation and services
+
+| File | Purpose |
+|------|---------|
+| `lib/booking/validateBookingSubmission.ts` | Authoritative pre-flight validator for all student/instructor routes. Enforces D1–D4 (allowedDurations, working hours, min-advance, service area) according to the calling profile. |
+| `lib/booking/checkProviderEligible.ts` | Provider eligibility gate: approval, active flag, subscription, acceptingBookings, document expiry |
+| `lib/services/availability.ts` | Slot generation and `checkDoubleBooking`. Uses instructor-local timezone for weekday and day-window queries (BV-17). |
+| `lib/services/wallet-booking.ts` | SERIALIZABLE wallet bulk executor (`executeWalletBookingTransaction`) |
+| `lib/services/booking-service.ts` | Lifecycle transitions: reschedule (all financial invariants + slot conflict), cancel, check-in/out |
+| `lib/config/platform-settings.ts` | `getBookingSettingsAsync()` — DB-backed booking config (admin-editable). Fields: `minAdvanceHours`, `maxAdvanceDays`, `defaultAllowedDurations` ([60]), `serviceAreaGraceKm` (2), `maxPdaTestPrice` (500) |
+
+### Reschedule routes
+
+All three reschedule routes call `validateBookingSubmission` before the financial layer (BV-09):
+
+| Route | Actor | Profile |
+|-------|-------|---------|
+| `app/api/bookings/[id]/reschedule/route.ts` | Instructor PATCH | PROVIDER (min-advance exempt) |
+| `app/api/client/bookings/[id]/reschedule/route.ts` | Client PUT | STUDENT_ONLINE |
+| `app/api/public/bookings/[id]/reschedule/route.ts` | Public POST | STUDENT_ONLINE; time derived from instructor timezone (server-local TZ bug fixed) |
+
+### PDA test booking
+
+| Route | Actor | Notes |
+|-------|-------|-------|
+| `app/api/pda-tests/route.ts` | Instructor POST | Config-based or standalone; server-authoritative price from config; instructor adjustment allowed (capped at platform `maxPdaTestPrice`); adjustment reason required; booking + audit atomic; free bookings confirmed immediately |
+| `app/api/pda-bookings/route.ts` | Client POST | Config required; price from config (no client override); centre must be linked to config |
+| `app/api/test-centres/route.ts` | Public GET | Filter by `?state=`, `?region=`, `?configId=` |
+
+### Zero-price (free/complimentary) bookings
+`POST /api/payments/create-intent` checks `getPayableAmount(booking) === 0` before calling Stripe. Free bookings (from `pda-tests` with `price: 0`) are created as `CONFIRMED + isPaid: true` and are blocked by the `freshBooking.isPaid` guard in `create-intent`, which is the correct path.
+
+### Key Booking fields (financial integrity)
+Every confirmed booking must store:
+- `price` — lesson price at booking time (server-calculated)
+- `lockedHourlyRate` — instructor rate at booking time (immutable)
+- `commissionRate` — platform commission fraction at booking time (immutable)
+- `providerPayout` — `price × (1 − commissionRate)` (immutable)
+- `platformFee` — platform fee at booking time
+- `source` — `'platform'` | `'platform_config'` | `'offline'` | `'package_credit'`
+
+### Validation profiles (never skip without documenting why)
+
+| Profile | Enforces | Bypasses |
+|---------|----------|---------|
+| `STUDENT_ONLINE` | Durations, working hours, min/max advance, exceptions, buffer gap, service area | Nothing |
+| `PROVIDER` | Durations, working hours, exceptions, buffer gap | Min-advance (PB-SEC-02), service area (exception path with audit) |
+| `OFFLINE` | Nothing (back-entry by design) | Everything |
+| `ADMIN` | Nothing (documented override) | Everything |
+
 | Layer | File |
 |-------|------|
 | Search page | `app/book/page.tsx` |
 | Instructor profile + booking form | `app/book/[instructorId]/page.tsx` |
 | Payment page | `app/booking/[id]/payment/page.tsx` |
-| Public booking API | `app/api/public/bookings/route.ts` |
-| Bulk booking API | `app/api/public/bookings/bulk/route.ts` |
-| Booking CRUD | `app/api/bookings/route.ts` |
-| Single booking | `app/api/bookings/[id]/route.ts` |
-| Confirm booking | `app/api/bookings/[id]/confirm/route.ts` |
-| Cancel booking | `app/api/bookings/[id]/cancel/route.ts` |
-| Reschedule (instructor) | `app/api/bookings/[id]/reschedule/route.ts` |
-| Reschedule (client) | `app/api/client/bookings/[id]/reschedule/route.ts` |
-| Check-in | `app/api/bookings/[id]/check-in/route.ts` |
-| Send payment link | `app/api/bookings/send-payment-link/route.ts` |
-| Create payment intent | `app/api/payments/create-intent/route.ts` |
-| Instructor search hook | `lib/hooks/useInstructorSearch.ts` |
-| Instructor search API | `app/api/instructors/search/route.ts` — suburb-first match, radius fallback |
-| **Service area picker** | `components/instructor/ServiceAreaPicker.tsx` — multi-suburb selector from static AU postcode data; stores as JSON `"Suburb\|STATE\|postcode"` tokens in `Instructor.serviceAreas` |
-| **Slot picker component** | `components/SlotPicker.tsx` — shared pill-grid slot picker (dark/light variants, fallback for offline) |
-| Booking form component | `components/BookingFormNew.tsx` |
 | Bulk booking form | `components/BulkBookingForm.tsx` |
 | Location search | `components/LocationSearchBooking.tsx` |
 | Instructor card | `components/CompactInstructorCard.tsx` |
 | DB model | `Booking` in `prisma/schema.prisma` |
-| Doc | `docs/DOCROLEBASE/01-public/BOOKING_FLOW.md` |
+| Audit register | `docs/audit/BOOKING-VALIDATION-ROUTE-MATRIX.md` |
+| Regression plan | `docs/audit/BOOKING-REGRESSION-AUDIT-PLAN.md` |
 
 ---
 
