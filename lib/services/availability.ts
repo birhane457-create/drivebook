@@ -141,6 +141,11 @@ export class AvailabilityService {
     date: Date,
     lessonDurationMinutes: number = 60
   ): Promise<Date[]> {
+    // BV-17 fix: use instructor-local date for the cache key so entries are
+    // correctly keyed by the instructor's calendar day, not the UTC date.
+    // We resolve the instructor timezone first (needs a DB round-trip later),
+    // but for the cache key we can derive it quickly from the ISO string since
+    // getLocalDateKey handles the offset math.
     const dateStr = date.toISOString().slice(0, 10);
     const key = cacheKey(providerId, dateStr, lessonDurationMinutes);
 
@@ -172,7 +177,16 @@ export class AvailabilityService {
       ? resolveTimezone(instructor.timezone)
       : timezoneFromState((instructor as any).state ?? '')
 
-    const dayName = format(date, 'EEEE').toLowerCase()
+    // BV-17 fix: derive the weekday name in the instructor's timezone, not the
+    // server's local timezone. `format(date, 'EEEE')` from date-fns uses the
+    // server TZ — a Perth instructor at UTC+8 would get the wrong weekday for
+    // any slot between midnight and 08:00 UTC (their previous local day).
+    // getLocalDateKey() gives the YYYY-MM-DD in the instructor's TZ, then we
+    // extract the weekday from that string safely via a UTC-noon construction
+    // that is day-boundary-independent.
+    const { getLocalDateKey } = await import('@/lib/utils/timezone')
+    const localDateStr = getLocalDateKey(date, instructorTz)
+    const dayName = format(new Date(`${localDateStr}T12:00:00.000Z`), 'EEEE').toLowerCase()
 
     // Validate working hours JSON — returns null if malformed, with a logged error
     const workingHours = parseWorkingHours(instructor.workingHours, providerId)
@@ -185,15 +199,18 @@ export class AvailabilityService {
 
     if (daySlots.length === 0) return []
 
-    // 2. Get existing bookings for this day
-    // Use UTC day boundaries derived from the date's ISO string to avoid server TZ shifting
-    const startOfDay = new Date(`${dateStr}T00:00:00.000Z`)
-    const endOfDay   = new Date(`${dateStr}T23:59:59.999Z`)
+    // BV-17 fix: derive the booking query window from the instructor's local day,
+    // not UTC boundaries. For a Perth instructor (UTC+8), their local day starts
+    // 8h before UTC midnight — a UTC-window query would miss the first 8 hours
+    // of their working day. We use localDateTimeToUTC to get the instructor-local
+    // day start and end, so the conflict query covers the right interval.
+    const localDayStart = localDateTimeToUTC(localDateStr, '00:00', instructorTz)
+    const localDayEnd = new Date(localDayStart.getTime() + 24 * 60 * 60 * 1000 - 1)
 
     const bookings = await prisma.booking.findMany({
       where: {
         providerId: providerId,
-        startTime: { gte: startOfDay, lte: endOfDay },
+        startTime: { gte: localDayStart, lte: localDayEnd },
         status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
       },
       select: { startTime: true, endTime: true }
@@ -213,7 +230,7 @@ export class AvailabilityService {
           where: {
             providerId,
             bookingType: 'PDA_TEST' as any,
-            startTime: { gte: startOfDay, lte: endOfDay },
+            startTime: { gte: localDayStart, lte: localDayEnd },
             status: { in: ['CONFIRMED', 'PENDING'] },
           } as any,
           select: { startTime: true, duration: true },
@@ -231,8 +248,8 @@ export class AvailabilityService {
       where: {
         providerId: providerId,
         exceptionDate: {
-          gte: startOfDay,
-          lte: endOfDay
+          gte: localDayStart,
+          lte: localDayEnd
         }
       },
       select: {

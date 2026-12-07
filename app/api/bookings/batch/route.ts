@@ -13,6 +13,7 @@ import { getCommissionRate, getPlatformFeeRate } from '@/lib/services/platform-p
 import { checkSubscriptionAccess } from '@/lib/middleware/subscriptionValidation'
 import { DEFAULT_TIMEZONE, resolveTimezone, timezoneFromState } from '@/lib/utils/timezone'
 import { getProviderBookingsSender } from '@/lib/email/senders'
+import { checkProviderEligible } from '@/lib/booking/checkProviderEligible'
 import { z } from 'zod'
 
 export const dynamic = 'force-dynamic'
@@ -240,6 +241,21 @@ export async function POST(req: NextRequest) {
         },
         { status: 403 }
       )
+    }
+
+    // BV-12 fix: document expiry gate — the approvalStatus/isActive/subscription checks
+    // above cover most cases but miss DrivingProviderProfile document expiry.
+    // checkProviderEligible already handles all of those; for a provider-authenticated
+    // batch route we only need the document-expiry code (the other checks are redundant
+    // but fast since checkProviderEligible reads from the same session's provider ID).
+    {
+      const eligibility = await checkProviderEligible(providerId, prisma)
+      if (!eligibility.allowed && eligibility.code === 'INSTRUCTOR_DOCUMENT_EXPIRED') {
+        return NextResponse.json(
+          { error: eligibility.error, code: eligibility.code },
+          { status: eligibility.status },
+        )
+      }
     }
 
     const body = await req.json()
