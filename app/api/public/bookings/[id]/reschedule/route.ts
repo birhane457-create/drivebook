@@ -27,6 +27,8 @@ import {
   notifyClientBookingRescheduled,
 } from '@/lib/services/notifications'
 import { getNotifChannels } from '@/lib/config/platform-settings'
+import { localDateTimeToUTC, resolveTimezone, timezoneFromState, DEFAULT_TIMEZONE } from '@/lib/utils/timezone'
+import { validateBookingSubmission } from '@/lib/booking/validateBookingSubmission'
 
 export const dynamic = 'force-dynamic'
 
@@ -204,11 +206,14 @@ export async function POST(
     }
 
     // ── 3. Build new start/end times ─────────────────────────────────────────
-    const [year, month, day] = data.newDate.split('-').map(Number)
-    const [hour, minute] = data.newTime.split(':').map(Number)
+    // BV-09 fix: derive the new time using the instructor's configured timezone,
+    // not the server's local timezone. The old `new Date(year, month-1, day, ...)` 
+    // construction used the server's TZ, which is incorrect for Perth instructors.
+    const instructorTz = booking.provider?.timezone
+      ? resolveTimezone(booking.provider.timezone)
+      : timezoneFromState(booking.provider?.state) || DEFAULT_TIMEZONE
 
-    // Construct in local time (server timezone) — same pattern as availability service
-    const newStart = new Date(year, month - 1, day, hour, minute, 0, 0)
+    const newStart = localDateTimeToUTC(data.newDate, data.newTime, instructorTz)
 
     // Duration: use provided value, or fall back to existing booking duration
     let durationMinutes = data.duration
@@ -233,7 +238,23 @@ export async function POST(
       )
     }
 
-    // ── 4–6. Delegate to shared service (PAY-H-02 FIX) ─────────────────────
+    // ── 4–6. Validate new slot + delegate to shared service (PAY-H-02 FIX) ───
+    // BV-09 fix: validate scheduling rules (working hours, durations, min-advance,
+    // availability exceptions, buffer gap) before the financial layer.
+    const rescheduleValidation = await validateBookingSubmission({
+      providerId: booking.providerId,
+      profile: 'STUDENT_ONLINE',
+      slots: [{ startUtc: newStart, durationMinutes }],
+    })
+    if (!rescheduleValidation.ok) {
+      const f = rescheduleValidation.failure as any
+      const httpStatus = f.code === 'BUFFER_CONFLICT' ? 409 : 400
+      return NextResponse.json(
+        { error: f.message, code: f.code, ...(f.code === 'SHORT_NOTICE' ? { minAdvanceHours: f.minAdvanceHours } : {}) },
+        { httpStatus } as any,
+      )
+    }
+
     // The shared rescheduleBooking() performs the slot-conflict check INSIDE a
     // SERIALIZABLE transaction (eliminating the previous TOCTOU gap where the
     // conflict check and booking write were separated). All financial invariants
