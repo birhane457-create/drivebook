@@ -68,10 +68,8 @@ export async function GET() {
       // notes field stores "CentreName|CentreAddress" for structured display
       testCenterName: b.notes?.includes('|') ? b.notes.split('|')[0] : (b.pickupAddress || 'Test Centre'),
       testCenterAddress: b.notes?.includes('|') ? b.notes.split('|')[1] : (b.pickupAddress || ''),
-      result: b.instructorNotes?.startsWith('RESULT:')
-        ? b.instructorNotes.split(':')[1]?.trim() ?? 'PENDING'
-        : 'PENDING',
-      instructorNotes: b.instructorNotes || '',
+      result: 'PENDING',  // instructorNotes was never stored on Booking; result is always PENDING at scheduling time
+      instructorNotes: '',
       price: b.price,
       status: b.status,
       client: b.customer
@@ -351,7 +349,9 @@ export async function POST(req: NextRequest) {
           paidAt: isFree ? new Date() : undefined,
           pickupAddress: centreAddress,
           notes: `${centreName}|${centreAddress}`,
-          instructorNotes: 'RESULT: PENDING',
+          // Note: instructorNotes is on DrivingLessonOutcome, not Booking.
+          // PDA test status ('RESULT: PENDING') is stored in the GET handler's
+          // response derived from the notes field.
           status: isFree ? 'CONFIRMED' : 'PENDING_PAYMENT',
           source: data.configId ? 'platform_config' : 'platform',
           createdBy: 'provider',

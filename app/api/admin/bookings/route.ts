@@ -335,8 +335,8 @@ export async function POST(req: NextRequest) {
             amount: lessonPrice,
             description: `Lesson booking (admin) — ${newStart.toLocaleDateString('en-AU', { timeZone: adminBookingTz })}`,
             status: 'CONFIRMED',
-            // BV-11-F: deterministic idempotency key prevents duplicate debits on retry
-            idempotencyKey: `admin-booking-debit-${newBooking.id}`,
+            // Note: WalletTransaction does not have an idempotencyKey column.
+            // Deduplication is handled by the SERIALIZABLE transaction + slot conflict check.
           } as any,
         });
 
