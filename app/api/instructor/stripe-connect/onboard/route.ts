@@ -50,6 +50,7 @@ export async function POST(req: NextRequest) {
         country: 'AU',
         email: instructor.user?.email,
         capabilities: {
+          card_payments: { requested: true },   // F1 fix: required for chargesEnabled gate in buildPayout
           transfers: { requested: true },
         },
         business_type: 'individual',
@@ -57,7 +58,10 @@ export async function POST(req: NextRequest) {
           providerId: instructor.id,
           instructorName: instructor.name,
         },
-      });
+      },
+      // F2 fix: idempotency key prevents orphaned Stripe accounts on network retry
+      { idempotencyKey: `connect-create-${instructor.id}` },
+      );
       stripeAccountId = account.id;
 
       // Save immediately so we can reuse it on refresh
