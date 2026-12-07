@@ -848,29 +848,31 @@ export async function executePayout(
 
       // FIX #8: Mark unrecovered ADJUSTMENT entries for this instructor as recovered
       // so they are not double-deducted in future payouts.
-      // Then send instructor notification email about deductions.
-      try {
-        const unrecovered = await prisma.ledgerEntry.findMany({
-          where: { type: 'ADJUSTMENT', providerId: payout.providerId },
-        });
-        const adjustmentDetails: Array<{ bookingId: string; amount: number }> = [];
+      // F6 fix: this was previously try/catch non-critical — a failure caused the
+      // `recovered` flag to never be set, so the same ADJUSTMENT entries were
+      // deducted again on every subsequent payout. Now re-thrown so the payout
+      // remains PAID (transfer committed) but the deduction tracking is retried.
+      // Admin can re-run markAdjustmentsRecovered() if the email or SMS step fails.
+      const unrecoveredForMark = await prisma.ledgerEntry.findMany({
+        where: { type: 'ADJUSTMENT', providerId: payout.providerId },
+      });
+      const adjustmentDetails: Array<{ bookingId: string; amount: number }> = [];
 
-        for (const adj of unrecovered) {
-          const meta = (adj.metadata as any) ?? {};
-          if (!meta.recovered) {
-            await prisma.ledgerEntry.update({
-              where: { id: adj.id },
-              data: { metadata: { ...meta, recovered: true, recoveredByPayoutId: payoutId } },
+      for (const adj of unrecoveredForMark) {
+        const meta = (adj.metadata as any) ?? {};
+        if (!meta.recovered) {
+          await prisma.ledgerEntry.update({
+            where: { id: adj.id },
+            data: { metadata: { ...meta, recovered: true, recoveredByPayoutId: payoutId } },
+          });
+          if ((meta as any).referenceId && ((meta as any).referenceId.startsWith('clx') || (meta as any).referenceId.startsWith('cm'))) {
+            adjustmentDetails.push({
+              bookingId: (meta as any).referenceId,
+              amount: toNumber(roundAmount(toDecimal(adj.amount).abs(), 2)),
             });
-            // Track for email notification
-            if ((meta as any).referenceId && (meta as any).referenceId.startsWith('clx') || (meta as any).referenceId.startsWith('cm')) {
-              adjustmentDetails.push({
-                bookingId: (meta as any).referenceId,
-                amount: toNumber(roundAmount(toDecimal(adj.amount).abs(), 2)),
-              });
-            }
           }
         }
+      }
 
         // Send instructor deduction email if there were adjustments
         if (adjustmentDetails.length > 0 && instructor?.user?.email) {
@@ -896,9 +898,6 @@ export async function executePayout(
             console.error('[PAYOUT] Failed to send adjustment email (non-critical):', e);
           }
         }
-      } catch (adjErr) {
-        console.error('[PAYOUT] Failed to mark adjustments recovered (non-critical):', adjErr);
-      }
 
       if (instructor?.phone) {
         try {
