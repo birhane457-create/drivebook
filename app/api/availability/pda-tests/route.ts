@@ -74,9 +74,9 @@ export async function GET(req: NextRequest) {
     }).format(dayStart).toLowerCase()
     const duration = config.durationMinutes
 
-    const bookingBufferMinutes = (instructor as any).bookingBufferMinutes || 15
-    const enableTravelTime = (instructor as any).enableTravelTime || false
-    const travelTimeMinutes = (instructor as any).travelTimeMinutes || 10
+    const bookingBufferMinutes = (instructor as any).bookingBufferMinutes ?? 15
+    const enableTravelTime = (instructor as any).enableTravelTime ?? false
+    const travelTimeMinutes = (instructor as any).travelTimeMinutes ?? 0
 
     const workingHours = (instructor.workingHours as any) || {}
 

@@ -69,7 +69,7 @@ export async function calculateTravelTimeToNextBooking(
   })
   
   // Use booking buffer + optional travel time
-  const defaultBuffer = instructor?.bookingBufferMinutes || 15
+  const defaultBuffer = instructor?.bookingBufferMinutes ?? 15
   const extraTravelTime = (instructor?.enableTravelTime && instructor?.travelTimeMinutes) ? instructor.travelTimeMinutes : 0
   const totalBuffer = defaultBuffer + extraTravelTime
 
