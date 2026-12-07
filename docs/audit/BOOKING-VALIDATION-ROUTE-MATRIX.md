@@ -53,7 +53,7 @@ Booking-mutating: `/api/public/bookings/[id]/reschedule` changes startTime witho
 | BV-01 | allowedDurations not enforced on any create route | ✅ FIXED (D1) — `validateBookingSubmission` enforces durations on all student-facing routes | HIGH |
 | BV-02 | Working-hours containment not enforced on any create route | ✅ FIXED — validator checks whole-booking fit (incl. duration) against workingHours JSON | HIGH |
 | BV-03 | Wallet bulk (create-bulk) missing min-advance enforcement | ✅ FIXED (D4) — validator checks every slot with stricter-of rule | HIGH |
-| BV-04 | Combined lesson/PDA creation not atomic (partial results possible) | OPEN — separate transaction-integrity fix, next phase | HIGH |
+| BV-04 | Combined lesson/PDA creation not atomic (partial results possible) | ✅ FIXED (1f230ade7) — both creates wrapped in single `$transaction`; authoritative slot conflict checks (lesson overlap and PDA day-window overlap) run inside the tx; config validation and pre-flight fast-fail remain outside | HIGH |
 | BV-05 | Combined route missing lockedHourlyRate/commissionRate | ✅ FIXED — combined route now locks both fields on lesson booking | HIGH |
 | BV-06 | Mobile + admin routes missing rate lock | OPEN — admin/mobile hardening, next phase | MEDIUM |
 | BV-07 | Public single route missing min-advance check entirely | ✅ FIXED (D4) — validator wired with STUDENT_ONLINE profile | HIGH |
