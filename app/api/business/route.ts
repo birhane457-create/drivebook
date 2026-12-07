@@ -85,6 +85,16 @@ export async function PUT(req: NextRequest) {
       data: parsed.data,
     })
 
+    // Timezone sync: Business.timezone and Provider.timezone must stay in sync.
+    // The public booking route reads Provider.timezone; the wizard writes Business.timezone.
+    // Write through so they always agree.
+    if (parsed.data.timezone) {
+      await prisma.provider.update({
+        where: { id: session!.user!.providerId },
+        data: { timezone: parsed.data.timezone } as any,
+      })
+    }
+
     return NextResponse.json({ success: true, business: updated })
   } catch (err) {
     console.error('[PUT /api/business]', err)

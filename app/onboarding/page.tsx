@@ -79,28 +79,66 @@ export default function OnboardingPage() {
     }).catch(() => {})
   }, [])
 
-  const saveStep = async () => {
+  const saveStep = async (): Promise<boolean> => {
     setSaving(true)
     try {
+      let res: Response
       if (step === 0) {
-        await fetch('/api/business', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(identity) })
+        res = await fetch('/api/business', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(identity) })
       } else if (step === 1) {
-        await fetch('/api/business/terminology', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(terminology) })
+        res = await fetch('/api/business/terminology', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(terminology) })
       } else if (step === 2) {
-        await fetch('/api/business/branding', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(branding) })
-      } else if (step === 3) {
+        res = await fetch('/api/business/branding', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(branding) })
+      } else {
+        // Services step — POST each named service, treat first failure as fatal
         for (const svc of services) {
           if (svc.name.trim()) {
-            await fetch('/api/business/services', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(svc) })
+            res = await fetch('/api/business/services', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(svc) })
+            if (!res.ok) {
+              const err = await res.json().catch(() => ({}))
+              alert(`Failed to save service "${svc.name}": ${(err as any).error ?? res.statusText}. Please try again.`)
+              setSaving(false)
+              return false
+            }
           }
         }
+        // Sync the first service's hourly rate to Provider.hourlyRate so the
+        // public booking checkout and the wizard use the same price source.
+        // A 60-minute lesson price is the canonical hourly rate; for other
+        // durations we scale (price / durationHours). Only update if > 0.
+        const firstPricedService = services.find(s => s.name.trim() && s.price > 0)
+        if (firstPricedService) {
+          const durationHours = firstPricedService.duration / 60
+          const hourlyRate = durationHours > 0 ? Math.round((firstPricedService.price / durationHours) * 100) / 100 : firstPricedService.price
+          if (hourlyRate > 0) {
+            await fetch('/api/instructor/settings', {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ hourlyRate }),
+            }).catch(() => {}) // best-effort sync; hourlyRate is editable in settings later
+          }
+        }
+        setSaving(false)
+        return true
       }
-    } catch { /* non-fatal */ }
+      if (!res!.ok) {
+        const err = await res!.json().catch(() => ({}))
+        alert(`Save failed: ${(err as any).error ?? res!.statusText}. Please try again.`)
+        setSaving(false)
+        return false
+      }
+    } catch (e) {
+      alert('Could not reach the server. Please check your connection and try again.')
+      setSaving(false)
+      return false
+    }
     setSaving(false)
+    return true
   }
 
   const next = async () => {
-    await saveStep()
+    const saved = await saveStep()
+    if (!saved) return  // stay on current step — save failed
     if (step < STEPS.length - 1) {
       setStep(s => s + 1)
     } else {

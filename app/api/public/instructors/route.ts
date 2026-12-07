@@ -8,9 +8,10 @@ export async function GET() {
   try {
     const instructors = await prisma.provider.findMany({
       where: {
-        // Only return approved and active instructors
+        // Only return approved, active, and bookable instructors
         approvalStatus: 'APPROVED',
         isActive: true,
+        hourlyRate: { gt: 0 },
       },
       select: {
         id: true,
