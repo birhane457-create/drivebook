@@ -297,59 +297,119 @@ export async function buildPayout(
   const gstAmount = toNumber(roundAmount(gstAmountDec, 2));
   const payoutRef = `PAYOUT-${providerId.slice(-6).toUpperCase()}-${Date.now()}`;
 
-  // Atomic create - @unique on idempotencyKey prevents concurrent duplicates
-  try {
-    const payout = await prisma.payout.create({
-      data: {
-        providerId,
-        status: 'ELIGIBLE',
-        grossAmount,
-        taxWithheld,
-        gstAmount,
-        netAmount,
-        payoutMethod: instructor.payoutMethod,
-        stripeAccountId: instructor.stripeAccountId ?? undefined,
-        idempotencyKey,
-        payoutRef,
-        approvedBy: adminUserId,
-        approvedAt: new Date(),
-        transactions: {
-          create: transactions.map((t) => ({ transactionId: t.id })),
-        },
-      },
-    });
+  // GP-6.4 FIX: Lock the ADJUSTMENT entries for this provider atomically
+  // with the Payout row creation. This prevents a concurrent buildPayout
+  // call for the same provider from reading a stale adjustment balance and
+  // baking an incorrect deduction into its netAmount.
+  const { withSerializableRetry } = await import('@/lib/utils/transaction-retry');
+  const { payoutId, payoutIdempotencyKey, payoutAlreadyPaid } = await withSerializableRetry(
+    () => prisma.$transaction(async (tx) => {
+      // Lock all ADJUSTMENT entries for this provider. Any concurrent transaction
+      // that tries to read or modify these rows will block until we commit.
+      await tx.$executeRaw`
+        SELECT id FROM "LedgerEntry"
+        WHERE type = 'ADJUSTMENT' AND "providerId" = ${providerId}
+        FOR UPDATE
+      `;
 
-    await logTransition(payout.id, adminUserId, 'PAYOUT_CREATED', {
-      payoutRef,
-      grossAmount,
-      taxWithheld,
-      netAmount,
-      transactionCount: transactions.length,
-      providerId,
-      adjustmentDeduction: adjustmentDeduction > 0 ? adjustmentDeduction : undefined,
-    });
+      // Re-read outstanding adjustments inside the lock — the balance we see
+      // here is guaranteed to be current and exclusively held by this transaction.
+      const lockedAdjustments = await getOutstandingAdjustments(providerId, tx);
+      const lockedSumDec = sumAmounts(lockedAdjustments.map((a) => toDecimal(a.remaining)));
+      const lockedDeductionDec = maxAmount(toDecimal(0), lockedSumDec);
+      const lockedDeduction = toNumber(roundAmount(lockedDeductionDec, 2));
 
-    return { payoutId: payout.id, idempotencyKey, alreadyPaid: false };
-  } catch (err: unknown) {
-    // Unique constraint race on idempotencyKey - another request won, return theirs
-    if ((err as { code?: string }).code === 'P2002') {
-      const race = await prisma.payout.findUnique({ where: { idempotencyKey } });
-      if (race) return { payoutId: race.id, idempotencyKey, alreadyPaid: race.status === 'PAID' };
-      
-      // P2002 on transactionId - one or more transactions are already claimed by another payout.
-      // This should be rare (covered query excludes most statuses), but can happen with:
-      // - Concurrent payout creation for same provider
-      // - ELIGIBLE or FAILED payout already exists with these transactions
-      //
-      // Do NOT create a second payout. Return error so admin can investigate the conflict.
-      throw new Error(
-        'PAY-QUERY-02: One or more transactions are already in another payout. ' +
-        'Check for ELIGIBLE or FAILED payouts for this provider and retry/recover those instead. ' +
-        `Attempted idempotency key: ${idempotencyKey}`
+      if (lockedDeduction !== adjustmentDeduction) {
+        // Concurrent payout already claimed some adjustments — recalculate.
+        console.log(
+          `[PAYOUT] GP-6.4: adjustment balance changed under lock ` +
+          `(was ${adjustmentDeduction}, now ${lockedDeduction}) for provider ${providerId} ` +
+          `— using updated value`
+        );
+      }
+
+      // Recalculate payout amounts with the locked, authoritative deduction.
+      const lockedGrossAfterAdjDec = maxAmount(
+        toDecimal(0),
+        subtractAmounts(grossAmountDec, lockedDeductionDec),
       );
-    }
-    throw err;
-  }
+      const lockedTaxDec = calculatePercentage(
+        lockedGrossAfterAdjDec,
+        instructor.withholdingTaxRate ?? 0,
+      );
+      const lockedNetDec = subtractAmounts(lockedGrossAfterAdjDec, lockedTaxDec);
+      const lockedGstDec = instructor.gstRegistered
+        ? divideAmount(lockedGrossAfterAdjDec, 11)
+        : toDecimal(0);
+
+      const lockedTaxWithheld = toNumber(roundAmount(lockedTaxDec, 2));
+      const lockedNet = toNumber(roundAmount(lockedNetDec, 2));
+      const lockedGst = toNumber(roundAmount(lockedGstDec, 2));
+
+      // Check if payout was already built by a concurrent request with the
+      // same transaction set.
+      const existingInTx = await tx.payout.findUnique({ where: { idempotencyKey } });
+      if (existingInTx) {
+        return {
+          payoutId: existingInTx.id,
+          payoutIdempotencyKey: idempotencyKey,
+          payoutAlreadyPaid: existingInTx.status === 'PAID',
+        };
+      }
+
+      const payout = await tx.payout.create({
+        data: {
+          providerId,
+          status: 'ELIGIBLE',
+          grossAmount,                // unchanged — total transactions gross
+          taxWithheld: lockedTaxWithheld,
+          gstAmount: lockedGst,
+          netAmount: lockedNet,       // authoritative: based on locked adjustment
+          payoutMethod: instructor.payoutMethod,
+          stripeAccountId: instructor.stripeAccountId ?? undefined,
+          idempotencyKey,
+          payoutRef,
+          approvedBy: adminUserId,
+          approvedAt: new Date(),
+          transactions: {
+            create: transactions.map((t) => ({ transactionId: t.id })),
+          },
+        },
+      }).catch((err: unknown) => {
+        // P2002 on transactionId: one or more transactions claimed by another payout.
+        // The idempotencyKey check above handles the key race; a transactionId
+        // conflict here means a concurrent payout claimed the same transactions
+        // through a different code path. Surface a clear error.
+        if ((err as { code?: string }).code === 'P2002') {
+          throw new Error(
+            'PAY-QUERY-02: One or more transactions are already in another payout. ' +
+            'Check for ELIGIBLE or FAILED payouts for this provider and retry/recover those instead. ' +
+            `Attempted idempotency key: ${idempotencyKey}`
+          );
+        }
+        throw err;
+      });
+
+      await logTransition(payout.id, adminUserId, 'PAYOUT_CREATED', {
+        payoutRef,
+        grossAmount,
+        taxWithheld: lockedTaxWithheld,
+        netAmount: lockedNet,
+        transactionCount: transactions.length,
+        providerId,
+        adjustmentDeduction: lockedDeduction > 0 ? lockedDeduction : undefined,
+      });
+
+      return {
+        payoutId: payout.id,
+        payoutIdempotencyKey: idempotencyKey,
+        payoutAlreadyPaid: false,
+      };
+    }, { isolationLevel: 'Serializable' }),
+    { operationName: 'buildPayout-adjustment-lock' },
+  );
+
+  return { payoutId, idempotencyKey: payoutIdempotencyKey, alreadyPaid: payoutAlreadyPaid };
 }
 
 // ─── Shared Stripe transfer parameter builder ────────────────────────────────

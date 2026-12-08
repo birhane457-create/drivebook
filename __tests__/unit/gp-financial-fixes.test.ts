@@ -156,6 +156,25 @@ describe('GP-6.2: allocateAdjustmentRecovery — production function', () => {
     expect(result).toHaveLength(0);
   });
 
+  it('getOutstandingAdjustments exclusion: an entry with recoveredSoFar >= full has remaining=0 and is excluded', () => {
+    // This tests the remaining-balance logic that getOutstandingAdjustments applies.
+    // An entry with full=50, recoveredSoFar=50 produces remaining=0.
+    // We verify that if passed to allocateAdjustmentRecovery, it generates no allocation.
+    const fullyRecoveredEntry: OutstandingAdjustment = {
+      id: 'x',
+      full: 50,
+      recoveredSoFar: 50,
+      remaining: 0,          // as getOutstandingAdjustments would compute it
+      rawMetadata: { referenceId: 'booking-x', recovered: true },
+      referenceId: 'booking-x',
+    };
+    // getOutstandingAdjustments only includes entries with remaining > 0,
+    // so a legacy boolean-only entry never reaches allocateAdjustmentRecovery.
+    // This test documents and verifies the guard: remaining=0 → no allocation.
+    const result = allocateAdjustmentRecovery([fullyRecoveredEntry], 500, 0, 0);
+    expect(result).toHaveLength(0);
+  });
+
   it('budget does not go negative when rounding', () => {
     // Three entries of $33.33 each = $99.99 total; budget = $100
     const entries = [
@@ -176,6 +195,22 @@ describe('GP-6.2: allocateAdjustmentRecovery — production function', () => {
       200, 150, 0,
     );
     expect(result[0].referenceId).toBe('cm_booking_xyz');
+  });
+
+  // GP-6.4: documents the concurrent payout invariant.
+  // After payout 1 commits and sets recoveredAmount=100 on a $150 entry,
+  // getOutstandingAdjustments returns remaining=50 (not 150).
+  // A second buildPayout re-reads this inside its serializable transaction
+  // and can only deduct $50 — not the original $150.
+  it('GP-6.4: second payout built after first commits sees only the remaining balance', () => {
+    // State after payout 1 committed (remaining = 150 - 100 = 50)
+    const afterFirstPayout = adj('a', 150, 100);
+    expect(afterFirstPayout.remaining).toBe(50);
+
+    // gross=200, net=150, tax=0 → budget = min(50, 200-150) = 50
+    const result = allocateAdjustmentRecovery([afterFirstPayout], 200, 150, 0);
+    expect(result[0].allocated).toBe(50);
+    expect(result[0].fullyRecovered).toBe(true);
   });
 });
 

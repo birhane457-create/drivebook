@@ -12,7 +12,7 @@
 - **GP-5.3** `PaymentService.calculateCommission` optional `lockedCommissionRate` now documented as PERCENT; audit all call sites that pass a fraction to the `options` param
 - **GP-6.1** `executePayout` `Promise.all([PAYOUT_PAID, TAX_WITHHELD, incrementLedger])` outside a Stripe-safe transaction (PH5-SCH-22a open) — see `LEDGER-ATOMICITY-AUDIT.md`
 - **GP-6.3** Payout email/SMS failure should not leave `recoveredByPayoutId` unset — verify error boundary separates notification from marking (now that marking is in the tx)
-- **GP-6.4** Concurrent payout race: two `buildPayout` calls with different transaction sets both read the outstanding adjustment balance before either commits. The first to commit correctly allocates; the second's pre-computed `grossAmount` includes a deduction it can no longer apply (the instructor receives a small overpayment). Fix: row-level lock ADJUSTMENT entries during `buildPayout`. Platform-ledger reservation makes this rare — concurrent payouts for the same provider are uncommon in normal operation.
+- **GP-6.4** ~~Concurrent payout race: two `buildPayout` calls…~~ FIXED in commit after 30362557a — SERIALIZABLE tx + FOR UPDATE on ADJUSTMENT entries.
 
 ## Runtime verification blocked
 - Japan test DB (`aws-1-ap-northeast-1`) unreachable on 5432 and 6543 — restart/verify the Neon branch, then run `__tests__/integration/platformledger-atomicity.test.ts`
