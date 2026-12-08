@@ -271,7 +271,10 @@ export async function POST(req: NextRequest) {
             price: bookingPrice,
             platformFee: commission.platformFee,
             providerPayout: commission.providerPayout,
-            commissionRate: commission.commissionRate,
+            // GP-5.3: Booking.commissionRate is Decimal(5,4) — a FRACTION (0.15 = 15%).
+            // calculateCommission returns the whole percent (15); divide by 100.
+            // Without this the raw 15 overflows the column (max 9.9999).
+            commissionRate: commission.commissionRate.div(100),
             isFirstBooking: commission.isFirstBooking,
             notes: pickupUnvalidated
               ? [data.notes, '[Pickup address could not be verified — instructor to confirm]'].filter(Boolean).join(' ')

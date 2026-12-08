@@ -140,6 +140,56 @@ export async function assertNonNegativeBalance() {
   }
 }
 
+// ─── Outstanding post-payout adjustments (GP-6.2 partial recovery) ─────────────
+//
+// An ADJUSTMENT entry's outstanding balance is |amount| − recoveredAmount
+// (cumulative across payouts). Legacy entries marked `recovered: true`
+// before recoveredAmount existed are treated as fully recovered.
+// Ordering is FIFO by createdAt then id — deterministic across retries.
+
+export interface OutstandingAdjustment {
+  id: string;
+  /** Absolute original amount of the adjustment */
+  full: number;
+  /** Cumulative amount already recovered by prior payouts */
+  recoveredSoFar: number;
+  /** Outstanding balance still to be deducted from future payouts */
+  remaining: number;
+  rawMetadata: Record<string, unknown>;
+}
+
+export async function getOutstandingAdjustments(
+  providerId: string,
+  txClient?: Prisma.TransactionClient,
+): Promise<OutstandingAdjustment[]> {
+  const db = txClient ?? prisma;
+  const entries = await db.ledgerEntry.findMany({
+    where: { type: 'ADJUSTMENT', providerId },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  });
+
+  const result: OutstandingAdjustment[] = [];
+  for (const entry of entries) {
+    const full = Math.abs(Number(entry.amount));
+    if (!(full > 0)) continue;
+    const meta = ((entry.metadata as Record<string, unknown> | null) ?? {});
+    const recoveredSoFar = meta.recovered === true && meta.recoveredAmount == null
+      ? full // legacy boolean-marked entry
+      : Number(meta.recoveredAmount ?? 0);
+    const remaining = Math.max(0, parseFloat((full - Math.min(recoveredSoFar, full)).toFixed(2)));
+    if (remaining > 0) {
+      result.push({
+        id: entry.id,
+        full,
+        recoveredSoFar: Math.min(recoveredSoFar, full),
+        remaining,
+        rawMetadata: meta,
+      });
+    }
+  }
+  return result;
+}
+
 // ─── Durable payout reservation (PH5-SCH-22a Phase 1) ────────────────────────
 //
 // reservePayoutFunds() MUST be called before every Stripe transfer.
@@ -359,27 +409,61 @@ export async function commitPayoutCompletion(
       );
     }
 
-    // GP-6.2 FIX: mark this instructor's unrecovered post-payout ADJUSTMENT
-    // entries as recovered INSIDE the payout completion transaction. Running
-    // this outside (as previously) left a window where a crash after the
-    // Stripe transfer but before the marking loop caused the same ADJUSTMENT
-    // entries to be deducted again on the next payout.
-    const adjustmentsForPayout = await tx.ledgerEntry.findMany({
-      where: { type: 'ADJUSTMENT', providerId: payout.providerId },
-    });
-    for (const adj of adjustmentsForPayout) {
-      const meta = (adj.metadata as Record<string, unknown> | null) ?? {};
-      if (!meta.recovered) {
+    // GP-6.2 FIX (partial-recovery aware): mark this instructor's
+    // post-payout ADJUSTMENT entries as recovered INSIDE the payout
+    // completion transaction, BUT only up to the amount this payout
+    // actually recovered.
+    //
+    // The payout's adjustment deduction is capped at the gross amount
+    // (buildPayout: grossAfterAdjustment = max(0, gross − outstanding)).
+    // When outstanding adjustments exceed the gross, only part of the
+    // outstanding balance is recovered by this payout. Marking every
+    // unrecovered entry fully recovered would understate future
+    // deductions and lose the instructor debt.
+    //
+    // Allocation is FIFO (createdAt, then id) — deterministic across
+    // retries. Each entry's metadata carries `recoveredAmount`
+    // (cumulative across payouts); an entry is fully recovered when
+    // recoveredAmount ≥ |amount|. Partially recovered entries keep
+    // `recovered: false` and contribute only their remaining balance to
+    // the next payout's deduction.
+    {
+      const outstanding = await getOutstandingAdjustments(payout.providerId, tx);
+      const outstandingTotal = outstanding.reduce((s, a) => s + a.remaining, 0);
+      // The actual adjustment amount this payout deducted from the gross is
+      //   grossAmount − grossAfterAdjustment
+      //   where grossAfterAdjustment = netAmount + taxWithheld.
+      // This is capped at the outstanding balance (buildPayout caps it at gross).
+      const grossAfterAdjustment = payout.netAmount + payout.taxWithheld;
+      const actualDeduction = parseFloat(
+        Math.min(
+          Math.max(0, payout.grossAmount - grossAfterAdjustment),
+          Math.max(0, outstandingTotal),
+        ).toFixed(2),
+      );
+
+      // Budget is what this payout actually recovered — iterate FIFO.
+      let budget = actualDeduction;
+
+      for (const adj of outstanding) {
+        if (budget <= 0) break;
+        const alloc = Math.min(budget, adj.remaining);
+        const newRecovered = adj.recoveredSoFar + alloc;
+        const fully = newRecovered >= adj.full - 1e-9;
+
         await tx.ledgerEntry.update({
           where: { id: adj.id },
           data: {
             metadata: {
-              ...meta,
-              recovered: true,
-              recoveredByPayoutId: payoutId,
+              ...adj.rawMetadata,
+              recovered: fully,
+              recoveredAmount: parseFloat(newRecovered.toFixed(2)),
+              ...(fully ? { fullyRecoveredByPayoutId: payoutId } : {}),
+              lastRecoveredByPayoutId: payoutId,
             },
           },
         });
+        budget -= alloc;
       }
     }
   };

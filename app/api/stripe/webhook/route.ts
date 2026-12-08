@@ -1385,27 +1385,25 @@ async function handleBookingPaymentSuccess(
             await recordPaymentCollected(bookingId, collectedAmount, instrPayout, tx);
             logger.info(`Ledger updated (in-tx): collected=${collectedAmount} reserved=${instrPayout}${isPackage ? ' (package)' : ''}`);
 
-            // FinancialLedger — double-entry (idempotent by booking key)
+            // FinancialLedger — double-entry (idempotent by booking key).
+            // createLedgerEntriesIdempotently() silently verifies identical
+            // duplicates (safe replays). It only throws when an entry with
+            // the same key holds CONFLICTING data — a genuine financial
+            // inconsistency that must roll the confirmation back for
+            // reconciliation, never be swallowed. No message-string
+            // matching: any failure here is fatal to the transaction.
             if (userId) {
               const { recordBookingPayment: recordLedgerPayment } = await import('@/lib/services/ledger-operations');
-              try {
-                await recordLedgerPayment({
-                  bookingId,
-                  userId,
-                  providerId: booking.providerId,
-                  totalAmount: collectedAmount,
-                  platformFee: platFeeForLedger,
-                  providerPayout: instrPayout,
-                  createdBy: 'STRIPE_WEBHOOK',
-                  txClient: tx,
-                });
-              } catch (ledgerErr: any) {
-                // Duplicate idempotencyKey = already recorded — not an error.
-                // Everything else must roll the confirmation back.
-                if (!ledgerErr?.message?.includes('idempotency')) {
-                  throw ledgerErr;
-                }
-              }
+              await recordLedgerPayment({
+                bookingId,
+                userId,
+                providerId: booking.providerId,
+                totalAmount: collectedAmount,
+                platformFee: platFeeForLedger,
+                providerPayout: instrPayout,
+                createdBy: 'STRIPE_WEBHOOK',
+                txClient: tx,
+              });
             }
           }
 
