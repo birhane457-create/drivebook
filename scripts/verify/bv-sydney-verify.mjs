@@ -1,0 +1,10 @@
+import { PrismaClient } from '@prisma/client'
+const prisma = new PrismaClient()
+const idx = await prisma.$queryRawUnsafe(`SELECT indexname FROM pg_indexes WHERE tablename = 'BusinessService'`)
+console.log('Indexes:', idx.map(i => i.indexname).join(', '))
+const hist = await prisma.$queryRawUnsafe(`SELECT COUNT(*)::int as c FROM "_prisma_migrations"`)
+console.log('Migration records:', hist[0].c)
+const last = await prisma.$queryRawUnsafe(`SELECT migration_name, finished_at FROM "_prisma_migrations" ORDER BY finished_at DESC LIMIT 3`)
+console.log('Last applied:')
+for (const m of last) console.log(`  ${m.migration_name} @ ${new Date(m.finished_at).toISOString()}`)
+await prisma.$disconnect()
