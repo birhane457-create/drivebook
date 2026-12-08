@@ -17,20 +17,32 @@ UPDATE "BusinessService"
 SET "name" = LOWER(TRIM("name"))
 WHERE "name" IS DISTINCT FROM LOWER(TRIM("name"));
 
--- 2. Merge duplicates created by the normalisation: keep the earliest record,
---    delete the rest. (businessId, sortOrder) preserves ordering.
+-- 2. Merge duplicates created by the normalisation: keep the earliest record.
+--    Deterministic tie-breaker on id for identical createdAt timestamps so
+--    exactly one survivor remains per (businessId, normalisedName).
+--    NOTE: configuration fields are NOT merged — the earliest record's
+--    configuration wins. Review duplicates before production deployment:
+--      SELECT * FROM "BusinessService"
+--      WHERE ("businessId", LOWER(TRIM("name"))) IN (
+--        SELECT "businessId", LOWER(TRIM("name")) FROM "BusinessService"
+--        GROUP BY 1, 2 HAVING COUNT(*) > 1
+--      );
 DELETE FROM "BusinessService" a
 USING "BusinessService" b
 WHERE a."businessId" = b."businessId"
   AND LOWER(TRIM(a."name")) = LOWER(TRIM(b."name"))
-  AND a."createdAt" > b."createdAt";
+  AND (a."createdAt" > b."createdAt"
+       OR (a."createdAt" = b."createdAt" AND a.id > b.id));
 
--- 3. Add the unique constraint
+-- 3. Add the unique constraint — DROP first so the migration is idempotent
+--    on databases where the constraint was already created via db push or
+--    manual SQL. ALTER TABLE ... DROP CONSTRAINT IF EXISTS then ADD.
+ALTER TABLE "BusinessService"
+  DROP CONSTRAINT IF EXISTS "BusinessService_businessId_name_key";
 ALTER TABLE "BusinessService"
   ADD CONSTRAINT "BusinessService_businessId_name_key"
   UNIQUE ("businessId", "name");
 
--- 4. Add a case-insensitive unique index as the real enforcement
---    (belt and braces: the plain unique covers exact matches, this covers case)
+-- 4. Case-insensitive unique index (belt and braces; IF NOT EXISTS = idempotent)
 CREATE UNIQUE INDEX IF NOT EXISTS "BusinessService_businessId_name_ci_key"
   ON "BusinessService" ("businessId", LOWER("name"));
