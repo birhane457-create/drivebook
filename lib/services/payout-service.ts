@@ -97,8 +97,10 @@ async function logTransition(
   metadata: Record<string, unknown>,
   success = true,
   errorMessage?: string,
+  txClient?: Prisma.TransactionClient,
 ) {
-  await prisma.auditLog.create({
+  const db = txClient ?? prisma;
+  await db.auditLog.create({
     data: {
       action,
       actorId,
@@ -306,7 +308,10 @@ export async function buildPayout(
     () => prisma.$transaction(async (tx) => {
       // Lock all ADJUSTMENT entries for this provider. Any concurrent transaction
       // that tries to read or modify these rows will block until we commit.
-      await tx.$executeRaw`
+      // Using $queryRaw (not $executeRaw) because SELECT is a result-returning
+      // statement — consistent with how reservePayoutFunds() acquires its lock.
+      // The result is discarded; we only need the row-level lock.
+      await tx.$queryRaw<Array<{ id: string }>>`
         SELECT id FROM "LedgerEntry"
         WHERE type = 'ADJUSTMENT' AND "providerId" = ${providerId}
         FOR UPDATE
@@ -398,7 +403,7 @@ export async function buildPayout(
         transactionCount: transactions.length,
         providerId,
         adjustmentDeduction: lockedDeduction > 0 ? lockedDeduction : undefined,
-      });
+      }, true, undefined, tx);
 
       return {
         payoutId: payout.id,
