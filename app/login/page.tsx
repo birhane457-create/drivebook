@@ -282,8 +282,8 @@ export default function LoginPage() {
           localStorage.setItem(lastCheckKey, now.toString())
 
           if (deviceData.isNewDevice && role === 'provider') {
-            // Compute the final redirect (onboarding check) BEFORE showing OTP,
-            // so the OTP modal sends the provider to the right place after verification.
+            // Compute the final redirect (onboarding check) BEFORE showing OTP.
+            // Same policy as the standard login path: API failure → onboarding (safe default).
             let postOtpRedirect = redirectTo
             try {
               const [bizRes, profileRes] = await Promise.all([
@@ -295,7 +295,9 @@ export default function LoginPage() {
               const hasName = !!(biz?.name?.trim())
               const hasRate = profile?.hourlyRate > 0
               if (!hasName || !hasRate) postOtpRedirect = `${mainDomain}/onboarding?from=register`
-            } catch { /* non-fatal */ }
+            } catch {
+              postOtpRedirect = `${mainDomain}/onboarding?from=register`
+            }
 
             // Send OTP to the instructor's email and show the modal
             const otpRes  = await fetch('/api/verifications/otp', {
@@ -323,8 +325,10 @@ export default function LoginPage() {
       // Known device, non-instructor, or OTP unavailable → navigate immediately
       // Check whether this instructor has completed onboarding:
       // requires a Business name AND a bookable hourly rate.
-      // A business name alone does not mean the provider can receive bookings.
-      // If the API call fails, default to dashboard (don't block login).
+      // Policy: when either API is unreachable or returns an error, treat the
+      // provider as incomplete and redirect to onboarding. This is the safer
+      // default — an unknown state should not silently grant dashboard access.
+      // A provider who is set up will re-confirm on the next successful login.
       let finalRedirect = redirectTo
       if (role === 'provider') {
         try {
@@ -334,10 +338,14 @@ export default function LoginPage() {
           ])
           const biz = bizRes.ok ? await bizRes.json() : null
           const profile = profileRes.ok ? await profileRes.json() : null
+          // null means the API failed — treat as incomplete
           const hasName = !!(biz?.name?.trim())
           const hasRate = profile?.hourlyRate > 0
           if (!hasName || !hasRate) finalRedirect = `${mainDomain}/onboarding?from=register`
-        } catch { /* non-fatal — use default redirect */ }
+        } catch {
+          // Network failure — also redirect to onboarding (safe default)
+          finalRedirect = `${mainDomain}/onboarding?from=register`
+        }
       }
 
       // Show biometric setup prompt before navigating (native app only, first time)

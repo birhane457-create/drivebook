@@ -153,7 +153,17 @@ export default function OnboardingPage() {
     }
   }
 
+  // Steps 0 (identity) and 3 (services) are required — they set the name and
+  // hourly rate that the login check and public checkout depend on.
+  // Steps 1 (terminology) and 2 (branding) are optional — cosmetic only.
+  const REQUIRED_STEPS = new Set([0, 3])
+
   const skip = () => {
+    if (REQUIRED_STEPS.has(step)) {
+      // Required step — do not allow skip; nudge the provider to fill it in
+      alert('This step is required to make your profile bookable. Please fill in the details before continuing.')
+      return
+    }
     if (step < STEPS.length - 1) setStep(s => s + 1)
     else router.push('/dashboard')
   }
