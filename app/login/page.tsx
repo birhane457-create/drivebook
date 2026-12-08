@@ -286,11 +286,15 @@ export default function LoginPage() {
             // so the OTP modal sends the provider to the right place after verification.
             let postOtpRedirect = redirectTo
             try {
-              const bizRes = await fetch('/api/business', { cache: 'no-store' })
-              if (bizRes.ok) {
-                const biz = await bizRes.json()
-                if (!biz?.name?.trim()) postOtpRedirect = `${mainDomain}/onboarding?from=register`
-              }
+              const [bizRes, profileRes] = await Promise.all([
+                fetch('/api/business', { cache: 'no-store' }),
+                fetch('/api/instructor/profile', { cache: 'no-store' }),
+              ])
+              const biz = bizRes.ok ? await bizRes.json() : null
+              const profile = profileRes.ok ? await profileRes.json() : null
+              const hasName = !!(biz?.name?.trim())
+              const hasRate = profile?.hourlyRate > 0
+              if (!hasName || !hasRate) postOtpRedirect = `${mainDomain}/onboarding?from=register`
             } catch { /* non-fatal */ }
 
             // Send OTP to the instructor's email and show the modal
@@ -317,20 +321,22 @@ export default function LoginPage() {
       }
 
       // Known device, non-instructor, or OTP unavailable → navigate immediately
-      // Check whether this instructor has completed onboarding (has a Business name set).
-      // This is more reliable than a time-window check: it works on any login,
-      // correctly skips providers who already finished, and correctly catches providers
-      // who registered but never completed the wizard.
+      // Check whether this instructor has completed onboarding:
+      // requires a Business name AND a bookable hourly rate.
+      // A business name alone does not mean the provider can receive bookings.
+      // If the API call fails, default to dashboard (don't block login).
       let finalRedirect = redirectTo
       if (role === 'provider') {
         try {
-          const bizRes = await fetch('/api/business', { cache: 'no-store' })
-          if (bizRes.ok) {
-            const biz = await bizRes.json()
-            // A provider without a business name has not completed onboarding
-            const hasCompletedSetup = !!(biz?.name?.trim())
-            if (!hasCompletedSetup) finalRedirect = `${mainDomain}/onboarding?from=register`
-          }
+          const [bizRes, profileRes] = await Promise.all([
+            fetch('/api/business', { cache: 'no-store' }),
+            fetch('/api/instructor/profile', { cache: 'no-store' }),
+          ])
+          const biz = bizRes.ok ? await bizRes.json() : null
+          const profile = profileRes.ok ? await profileRes.json() : null
+          const hasName = !!(biz?.name?.trim())
+          const hasRate = profile?.hourlyRate > 0
+          if (!hasName || !hasRate) finalRedirect = `${mainDomain}/onboarding?from=register`
         } catch { /* non-fatal — use default redirect */ }
       }
 

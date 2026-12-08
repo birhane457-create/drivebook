@@ -63,15 +63,30 @@ export async function POST(req: NextRequest) {
 
     const bizId = `biz_${session!.user!.providerId}`
 
-    // Default sortOrder to end of list
-    if (parsed.data.sortOrder === undefined) {
-      const count = await (prisma as any).businessService.count({ where: { businessId: bizId } })
-      parsed.data.sortOrder = count
-    }
-
-    const service = await (prisma as any).businessService.create({
-      data: { businessId: bizId, ...parsed.data },
+    // Upsert by (businessId, name) — idempotent on retry after partial save failure.
+    // If a service with this name already exists for this business, update it;
+    // otherwise create it. This prevents duplicate services when the wizard
+    // retries after a partial failure mid-loop.
+    const existing = await (prisma as any).businessService.findFirst({
+      where: { businessId: bizId, name: parsed.data.name },
     })
+
+    let service
+    if (existing) {
+      service = await (prisma as any).businessService.update({
+        where: { id: existing.id },
+        data: { businessId: bizId, ...parsed.data },
+      })
+    } else {
+      // Default sortOrder to end of list
+      if (parsed.data.sortOrder === undefined) {
+        const count = await (prisma as any).businessService.count({ where: { businessId: bizId } })
+        parsed.data.sortOrder = count
+      }
+      service = await (prisma as any).businessService.create({
+        data: { businessId: bizId, ...parsed.data },
+      })
+    }
 
     return NextResponse.json({ success: true, service }, { status: 201 })
   } catch (err) {

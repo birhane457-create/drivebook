@@ -111,11 +111,17 @@ export default function OnboardingPage() {
           const durationHours = firstPricedService.duration / 60
           const hourlyRate = durationHours > 0 ? Math.round((firstPricedService.price / durationHours) * 100) / 100 : firstPricedService.price
           if (hourlyRate > 0) {
-            await fetch('/api/instructor/settings', {
-              method: 'PATCH',
+            // Settings route exports PUT, not PATCH
+            const rateRes = await fetch('/api/instructor/settings', {
+              method: 'PUT',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ hourlyRate }),
-            }).catch(() => {}) // best-effort sync; hourlyRate is editable in settings later
+            })
+            if (!rateRes.ok) {
+              const err = await rateRes.json().catch(() => ({}))
+              alert(`Saved your service but could not sync the hourly rate: ${(err as any).error ?? rateRes.statusText}. Update it in Settings → Pricing.`)
+              // Don't block — service was saved; rate sync is best-effort after the alert
+            }
           }
         }
         setSaving(false)
