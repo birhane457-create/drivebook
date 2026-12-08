@@ -35,6 +35,6 @@ Source trace of checkout → Stripe → webhook → booking confirmation → led
 
 - Typecheck: clean (`tsc --noEmit`, 0 errors).
 - Routes compile and respond (dev server, unauthenticated probes → 401/400).
-- Unit tests: `__tests__/unit/gp-financial-fixes.test.ts` 18/18 PASS (pure-function tests, no DB required).
+- Unit tests: `__tests__/unit/gp-financial-fixes.test.ts` 23/23 PASS (pure-function tests, no DB required). Tests call production functions directly.
 - Integration tests: BLOCKED — Japan test DB (`aws-1-ap-northeast-1`) unreachable on both 5432 and 6543. Runtime verification of ledger atomicity and the live Stripe test payment pending DB/Stripe test-mode availability.
 - Stripe test payment trace: BLOCKED — requires positive identification that `STRIPE_SECRET_KEY` is `sk_test_...`, connected account is test mode, webhook endpoint uses matching signing secret, and test customer/payment method are used.

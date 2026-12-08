@@ -498,9 +498,15 @@ export async function commitPayoutCompletion(
               recoveredAmount: alloc.newRecoveredAmount,
               ...(alloc.fullyRecovered ? { fullyRecoveredByPayoutId: payoutId } : {}),
               lastRecoveredByPayoutId: payoutId,
-              // Store the amount THIS payout allocated so the notification
-              // email can report the correct per-entry deduction.
-              allocatedByPayout: { [payoutId]: alloc.allocated },
+              // Merge into existing allocatedByPayout map to preserve per-payout
+              // history across multiple partial recoveries.
+              allocatedByPayout: {
+                ...(typeof (adj.rawMetadata.allocatedByPayout as unknown) === 'object' &&
+                  adj.rawMetadata.allocatedByPayout !== null
+                  ? (adj.rawMetadata.allocatedByPayout as Record<string, number>)
+                  : {}),
+                [payoutId]: alloc.allocated,
+              },
             },
           },
         });
