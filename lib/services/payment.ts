@@ -35,11 +35,16 @@ export class PaymentService {
     options?: {
       /**
        * Commission rate locked at booking-confirmation time, expressed as a
-       * PERCENT (e.g. 15 for 15%). Note Booking.commissionRate stores a
+       * PERCENT (e.g. 15 for 15%). Note: Booking.commissionRate stores a
        * FRACTION (0.15) — multiply by 100 before passing it here.
        * When supplied (and > 0), it is used verbatim — the live tier rate
        * is NOT re-fetched. This keeps payout amounts immutable against
        * mid-cycle tier changes.
+       *
+       * Note: check-out and webhook backfills do NOT use this option — they
+       * read the booking's locked fields directly (price, providerPayout,
+       * commissionRate) to avoid any percent/fraction confusion. This option
+       * is provided for callers that have only the percent available.
        */
       lockedCommissionRate?: number | Decimal | string | null
     }

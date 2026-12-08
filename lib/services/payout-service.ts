@@ -36,7 +36,7 @@ import Stripe from 'stripe';
 import { prisma } from '@/lib/prisma';
 import { smsService } from '@/lib/services/sms';
 import { emailService } from '@/lib/services/email';
-import { appendLedgerEntry, incrementLedger, assertSufficientBalance, assertNonNegativeBalance, getPlatformLedger, reservePayoutFunds, commitPayoutCompletion, releasePayoutReservation } from '@/lib/services/ledger-service';
+import { appendLedgerEntry, incrementLedger, assertSufficientBalance, assertNonNegativeBalance, getPlatformLedger, reservePayoutFunds, commitPayoutCompletion, releasePayoutReservation, getOutstandingAdjustments } from '@/lib/services/ledger-service';
 import { sendAlert } from '@/lib/services/alert-service';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, { apiVersion: '2026-02-25.clover' });
@@ -164,21 +164,18 @@ export async function buildPayout(
   const transactions = await prisma.transaction.findMany({ where });
   if (!transactions.length) throw new Error('No eligible transactions for payout');
 
-  // P1-2 FIX: Prisma cannot filter on JSON metadata keys in aggregate().
-  // Using findMany + JS filter to correctly exclude already-recovered adjustments
-  // that were previously being double-deducted in subsequent payout runs.
-  const allAdjustments = await prisma.ledgerEntry.findMany({
-    where: { type: 'ADJUSTMENT', providerId },
-  });
-  const unrecoveredAdjustments = allAdjustments.filter(
-    (e: { metadata: unknown }) => !(e.metadata as Record<string, unknown>)?.recovered
+  // P1-2 FIX / GP-6.2 (partial recovery): Prisma cannot filter on JSON
+  // metadata keys. getOutstandingAdjustments() resolves each ADJUSTMENT
+  // entry's REMAINING balance (|amount| − recoveredAmount), so a payout
+  // only deducts what previous payouts have not yet recovered.
+  const outstandingAdjustments = await getOutstandingAdjustments(providerId);
+  const adjustmentSumDec = sumAmounts(
+    outstandingAdjustments.map((a) => toDecimal(a.remaining))
   );
-  // Use Decimal for precise adjustment calculation
-  const adjustmentsDec = unrecoveredAdjustments.map((e: { amount: number | Decimal }) => 
-    toDecimal(e.amount)
+  const adjustmentDeductionDec = maxAmount(
+    toDecimal(0),
+    adjustmentSumDec.isNegative() ? adjustmentSumDec.abs() : adjustmentSumDec
   );
-  const adjustmentSumDec = sumAmounts(adjustmentsDec);
-  const adjustmentDeductionDec = maxAmount(toDecimal(0), adjustmentSumDec.isNegative() ? adjustmentSumDec.abs() : toDecimal(0));
   const adjustmentDeduction = toNumber(roundAmount(adjustmentDeductionDec, 2));
   if (adjustmentDeduction > 0) {
     console.log(
@@ -854,11 +851,11 @@ export async function executePayout(
       // deducted again on every subsequent payout. Now re-thrown so the payout
       // remains PAID (transfer committed) but the deduction tracking is retried.
       // Admin can re-run markAdjustmentsRecovered() if the email or SMS step fails.
-      // FIX #8 / GP-6.2: unrecovered ADJUSTMENT entries are now marked as
-      // recovered INSIDE commitPayoutCompletion (same transaction as the
-      // PAID transition). This loop only collects the details for the
-      // instructor deduction email — entries are identified by
-      // recoveredByPayoutId === payoutId.
+      // FIX #8 / GP-6.2: unrecovered ADJUSTMENT entries are marked (fully or
+      // partially) INSIDE commitPayoutCompletion, budgeted to the amount
+      // this payout actually recovered. This loop only collects details for
+      // the instructor deduction email — entries touched by this payout are
+      // identified by lastRecoveredByPayoutId.
       const unrecoveredForMark = await prisma.ledgerEntry.findMany({
         where: { type: 'ADJUSTMENT', providerId: payout.providerId },
       });
@@ -866,7 +863,7 @@ export async function executePayout(
 
       for (const adj of unrecoveredForMark) {
         const meta = (adj.metadata as any) ?? {};
-        if (meta.recoveredByPayoutId === payoutId) {
+        if (meta.lastRecoveredByPayoutId === payoutId) {
           if ((meta as any).referenceId && ((meta as any).referenceId.startsWith('clx') || (meta as any).referenceId.startsWith('cm'))) {
             adjustmentDetails.push({
               bookingId: (meta as any).referenceId,
