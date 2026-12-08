@@ -34,11 +34,12 @@ WHERE a."businessId" = b."businessId"
   AND (a."createdAt" > b."createdAt"
        OR (a."createdAt" = b."createdAt" AND a.id > b.id));
 
--- 3. Add the unique constraint — DROP first so the migration is idempotent
---    on databases where the constraint was already created via db push or
---    manual SQL. ALTER TABLE ... DROP CONSTRAINT IF EXISTS then ADD.
+-- 3. Add the unique constraint — DROP both constraint AND index first.
+--    db push creates a unique INDEX (not a constraint), so DROP CONSTRAINT
+--    alone leaves the index behind and ADD CONSTRAINT collides with 42P07.
 ALTER TABLE "BusinessService"
   DROP CONSTRAINT IF EXISTS "BusinessService_businessId_name_key";
+DROP INDEX IF EXISTS "BusinessService_businessId_name_key";
 ALTER TABLE "BusinessService"
   ADD CONSTRAINT "BusinessService_businessId_name_key"
   UNIQUE ("businessId", "name");
