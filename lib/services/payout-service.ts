@@ -42,6 +42,7 @@ import { sendAlert } from '@/lib/services/alert-service';
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, { apiVersion: '2026-02-25.clover' });
 
 import { Decimal } from '@prisma/client/runtime/library';
+import type { Prisma } from '@prisma/client';
 import {
   toDecimal,
   toNumber,
@@ -853,6 +854,11 @@ export async function executePayout(
       // deducted again on every subsequent payout. Now re-thrown so the payout
       // remains PAID (transfer committed) but the deduction tracking is retried.
       // Admin can re-run markAdjustmentsRecovered() if the email or SMS step fails.
+      // FIX #8 / GP-6.2: unrecovered ADJUSTMENT entries are now marked as
+      // recovered INSIDE commitPayoutCompletion (same transaction as the
+      // PAID transition). This loop only collects the details for the
+      // instructor deduction email — entries are identified by
+      // recoveredByPayoutId === payoutId.
       const unrecoveredForMark = await prisma.ledgerEntry.findMany({
         where: { type: 'ADJUSTMENT', providerId: payout.providerId },
       });
@@ -860,11 +866,7 @@ export async function executePayout(
 
       for (const adj of unrecoveredForMark) {
         const meta = (adj.metadata as any) ?? {};
-        if (!meta.recovered) {
-          await prisma.ledgerEntry.update({
-            where: { id: adj.id },
-            data: { metadata: { ...meta, recovered: true, recoveredByPayoutId: payoutId } },
-          });
+        if (meta.recoveredByPayoutId === payoutId) {
           if ((meta as any).referenceId && ((meta as any).referenceId.startsWith('clx') || (meta as any).referenceId.startsWith('cm'))) {
             adjustmentDetails.push({
               bookingId: (meta as any).referenceId,
@@ -1188,10 +1190,13 @@ export async function recordPaymentCollected(
   bookingId: string,
   amount: number,
   providerPayout: number,
+  /** GP-4.2: pass the outer transaction client so this write is atomic
+   *  with the caller's confirmation transaction. */
+  txClient?: import('@prisma/client').Prisma.TransactionClient,
 ) {
   // PH5-SCH-22 FIX: Wrap LedgerEntry + PlatformLedger writes in transaction
   // to prevent partial failures that corrupt totalCollected.
-  await prisma.$transaction(async (tx) => {
+  const run = async (tx: Prisma.TransactionClient) => {
     await appendLedgerEntry({
       type: 'PAYMENT_COLLECTED',
       amount,
@@ -1199,12 +1204,18 @@ export async function recordPaymentCollected(
       referenceType: 'BOOKING',
       description: `Booking ${bookingId} payment captured`,
     }, tx);
-    
+
     await incrementLedger({
       totalCollected: amount,
       totalReserved: providerPayout,
     }, tx);
-  });
+  };
+
+  if (txClient) {
+    await run(txClient);
+  } else {
+    await prisma.$transaction(run);
+  }
 }
 
 // Record refund issued (called from refund route)

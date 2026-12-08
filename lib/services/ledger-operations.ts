@@ -51,6 +51,10 @@ export async function recordBookingPayment(params: {
   providerPayout: number | Decimal;
   transactionId?: string;
   createdBy?: string;
+  /** GP-4.2: Pass the outer Prisma transaction so this write is atomic
+   *  with the booking confirmation. Without a txClient the ledger write
+   *  runs outside the confirmation transaction and can be lost on a crash. */
+  txClient?: Prisma.TransactionClient;
 }) {
   const {
     bookingId,
@@ -61,6 +65,7 @@ export async function recordBookingPayment(params: {
     providerPayout,
     transactionId,
     createdBy = 'SYSTEM',
+    txClient,
   } = params;
 
   // Convert to Decimal for validation
@@ -134,7 +139,7 @@ export async function recordBookingPayment(params: {
     },
   ];
 
-  return createLedgerEntriesIdempotently(entries);
+  return createLedgerEntriesIdempotently(entries, txClient);
 }
 
 export async function recordPdaFundsHeld(params: {

@@ -175,8 +175,11 @@ export async function POST(
       }
 
       // ✅ IDEMPOTENCY: Check if transaction already exists
+      // GP-5.2 related: only BOOKING_PAYMENT rows are payout records — a
+      // PACKAGE_FEE row (package purchase platform fee) must not suppress
+      // creation of the per-lesson payout row for this booking.
       const existingTransaction = await (tx as any).transaction.findFirst({
-        where: { bookingId }
+        where: { bookingId, type: 'BOOKING_PAYMENT' }
       });
 
       if (existingTransaction) {
@@ -206,6 +209,35 @@ export async function POST(
           }
         }
       } else {
+        // GP-5.1: Transaction economics must mirror the booking's locked
+        // financial fields (price, commissionRate, providerPayout), NEVER the
+        // live tier rate — a mid-cycle tier change must not re-base payouts.
+        // Note: Booking.commissionRate is stored as a FRACTION (0.15 = 15%).
+        const bPrice = Number(booking.price ?? 0);
+        const bRateFraction = Number(booking.commissionRate ?? 0);
+        const bPayout = Number(booking.providerPayout ?? 0);
+        const bPlatformFee = Number(booking.platformFee ?? 0);
+
+        let txAmount = bPrice;
+        let txRateFraction = bRateFraction;
+        let txPayout = bPayout;
+        let txPlatformFee = bPlatformFee;
+
+        if (!(bPrice > 0 && bRateFraction > 0 && bPayout > 0)) {
+          // Legacy row without locked economics — fall back to the live rate
+          // and derive consistent figures. This is the only permitted
+          // live-rate read in check-out.
+          const { getCommissionRate } = await import('@/lib/services/platform-pricing');
+          const providerRow = await (tx as any).provider.findUnique({
+            where: { id: booking.providerId },
+            select: { subscriptionTier: true },
+          });
+          const pct = await getCommissionRate(providerRow?.subscriptionTier ?? 'BASIC');
+          txRateFraction = pct / 100;
+          txPayout = parseFloat((bPrice * (1 - txRateFraction)).toFixed(2));
+          txPlatformFee = parseFloat((bPrice - txPayout).toFixed(2));
+        }
+
         // No transaction row at all. Only create one if payment is confirmed.
         if (!updated.isPaid) {
           // Booking was never paid (PENDING_PAYMENT that bypassed check-in gate, or
@@ -213,29 +245,21 @@ export async function POST(
           // Flag for reconciliation — admin must resolve before any payout can occur.
           console.error(`[check-out] RECONCILIATION REQUIRED: booking ${bookingId} completed with no payment evidence (isPaid=false, no transaction row). Creating a FAILED reconciliation record.`);
 
-          const { PaymentService } = await import('@/lib/services/payment');
-          const paymentService = new PaymentService();
-          const calculation = await paymentService.calculateCommission(
-            booking.providerId,
-            booking.customerId,
-            booking.price
-          );
-
           await (tx as any).transaction.create({
             data: {
               bookingId,
               providerId: booking.providerId,
               type: 'BOOKING_PAYMENT',
-              amount: calculation.totalAmount,
-              platformFee: calculation.platformFee,
-              providerPayout: calculation.providerPayout,
-              commissionRate: calculation.commissionRate,
+              amount: txAmount,
+              platformFee: txPlatformFee,
+              providerPayout: txPayout,
+              commissionRate: txRateFraction,
               status: 'FAILED', // NOT payable — payment evidence missing
               processedAt: new Date(),
               description: `Booking completed without confirmed payment — reconciliation required`,
               metadata: {
                 reconciliationRequired: true,
-                isFirstBooking: calculation.isFirstBooking,
+                isFirstBooking: Boolean((booking as any).isFirstBooking),
                 reason: 'isPaid=false at checkout; no prior payment transaction found',
               },
             },
@@ -244,28 +268,20 @@ export async function POST(
           // Payment confirmed but transaction row is missing — create it now.
           console.warn(`[check-out] Transaction missing for paid booking ${bookingId}, creating now`);
 
-          const { PaymentService } = await import('@/lib/services/payment');
-          const paymentService = new PaymentService();
-          const calculation = await paymentService.calculateCommission(
-            booking.providerId,
-            booking.customerId,
-            booking.price
-          );
-
           await (tx as any).transaction.create({
             data: {
               bookingId,
               providerId: booking.providerId,
               type: 'BOOKING_PAYMENT',
-              amount: calculation.totalAmount,
-              platformFee: calculation.platformFee,
-              providerPayout: calculation.providerPayout,
-              commissionRate: calculation.commissionRate,
+              amount: txAmount,
+              platformFee: txPlatformFee,
+              providerPayout: txPayout,
+              commissionRate: txRateFraction,
               status: 'COMPLETED',
               processedAt: new Date(),
-              description: `Booking payment - ${calculation.isFirstBooking ? 'First booking with client' : 'Repeat booking'}`,
+              description: `Booking payment — ${(booking as any).isFirstBooking ? 'First booking with client' : 'Repeat booking'}`,
               metadata: {
-                isFirstBooking: calculation.isFirstBooking,
+                isFirstBooking: Boolean((booking as any).isFirstBooking),
               },
             },
           });

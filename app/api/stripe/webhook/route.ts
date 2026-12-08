@@ -1052,6 +1052,27 @@ async function handleWalletPaymentSuccess(
               createdBy: 'STRIPE_WEBHOOK',
               txClient: tx,
             });
+
+            // GP-4.1 FIX: a wallet top-up is a real Stripe collection. It
+            // must increase PlatformLedger.totalCollected, otherwise later
+            // wallet-funded lesson payouts fail the available-balance check
+            // (availableBalance = collected − paidOut − refunded − reserved).
+            // The full amount_received is collected; the top-up fee is
+            // platform revenue, the credited amount funds future lesson
+            // payouts. Guarded on wasAlreadyConfirmed so webhook replays
+            // never double-increment.
+            if (!confirmation.wasAlreadyConfirmed) {
+              const { appendLedgerEntry, incrementLedger } = await import('@/lib/services/ledger-service');
+              const collectedTotal = parseFloat((paymentIntent.amount_received / 100).toFixed(2));
+              await appendLedgerEntry({
+                type: 'PAYMENT_COLLECTED',
+                amount: collectedTotal,
+                referenceId: confirmedTx.id,
+                referenceType: 'WALLET_TRANSACTION',
+                description: `Wallet top-up ${confirmedTx.id} payment captured (PI ${paymentIntent.id})`,
+              }, tx);
+              await incrementLedger({ totalCollected: collectedTotal }, tx);
+            }
           }
         }
               }, SERIALIZABLE_TX);
@@ -1259,15 +1280,135 @@ async function handleBookingPaymentSuccess(
           });
       
           // Update transaction â€” SETTLED means eligible for payout
-          await (tx as any).transaction.updateMany({
-            where: { stripePaymentIntentId: paymentIntentId },
-            data: {
-              status: 'SETTLED',
-              processedAt: new Date(),
-              stripeChargeId: (paymentIntent as any).charges?.data[0]?.id,
+          // GP-3.1/GP-5.2 FIX: In the Book Now flow the PENDING Transaction is
+          // created at booking time WITHOUT a PaymentIntent id (the intent is
+          // created afterwards in create-intent), so matching by
+          // stripePaymentIntentId alone updates zero rows. Resolve by
+          // bookingId as a fallback, and if no Transaction row exists at all,
+          // create one with the booking's locked economics so the payment is
+          // linked to its Stripe PaymentIntent (audit/reconciliation) and is
+          // payout-eligible once the lesson completes.
+          {
+            const chargeId = (paymentIntent as any).charges?.data[0]?.id;
+            const settled = await (tx as any).transaction.updateMany({
+              where: { stripePaymentIntentId: paymentIntentId },
+              data: {
+                status: 'SETTLED',
+                processedAt: new Date(),
+                stripeChargeId: chargeId,
+              }
+            });
+
+            if (settled.count === 0) {
+              const pendingByBooking = await (tx as any).transaction.findFirst({
+                where: { bookingId, type: 'BOOKING_PAYMENT' },
+                orderBy: { createdAt: 'desc' },
+              });
+
+              if (pendingByBooking) {
+                await (tx as any).transaction.update({
+                  where: { id: pendingByBooking.id },
+                  data: {
+                    status: 'SETTLED',
+                    processedAt: new Date(),
+                    stripePaymentIntentId: paymentIntentId,
+                    stripeChargeId: chargeId,
+                  }
+                });
+              } else {
+                // No Transaction row exists — create one from the booking's
+                // LOCKED economics (GP-5.1: never the live tier rate).
+                // PACKAGE bookings are EXCLUDED: their Stripe payment is
+                // recorded as a PACKAGE_FEE Transaction (providerPayout: 0)
+                // below, and the per-lesson payout rows are created at each
+                // lesson's check-out. A package-level BOOKING_PAYMENT here
+                // would be promoted at the parent's check-out and pay the
+                // whole package share a second time.
+                const bPrice = Number((booking as any).price ?? 0);
+                const isPackage = Boolean((booking as any).isPackageBooking)
+                  && Number((booking as any).packageTotalPaid ?? 0) > 0;
+                const rateFraction = Number((booking as any).commissionRate ?? 0) > 0
+                  ? Number((booking as any).commissionRate)
+                  : 0.15;
+                const bPayout = Number((booking as any).providerPayout ?? 0);
+
+                if (!isPackage && bPrice > 0) {
+                  const txPayout = bPayout > 0
+                    ? bPayout
+                    : parseFloat((bPrice * (1 - rateFraction)).toFixed(2));
+                  const txFee = parseFloat((bPrice - txPayout).toFixed(2));
+
+                  await (tx as any).transaction.create({
+                    data: {
+                      bookingId,
+                      providerId: booking.providerId,
+                      type: 'BOOKING_PAYMENT',
+                      amount: bPrice,
+                      platformFee: txFee,
+                      providerPayout: txPayout,
+                      commissionRate: rateFraction,
+                      status: 'SETTLED',
+                      processedAt: new Date(),
+                      stripePaymentIntentId: paymentIntentId,
+                      stripeChargeId: chargeId,
+                      description: 'Booking payment (webhook backfill) — single lesson',
+                      metadata: { webhookBackfill: true },
+                    }
+                  });
+                }
+              }
             }
-          });
+          }
       
+          // GP-4.2 FIX: record the payment in BOTH ledgers INSIDE the
+          // confirmation transaction, so the booking confirmation and the
+          // ledger can never diverge. A failure here rolls the whole
+          // confirmation back — Stripe retries, nothing is half-written.
+          // (Previously this ran after commit with a non-critical catch,
+          // leaving totalCollected permanently understated on failure.)
+          {
+            const isPackage = Boolean((booking as any).isPackageBooking)
+              && Number((booking as any).packageTotalPaid ?? 0) > 0;
+            const collectedAmount = isPackage
+              ? Number((booking as any).packageTotalPaid)
+              : Number(booking.price ?? 0);
+            const rateFraction = Number((booking as any).commissionRate ?? 0) > 0
+              ? Number((booking as any).commissionRate)
+              : 0.15;
+            const bPayout = Number(booking.providerPayout ?? 0);
+            const instrPayout = isPackage
+              ? parseFloat((collectedAmount * (1 - rateFraction)).toFixed(2))
+              : (bPayout > 0 ? bPayout : parseFloat((Number(booking.price ?? 0) * (1 - rateFraction)).toFixed(2)));
+            const platFeeForLedger = parseFloat((collectedAmount - instrPayout).toFixed(2));
+
+            // Payout-service ledger (totalCollected/totalReserved)
+            await recordPaymentCollected(bookingId, collectedAmount, instrPayout, tx);
+            logger.info(`Ledger updated (in-tx): collected=${collectedAmount} reserved=${instrPayout}${isPackage ? ' (package)' : ''}`);
+
+            // FinancialLedger — double-entry (idempotent by booking key)
+            if (userId) {
+              const { recordBookingPayment: recordLedgerPayment } = await import('@/lib/services/ledger-operations');
+              try {
+                await recordLedgerPayment({
+                  bookingId,
+                  userId,
+                  providerId: booking.providerId,
+                  totalAmount: collectedAmount,
+                  platformFee: platFeeForLedger,
+                  providerPayout: instrPayout,
+                  createdBy: 'STRIPE_WEBHOOK',
+                  txClient: tx,
+                });
+              } catch (ledgerErr: any) {
+                // Duplicate idempotencyKey = already recorded — not an error.
+                // Everything else must roll the confirmation back.
+                if (!ledgerErr?.message?.includes('idempotency')) {
+                  throw ledgerErr;
+                }
+              }
+            }
+          }
+
           // -- Wallet: credit face value, record PACKAGE_FEE, debit first lesson ------
           // Approved accounting policy (PACKAGE-ACCOUNTING-POLICY.md, 2026-10-18):
           //   Face-Value Model A:
@@ -1645,12 +1786,39 @@ async function handleBookingPaymentSuccess(
         providerPayout: true,
         commissionRate: true,
         providerId: true,
+        isPackageBooking: true,
+        packageTotalPaid: true,
         customer: { select: { userId: true } },
       },
     }) as any;
     if (ledgerBooking) {
-      const instrPayout = (ledgerBooking as any).providerPayout
-        ?? ledgerBooking.price * (1 - ((ledgerBooking as any).commissionRate ?? 15) / 100);
+      // GP-4.1 FIX: For a package booking, the money actually collected by
+      // Stripe is packageTotalPaid (the whole package), NOT booking.price
+      // (which is only the first lesson). Understating totalCollected here
+      // makes the payout balance check (availableBalance) reject legitimate
+      // payouts once cumulative lesson payouts exceed the first-lesson price.
+      const isPackage = Boolean(ledgerBooking.isPackageBooking)
+        && Number(ledgerBooking.packageTotalPaid ?? 0) > 0;
+      const collectedAmount = isPackage
+        ? Number(ledgerBooking.packageTotalPaid)
+        : Number(ledgerBooking.price);
+
+      // Booking.commissionRate is stored as a FRACTION (0.15 = 15%).
+      const rateFraction = Number(ledgerBooking.commissionRate ?? 0) > 0
+        ? Number(ledgerBooking.commissionRate)
+        : 0.15; // legacy default (BASIC)
+
+      // Instructor share of the COLLECTED amount:
+      //   non-package: the booking's locked providerPayout
+      //   package:     packageTotalPaid × (1 − commissionRate) — lessons are
+      //                paid out individually from wallet credit as they
+      //                complete, so the full package's instructor share is
+      //                what the platform owes against this collection.
+      const instrPayout = isPackage
+        ? parseFloat((collectedAmount * (1 - rateFraction)).toFixed(2))
+        : Number(ledgerBooking.providerPayout ?? 0) > 0
+          ? Number(ledgerBooking.providerPayout)
+          : parseFloat((ledgerBooking.price * (1 - rateFraction)).toFixed(2));
 
       // For ledger double-entry, platformFee must equal the total DriveBook
       // retention (price - providerPayout) so that the accounting identity holds:
@@ -1667,33 +1835,19 @@ async function handleBookingPaymentSuccess(
       //
       // Using booking.platformFee (0) produces:  70 ? 0 + 59.5  ? mismatch.
       // Using price - providerPayout ($10.50):   70 = 10.50 + 59.50  ?
-      const platFeeForLedger = parseFloat((ledgerBooking.price - instrPayout).toFixed(2));
+      const platFeeForLedger = parseFloat((collectedAmount - instrPayout).toFixed(2));
       const platFee = platFeeForLedger > 0 ? platFeeForLedger
         : ((ledgerBooking as any).platformFee ?? 0);
 
-      // Existing payout-service ledger (totalCollected/totalReserved)
-      await recordPaymentCollected(bookingId, ledgerBooking.price, instrPayout);
-      logger.info(`âœ… Ledger updated: collected=${ledgerBooking.price} reserved=${instrPayout}`);
-
-      // FinancialLedger â€” double-entry via ledger-operations
-      // Idempotency key: `booking-${bookingId}-payment` â€” deterministic, safe to retry
-      const { recordBookingPayment: recordLedgerPayment } = await import('@/lib/services/ledger-operations');
+      // GP-4.2: totalCollected is now incremented INSIDE the confirmation
+      // transaction above. This post-commit block must NOT write the ledger
+      // again (double-count) — recordPaymentCollected is not idempotent.
+      const { recordBookingPayment: _unusedRecordLedgerPayment } = await import('@/lib/services/ledger-operations');
       const clientUserId = ledgerBooking.customer?.userId;
       if (clientUserId) {
-        await recordLedgerPayment({
-          bookingId,
-          userId: clientUserId,
-          providerId: ledgerBooking.providerId,
-          totalAmount: ledgerBooking.price,
-          platformFee: platFee,
-          providerPayout: instrPayout,
-          createdBy: 'STRIPE_WEBHOOK',
-        }).catch((err: Error) => {
-          // Duplicate idempotencyKey = already recorded â€” not an error
-          if (!err.message?.includes('idempotency')) {
-            logger.error('[FinancialLedger] recordBookingPayment failed (non-critical):', { bookingId, error: err.message });
-          }
-        });
+        // FinancialLedger double-entry also moved into the confirmation
+        // transaction above (idempotent by `booking-${bookingId}-payment`).
+        logger.info(`FinancialLedger entry for booking ${bookingId} recorded in-tx`);
       }
     }
   } catch (ledgerErr) {

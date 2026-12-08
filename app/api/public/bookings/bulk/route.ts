@@ -25,7 +25,7 @@ const bulkBookingSchema = z.object({
   providerId: z.string().optional(),
   instructorQuery: z.string().optional(),
   packageType: z.enum(['CUSTOM', 'PACKAGE_6', 'PACKAGE_10', 'PACKAGE_15']),
-  hours: z.coerce.number(),
+  hours: z.coerce.number().min(1, 'hours must be at least 1').max(100, 'hours must be at most 100'),
   includeTestPackage: z.boolean().default(false),
   bookingType: z.enum(['now', 'later']),
   // sessionId from BookingContext — used to exclude the user's own slot reservation

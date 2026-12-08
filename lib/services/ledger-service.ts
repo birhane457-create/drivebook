@@ -358,6 +358,30 @@ export async function commitPayoutCompletion(
         tx,
       );
     }
+
+    // GP-6.2 FIX: mark this instructor's unrecovered post-payout ADJUSTMENT
+    // entries as recovered INSIDE the payout completion transaction. Running
+    // this outside (as previously) left a window where a crash after the
+    // Stripe transfer but before the marking loop caused the same ADJUSTMENT
+    // entries to be deducted again on the next payout.
+    const adjustmentsForPayout = await tx.ledgerEntry.findMany({
+      where: { type: 'ADJUSTMENT', providerId: payout.providerId },
+    });
+    for (const adj of adjustmentsForPayout) {
+      const meta = (adj.metadata as Record<string, unknown> | null) ?? {};
+      if (!meta.recovered) {
+        await tx.ledgerEntry.update({
+          where: { id: adj.id },
+          data: {
+            metadata: {
+              ...meta,
+              recovered: true,
+              recoveredByPayoutId: payoutId,
+            },
+          },
+        });
+      }
+    }
   };
 
   if (txClient) {
