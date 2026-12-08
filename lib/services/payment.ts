@@ -31,7 +31,18 @@ export class PaymentService {
   async calculateCommission(
     providerId: string,
     customerId: string,
-    bookingAmount: number | Decimal
+    bookingAmount: number | Decimal,
+    options?: {
+      /**
+       * Commission rate locked at booking-confirmation time, expressed as a
+       * PERCENT (e.g. 15 for 15%). Note Booking.commissionRate stores a
+       * FRACTION (0.15) — multiply by 100 before passing it here.
+       * When supplied (and > 0), it is used verbatim — the live tier rate
+       * is NOT re-fetched. This keeps payout amounts immutable against
+       * mid-cycle tier changes.
+       */
+      lockedCommissionRate?: number | Decimal | string | null
+    }
   ): Promise<CommissionCalculation> {
     const instructor = await prisma.provider.findUnique({
       where: { id: providerId },
@@ -44,9 +55,20 @@ export class PaymentService {
 
     const isFirstBooking = await this.isFirstBookingWithClient(providerId, customerId);
 
-    // Always use platform-level commission rate — never a per-instructor value
-    const { getCommissionRate } = await import('@/lib/services/platform-pricing');
-    const commissionRate = await getCommissionRate(instructor.subscriptionTier ?? 'BASIC');
+    // Use the rate locked on the booking when available; otherwise resolve
+    // the current platform rate (booking-creation time).
+    const locked = options?.lockedCommissionRate != null
+      ? toDecimal(options.lockedCommissionRate)
+      : null;
+
+    let commissionRate: number;
+    if (locked && locked.greaterThan(0)) {
+      commissionRate = locked.toNumber();
+    } else {
+      // Always use platform-level commission rate — never a per-instructor value
+      const { getCommissionRate } = await import('@/lib/services/platform-pricing');
+      commissionRate = await getCommissionRate(instructor.subscriptionTier ?? 'BASIC');
+    }
 
     // Convert to Decimal for exact calculation
     const amount = toDecimal(bookingAmount);

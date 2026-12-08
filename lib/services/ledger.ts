@@ -200,7 +200,10 @@ export async function createLedgerEntries(
 /**
  * Atomically insert missing ledger entries and tolerate retries by idempotency key.
  */
-export async function createLedgerEntriesIdempotently(entries: LedgerEntry[]) {
+export async function createLedgerEntriesIdempotently(
+  entries: LedgerEntry[],
+  txClient?: import('@prisma/client').Prisma.TransactionClient,
+) {
   if (entries.length === 0) return { success: true, entries: [] }
 
   const keys = entries.map(entry => entry.idempotencyKey)
@@ -211,7 +214,9 @@ export async function createLedgerEntriesIdempotently(entries: LedgerEntry[]) {
     throw new Error('Ledger amounts must be positive')
   }
 
-  await prisma.financialLedger.createMany({
+  const db = txClient ?? prisma
+
+  await db.financialLedger.createMany({
     data: entries.map(entry => ({
       debitAccount: entry.debitAccount,
       creditAccount: entry.creditAccount,
@@ -236,7 +241,7 @@ export async function createLedgerEntriesIdempotently(entries: LedgerEntry[]) {
     skipDuplicates: true,
   })
 
-  const existing = await prisma.financialLedger.findMany({
+  const existing = await db.financialLedger.findMany({
     where: { idempotencyKey: { in: keys } },
   })
   const byKey = new Map(existing.map(entry => [entry.idempotencyKey, entry]))
