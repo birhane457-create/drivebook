@@ -80,18 +80,26 @@ export async function PUT(req: NextRequest) {
     const business = await resolveOrCreateBusiness(session!.user!.providerId, session)
     if (!business) return NextResponse.json({ error: 'Business not found' }, { status: 404 })
 
-    const updated = await (prisma as any).business.update({
-      where: { id: business.id },
-      data: parsed.data,
-    })
-
-    // Timezone sync: Business.timezone and Provider.timezone must stay in sync.
-    // The public booking route reads Provider.timezone; the wizard writes Business.timezone.
-    // Write through so they always agree.
+    // Both the Business record and Provider.timezone must be updated atomically.
+    // If Provider.timezone is missing, the public booking route falls back to
+    // Business.timezone only if the two routes read the same record — they don't.
+    // A partial write (Business updated, Provider fails) leaves them diverged.
+    let updated: any
     if (parsed.data.timezone) {
-      await prisma.provider.update({
-        where: { id: session!.user!.providerId },
-        data: { timezone: parsed.data.timezone } as any,
+      await prisma.$transaction(async (tx) => {
+        updated = await (tx as any).business.update({
+          where: { id: business.id },
+          data: parsed.data,
+        })
+        await tx.provider.update({
+          where: { id: session!.user!.providerId },
+          data: { timezone: parsed.data.timezone } as any,
+        })
+      })
+    } else {
+      updated = await (prisma as any).business.update({
+        where: { id: business.id },
+        data: parsed.data,
       })
     }
 
