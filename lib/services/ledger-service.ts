@@ -140,6 +140,67 @@ export async function assertNonNegativeBalance() {
   }
 }
 
+// ─── Pure adjustment allocation (GP-6.2) ────────────────────────────────────
+//
+// Extracted from commitPayoutCompletion so it can be unit-tested directly
+// without a database or transaction.
+//
+// Given a snapshot of outstanding adjustments (from getOutstandingAdjustments),
+// a gross payout amount, and the net+tax amounts, it returns the per-entry
+// allocation plan. The caller (commitPayoutCompletion) writes this plan to
+// the DB; test code can call this function directly.
+
+export interface AdjustmentAllocation {
+  id: string;
+  referenceId: string;
+  /** Amount allocated to this entry in this payout (never exceeds remaining) */
+  allocated: number;
+  /** Cumulative amount recovered across all payouts after this allocation */
+  newRecoveredAmount: number;
+  /** True when newRecoveredAmount >= full amount (entry is fully cleared) */
+  fullyRecovered: boolean;
+}
+
+export function allocateAdjustmentRecovery(
+  outstanding: OutstandingAdjustment[],
+  grossAmount: number,
+  netAmount: number,
+  taxWithheld: number,
+): AdjustmentAllocation[] {
+  // The actual budget is what buildPayout deducted from gross:
+  //   grossAfterAdjustment = netAmount + taxWithheld
+  //   actualDeduction = min(outstanding_total, gross - grossAfterAdjustment)
+  const outstandingTotal = outstanding.reduce((s, a) => s + a.remaining, 0);
+  const grossAfterAdjustment = netAmount + taxWithheld;
+  const actualDeduction = parseFloat(
+    Math.min(
+      Math.max(0, grossAmount - grossAfterAdjustment),
+      Math.max(0, outstandingTotal),
+    ).toFixed(2),
+  );
+
+  const result: AdjustmentAllocation[] = [];
+  let budget = actualDeduction;
+
+  for (const adj of outstanding) {
+    if (budget <= 0) break;
+    const alloc = parseFloat(Math.min(budget, adj.remaining).toFixed(2));
+    if (alloc <= 0) continue;
+    const newRecoveredAmount = parseFloat((adj.recoveredSoFar + alloc).toFixed(2));
+    const fullyRecovered = newRecoveredAmount >= adj.full - 1e-9;
+    result.push({
+      id: adj.id,
+      referenceId: String(adj.rawMetadata.referenceId ?? ''),
+      allocated: alloc,
+      newRecoveredAmount,
+      fullyRecovered,
+    });
+    budget = parseFloat((budget - alloc).toFixed(2));
+  }
+
+  return result;
+}
+
 // ─── Outstanding post-payout adjustments (GP-6.2 partial recovery) ─────────────
 //
 // An ADJUSTMENT entry's outstanding balance is |amount| − recoveredAmount
@@ -155,7 +216,11 @@ export interface OutstandingAdjustment {
   recoveredSoFar: number;
   /** Outstanding balance still to be deducted from future payouts */
   remaining: number;
+  /** Raw ledger entry metadata (includes referenceId for the original booking) */
   rawMetadata: Record<string, unknown>;
+  /** Shortcut to rawMetadata.referenceId — the booking or transaction id this
+   *  adjustment relates to, used by notification emails */
+  referenceId: string;
 }
 
 export async function getOutstandingAdjustments(
@@ -184,6 +249,7 @@ export async function getOutstandingAdjustments(
         recoveredSoFar: Math.min(recoveredSoFar, full),
         remaining,
         rawMetadata: meta,
+        referenceId: String(meta.referenceId ?? ''),
       });
     }
   }
@@ -409,61 +475,35 @@ export async function commitPayoutCompletion(
       );
     }
 
-    // GP-6.2 FIX (partial-recovery aware): mark this instructor's
-    // post-payout ADJUSTMENT entries as recovered INSIDE the payout
-    // completion transaction, BUT only up to the amount this payout
-    // actually recovered.
-    //
-    // The payout's adjustment deduction is capped at the gross amount
-    // (buildPayout: grossAfterAdjustment = max(0, gross − outstanding)).
-    // When outstanding adjustments exceed the gross, only part of the
-    // outstanding balance is recovered by this payout. Marking every
-    // unrecovered entry fully recovered would understate future
-    // deductions and lose the instructor debt.
-    //
-    // Allocation is FIFO (createdAt, then id) — deterministic across
-    // retries. Each entry's metadata carries `recoveredAmount`
-    // (cumulative across payouts); an entry is fully recovered when
-    // recoveredAmount ≥ |amount|. Partially recovered entries keep
-    // `recovered: false` and contribute only their remaining balance to
-    // the next payout's deduction.
+    // GP-6.2 FIX (partial-recovery aware): compute FIFO allocation via the
+    // shared pure function, then write each entry's new metadata atomically
+    // inside this transaction.
     {
       const outstanding = await getOutstandingAdjustments(payout.providerId, tx);
-      const outstandingTotal = outstanding.reduce((s, a) => s + a.remaining, 0);
-      // The actual adjustment amount this payout deducted from the gross is
-      //   grossAmount − grossAfterAdjustment
-      //   where grossAfterAdjustment = netAmount + taxWithheld.
-      // This is capped at the outstanding balance (buildPayout caps it at gross).
-      const grossAfterAdjustment = payout.netAmount + payout.taxWithheld;
-      const actualDeduction = parseFloat(
-        Math.min(
-          Math.max(0, payout.grossAmount - grossAfterAdjustment),
-          Math.max(0, outstandingTotal),
-        ).toFixed(2),
+      const allocations = allocateAdjustmentRecovery(
+        outstanding,
+        payout.grossAmount,
+        payout.netAmount,
+        payout.taxWithheld,
       );
 
-      // Budget is what this payout actually recovered — iterate FIFO.
-      let budget = actualDeduction;
-
-      for (const adj of outstanding) {
-        if (budget <= 0) break;
-        const alloc = Math.min(budget, adj.remaining);
-        const newRecovered = adj.recoveredSoFar + alloc;
-        const fully = newRecovered >= adj.full - 1e-9;
-
+      for (const alloc of allocations) {
+        const adj = outstanding.find((o) => o.id === alloc.id)!;
         await tx.ledgerEntry.update({
-          where: { id: adj.id },
+          where: { id: alloc.id },
           data: {
             metadata: {
               ...adj.rawMetadata,
-              recovered: fully,
-              recoveredAmount: parseFloat(newRecovered.toFixed(2)),
-              ...(fully ? { fullyRecoveredByPayoutId: payoutId } : {}),
+              recovered: alloc.fullyRecovered,
+              recoveredAmount: alloc.newRecoveredAmount,
+              ...(alloc.fullyRecovered ? { fullyRecoveredByPayoutId: payoutId } : {}),
               lastRecoveredByPayoutId: payoutId,
+              // Store the amount THIS payout allocated so the notification
+              // email can report the correct per-entry deduction.
+              allocatedByPayout: { [payoutId]: alloc.allocated },
             },
           },
         });
-        budget -= alloc;
       }
     }
   };

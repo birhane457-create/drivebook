@@ -36,7 +36,7 @@ import Stripe from 'stripe';
 import { prisma } from '@/lib/prisma';
 import { smsService } from '@/lib/services/sms';
 import { emailService } from '@/lib/services/email';
-import { appendLedgerEntry, incrementLedger, assertSufficientBalance, assertNonNegativeBalance, getPlatformLedger, reservePayoutFunds, commitPayoutCompletion, releasePayoutReservation, getOutstandingAdjustments } from '@/lib/services/ledger-service';
+import { appendLedgerEntry, incrementLedger, assertSufficientBalance, assertNonNegativeBalance, getPlatformLedger, reservePayoutFunds, commitPayoutCompletion, releasePayoutReservation, getOutstandingAdjustments, allocateAdjustmentRecovery } from '@/lib/services/ledger-service';
 import { sendAlert } from '@/lib/services/alert-service';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, { apiVersion: '2026-02-25.clover' });
@@ -168,6 +168,19 @@ export async function buildPayout(
   // metadata keys. getOutstandingAdjustments() resolves each ADJUSTMENT
   // entry's REMAINING balance (|amount| − recoveredAmount), so a payout
   // only deducts what previous payouts have not yet recovered.
+  //
+  // CONCURRENT PAYOUT NOTE: If two buildPayout calls for the same provider
+  // run concurrently with different transaction sets, both read the
+  // outstanding balance before either commits. The first to reach
+  // commitPayoutCompletion marks entries via the locked transaction; the
+  // second's allocateAdjustmentRecovery re-read (inside commitPayoutCompletion)
+  // sees remaining=0 and allocates nothing — the adjustment won't be
+  // double-marked. However, the second payout's grossAmount was already
+  // recorded with a deduction that it cannot apply, so the instructor
+  // receives slightly more than expected (the unclaimed deduction amount).
+  // The PlatformLedger reservation prevents this from causing a balance
+  // overpayment. Fixing this precisely requires locking ADJUSTMENT entries
+  // during buildPayout — tracked in TODO.md (GP-6.4).
   const outstandingAdjustments = await getOutstandingAdjustments(providerId);
   const adjustmentSumDec = sumAmounts(
     outstandingAdjustments.map((a) => toDecimal(a.remaining))
@@ -851,11 +864,10 @@ export async function executePayout(
       // deducted again on every subsequent payout. Now re-thrown so the payout
       // remains PAID (transfer committed) but the deduction tracking is retried.
       // Admin can re-run markAdjustmentsRecovered() if the email or SMS step fails.
-      // FIX #8 / GP-6.2: unrecovered ADJUSTMENT entries are marked (fully or
-      // partially) INSIDE commitPayoutCompletion, budgeted to the amount
-      // this payout actually recovered. This loop only collects details for
-      // the instructor deduction email — entries touched by this payout are
-      // identified by lastRecoveredByPayoutId.
+      // FIX #8 / GP-6.2 (rev 3): commitPayoutCompletion wrote
+      // `allocatedByPayout[payoutId]` into each touched entry's metadata.
+      // Read that value here so the email reports the amount THIS payout
+      // actually deducted per entry — not the original adjustment amount.
       const unrecoveredForMark = await prisma.ledgerEntry.findMany({
         where: { type: 'ADJUSTMENT', providerId: payout.providerId },
       });
@@ -864,10 +876,14 @@ export async function executePayout(
       for (const adj of unrecoveredForMark) {
         const meta = (adj.metadata as any) ?? {};
         if (meta.lastRecoveredByPayoutId === payoutId) {
-          if ((meta as any).referenceId && ((meta as any).referenceId.startsWith('clx') || (meta as any).referenceId.startsWith('cm'))) {
+          const allocatedMap = (meta.allocatedByPayout ?? {}) as Record<string, number>;
+          const thisAlloc = Number(allocatedMap[payoutId] ?? 0);
+          if (thisAlloc > 0 && meta.referenceId &&
+              (String(meta.referenceId).startsWith('clx') ||
+               String(meta.referenceId).startsWith('cm'))) {
             adjustmentDetails.push({
-              bookingId: (meta as any).referenceId,
-              amount: toNumber(roundAmount(toDecimal(adj.amount).abs(), 2)),
+              bookingId: String(meta.referenceId),
+              amount: parseFloat(thisAlloc.toFixed(2)),
             });
           }
         }
