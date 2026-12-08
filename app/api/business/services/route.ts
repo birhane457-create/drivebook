@@ -63,29 +63,31 @@ export async function POST(req: NextRequest) {
 
     const bizId = `biz_${session!.user!.providerId}`
 
-    // Upsert by (businessId, name) — idempotent on retry after partial save failure.
-    // If a service with this name already exists for this business, update it;
-    // otherwise create it. This prevents duplicate services when the wizard
-    // retries after a partial failure mid-loop.
-    const existing = await (prisma as any).businessService.findFirst({
-      where: { businessId: bizId, name: parsed.data.name },
-    })
+    // Normalise name to lowercase-trimmed for the uniqueness check so
+    // "60-Minute Lesson" and "60-minute lesson" resolve to the same record.
+    const normalisedName = parsed.data.name.trim().toLowerCase()
 
-    let service
-    if (existing) {
-      service = await (prisma as any).businessService.update({
-        where: { id: existing.id },
-        data: { businessId: bizId, ...parsed.data },
+    // Upsert by (businessId, normalised name) — true atomic upsert backed by the
+    // @@unique([businessId, name]) constraint added in migration.
+    // Concurrent requests hitting the same (bizId, name) will see a P2002 unique
+    // constraint on the create path; we catch that and update instead.
+    let service: any
+    try {
+      service = await (prisma as any).businessService.upsert({
+        where: { businessId_name: { businessId: bizId, name: normalisedName } },
+        update: { ...parsed.data, name: normalisedName },
+        create: { businessId: bizId, ...parsed.data, name: normalisedName },
       })
-    } else {
-      // Default sortOrder to end of list
-      if (parsed.data.sortOrder === undefined) {
-        const count = await (prisma as any).businessService.count({ where: { businessId: bizId } })
-        parsed.data.sortOrder = count
+    } catch (e: any) {
+      if (e?.code === 'P2002') {
+        // Concurrent request already created the record — update it
+        service = await (prisma as any).businessService.update({
+          where: { businessId_name: { businessId: bizId, name: normalisedName } },
+          data: { ...parsed.data, name: normalisedName },
+        })
+      } else {
+        throw e
       }
-      service = await (prisma as any).businessService.create({
-        data: { businessId: bizId, ...parsed.data },
-      })
     }
 
     return NextResponse.json({ success: true, service }, { status: 201 })

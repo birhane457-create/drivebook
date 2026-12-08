@@ -1446,6 +1446,7 @@ model BusinessService {
 
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
+  @@unique([businessId, name])
   @@index([businessId, isActive])
   @@index([businessId, sortOrder])
 }
