@@ -374,7 +374,6 @@ export default function LoginPage() {
   const handleBiometricCredentials = async (email: string, password: string) => {
     setLoading(true)
     setError('')
-    const formEvent = { preventDefault: () => {} } as React.FormEvent<HTMLFormElement>
     // Re-use the existing submit flow by injecting credentials directly
     try {
       const result = await signIn('credentials', { email, password, redirect: false })
@@ -386,11 +385,31 @@ export default function LoginPage() {
       const sessionRes = await fetch('/api/auth/session', { cache: 'no-store' })
       const session = sessionRes.ok ? await sessionRes.json() : {}
       const role = session?.user?.role
-      const dest =
+      let dest =
         (role === 'SUPER_ADMIN' || role === 'ADMIN') ? '/admin'
         : role === 'provider' ? '/dashboard'
         : role === 'CLIENT' ? '/client-dashboard'
         : '/dashboard'
+
+      // Same onboarding check as the standard login path: a provider without
+      // a business name or hourly rate must complete setup. API failure →
+      // onboarding (safe default), matching the standard login policy.
+      if (role === 'provider') {
+        try {
+          const [bizRes, profileRes] = await Promise.all([
+            fetch('/api/business', { cache: 'no-store' }),
+            fetch('/api/instructor/profile', { cache: 'no-store' }),
+          ])
+          const biz = bizRes.ok ? await bizRes.json() : null
+          const profile = profileRes.ok ? await profileRes.json() : null
+          const hasName = !!(biz?.name?.trim())
+          const hasRate = profile?.hourlyRate > 0
+          if (!hasName || !hasRate) dest = '/onboarding?from=register'
+        } catch {
+          dest = '/onboarding?from=register'
+        }
+      }
+
       window.location.replace(dest)
     } catch {
       setError('Biometric login failed. Please try again.')
