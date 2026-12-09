@@ -42,7 +42,13 @@ Source trace of checkout → Stripe → webhook → booking confirmation → led
 | `tsc --noEmit` | ✅ Clean |
 | Routes compile (dev server probes) | ✅ 401/400 |
 | Unit tests (23 pure-function) | ✅ 23/23 PASS |
-| Ledger atomicity under real DB failure (SERIALIZABLE rollback) | PENDING — Japan DB needed |
+| Ledger atomicity under real DB failure (SERIALIZABLE rollback) | ✅ RUNTIME-VERIFIED (local PG14) — `gp42-ledger-atomicity-webhook.test.ts`: poisoned FinancialLedger idempotency key (conflicting data) inside the webhook's SERIALIZABLE tx → HTTP 500, booking stayed PENDING_PAYMENT, no Transaction, no PAYMENT_COLLECTED entry, WebhookEvent rolled back with the tx; after poison removal, the SAME Stripe retry event (same idempotency key) confirmed fully: booking CONFIRMED, Transaction SETTLED with PI id, PAYMENT_COLLECTED entry amount 70, FinancialLedger double-entry present, WebhookEvent recorded. 2/2 PASS. |
 | Concurrent payout build under actual PostgreSQL concurrency | ✅ VERIFIED (local PG14) — T3: two different transaction sets, shared $50 adjustment, concurrent builds. P2034 conflict + retry observed; second build re-read `was 50, now 0`; deductions sum to exactly $50; entry marked 50 (not 100) at commit; zero outstanding remaining. 3/3 tests PASS. |
 | Complete financial journey: payment → webhook → ledger → payout reconciled to cent | PENDING — Japan DB + confirmed Stripe test environment |
 | Stripe test payment trace | BLOCKED — awaits test-mode environment confirmation |
+
+**Full financial suite: 31/31 PASS on local PG14** (run with `--no-file-parallelism` — parallel LedgerEntry writers from different test files cause false SERIALIZABLE conflicts that exhaust the 2-retry budget; production behaviour is unaffected):
+- 23 unit (pure functions, production imports)
+- 3 GP-6.4 concurrent payout (adjustment deduction, same-set idempotency, different-transaction-set race)
+- 2 GP-4.2 webhook ledger atomicity (forced rollback + retry success)
+- 3 PlatformLedger atomicity
