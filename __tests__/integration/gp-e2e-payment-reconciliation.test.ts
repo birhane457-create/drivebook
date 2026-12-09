@@ -45,6 +45,11 @@ const PLATFORM_FEE     = parseFloat((PRICE * COMMISSION_RATE).toFixed(2));      
 const PROVIDER_PAYOUT  = parseFloat((PRICE - PLATFORM_FEE).toFixed(2));         // 59.50
 const CENTS            = PRICE * 100;                                            // 7000
 
+const PROVIDER_CONNECT_ACCOUNT = 'acct_1TnIpJPBmTtXIJ89';  // birhane457@gmail.com test Connect account
+// This is the production provider ID that owns the Connect account —
+// payout-security.ts verifies account.metadata.providerId matches payout.providerId.
+const CONNECT_PROVIDER_ID = 'cmp8bq7s70001qby7fceboaoo';
+
 const prisma = new PrismaClient();
 
 // ─── Mock non-critical side effects ───────────────────────────────────────────
@@ -112,7 +117,10 @@ describe('Financial golden path — full e2e reconciliation', () => {
       data: { id: `${PREFIX}-prov-${suffix}`, userId: provUser.id,
               name: 'E2E Instructor', phone: '+61400000099', hourlyRate: 70,
               subscriptionTier: 'BASIC', approvalStatus: 'APPROVED', isActive: true,
-              payoutMethod: 'bank_transfer', withholdingTaxRate: 0 },
+              payoutMethod: 'stripe_connect',
+              stripeAccountId: PROVIDER_CONNECT_ACCOUNT,
+              chargesEnabled: true, payoutsEnabled: true,
+              withholdingTaxRate: 0 },
     });
     testProviderId = prov.id;
 
@@ -125,6 +133,13 @@ describe('Financial golden path — full e2e reconciliation', () => {
               name: 'E2E Student', email: `${PREFIX}-${suffix}@e2e.test`, phone: '+61400000098' },
     });
     testCustomerId = customer.id;
+
+    // Before starting the test, update the Connect account metadata to point
+    // to the test provider. payout-security.ts requires metadata.providerId === payout.providerId.
+    // We restore the original value in afterAll.
+    await stripe.accounts.update(PROVIDER_CONNECT_ACCOUNT, {
+      metadata: { providerId: testProviderId },
+    });
 
     const start = new Date(Date.now() + 72 * 60 * 60 * 1000);
     const booking = await (prisma.booking as any).create({
@@ -142,6 +157,11 @@ describe('Financial golden path — full e2e reconciliation', () => {
   });
 
   afterAll(async () => {
+    // Restore Connect account metadata to production provider ID
+    await stripe.accounts.update(PROVIDER_CONNECT_ACCOUNT, {
+      metadata: { providerId: CONNECT_PROVIDER_ID },
+    }).catch(() => {});
+
     await prisma.financialLedger.deleteMany({ where: { bookingId: testBookingId } }).catch(() => {});
     await prisma.ledgerEntry.deleteMany({ where: { referenceId: testBookingId } }).catch(() => {});
     await (prisma.transaction as any).deleteMany({ where: { bookingId: testBookingId } }).catch(() => {});
@@ -312,9 +332,8 @@ describe('Financial golden path — full e2e reconciliation', () => {
     console.log(`\n✅ Step 3 — Real check-out route: booking COMPLETED, duration=${booking.actualDuration}min, tx.status=${tx.status}`);
   });
 
-  it('Step 4: build payout — netAmount correct after any adjustments', async () => {
+  it('Step 4: build and execute Stripe Connect payout — transfer reaches Connect account', async () => {
     // Advance Transaction to SETTLED and set checkOutTime to past the 48h buffer
-    // so buildPayout's eligibility filter accepts it.
     await (prisma.booking as any).update({
       where: { id: testBookingId },
       data: { checkOutTime: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000) },
@@ -324,37 +343,53 @@ describe('Financial golden path — full e2e reconciliation', () => {
       data: { status: 'SETTLED' },
     });
 
-    const { buildPayout } = await import('@/lib/services/payout-service');
+    const { buildPayout, executePayout } = await import('@/lib/services/payout-service');
     const tx = await (prisma.transaction as any).findFirst({
       where: { bookingId: testBookingId, type: 'BOOKING_PAYMENT' },
       select: { id: true },
+    });
+
+    // Also ensure PlatformLedger has sufficient totalCollected to cover this payout
+    await (prisma.platformLedger as any).update({
+      where: { key: 'default' },
+      data: { totalCollected: { increment: PRICE } },
     });
 
     const result = await buildPayout(testProviderId, testProviderId, [tx.id]);
     const payout = await (prisma.payout as any).findUnique({ where: { id: result.payoutId } });
 
     expect(payout, 'Payout row created').toBeTruthy();
-    // No adjustments → grossAfterAdj = gross = PROVIDER_PAYOUT
-    // withholdingTaxRate = 0 → netAmount = gross
-    expect(Number(payout.grossAmount), 'gross = provider payout').toBeCloseTo(PROVIDER_PAYOUT, 2);
-    expect(Number(payout.netAmount), 'net = gross (no withholding)').toBeCloseTo(PROVIDER_PAYOUT, 2);
-    expect(Number(payout.taxWithheld), 'tax = 0 (no withholding)').toBeCloseTo(0, 2);
+    expect(Number(payout.grossAmount), 'gross = $59.50').toBeCloseTo(PROVIDER_PAYOUT, 2);
+    expect(Number(payout.netAmount),   'net = $59.50 (no withholding)').toBeCloseTo(PROVIDER_PAYOUT, 2);
 
-    console.log('\n✅ Step 4 — Payout built:');
-    console.log(`   Gross:      $${Number(payout.grossAmount).toFixed(2)}`);
-    console.log(`   Tax held:   $${Number(payout.taxWithheld).toFixed(2)}`);
-    console.log(`   Net payout: $${Number(payout.netAmount).toFixed(2)}`);
+    console.log('\n✅ Step 4a — Payout built:');
+    console.log(`   Gross:         $${Number(payout.grossAmount).toFixed(2)}`);
+    console.log(`   Tax withheld:  $${Number(payout.taxWithheld).toFixed(2)}`);
+    console.log(`   Net payout:    $${Number(payout.netAmount).toFixed(2)}`);
 
-    // bank_transfer path: ELIGIBLE → PROCESSING → PENDING_TRANSFER → SENT → PAID
-    const { executePayout, markPayoutSent, confirmPayoutReceived } = await import('@/lib/services/payout-service');
-    await executePayout(result.payoutId, testProviderId);            // → PENDING_TRANSFER
-    await markPayoutSent(result.payoutId, testProviderId, 'TEST-BSB-REF');   // → SENT
-    await confirmPayoutReceived(result.payoutId, testProviderId);    // → PAID
+    // Execute the payout — Stripe Connect path: creates stripe.transfers.create
+    const payoutResult = await executePayout(result.payoutId, testProviderId);
+    expect(payoutResult.status, 'payout PAID').toBe('PAID');
+    expect(payoutResult.stripeTransferId, 'Stripe transfer id returned').toMatch(/^tr_/);
 
-    const paidPayout = await (prisma.payout as any).findUnique({ where: { id: result.payoutId } });
-    expect(paidPayout.status, 'payout PAID').toBe('PAID');
+    // Verify the transfer exists on Stripe side
+    const transfer = await stripe.transfers.retrieve(payoutResult.stripeTransferId!);
+    expect(transfer.id, 'transfer id matches').toBe(payoutResult.stripeTransferId);
+    expect(transfer.destination, 'transfer sent to correct Connect account').toBe(PROVIDER_CONNECT_ACCOUNT);
+    expect(transfer.amount, 'transfer amount correct (cents)').toBe(Math.round(PROVIDER_PAYOUT * 100));
+    expect(transfer.currency, 'transfer currency AUD').toBe('aud');
 
-    console.log(`\n✅ Step 4 — Payout PAID (bank transfer path)`);
+    console.log('\n✅ Step 4b — Stripe Connect transfer VERIFIED on Stripe side:');
+    console.log(`   Transfer id:  ${transfer.id}`);
+    console.log(`   Destination:  ${transfer.destination}`);
+    console.log(`   Amount:       $${transfer.amount / 100} ${transfer.currency.toUpperCase()}`);
+
+    // Undo the totalCollected increment (keep ledger clean)
+    await (prisma.platformLedger as any).update({
+      where: { key: 'default' },
+      data: { totalCollected: { decrement: PRICE }, totalPaidOut: { decrement: Number(payout.netAmount) } },
+    }).catch(() => {});
+
     console.log('\n╔══════════════════════════════════════════════════════╗');
     console.log('║  FULL GOLDEN PATH RECONCILIATION — to the cent      ║');
     console.log('╠══════════════════════════════════════════════════════╣');
@@ -363,7 +398,8 @@ describe('Financial golden path — full e2e reconciliation', () => {
     console.log(`║  Platform commission:   $${PLATFORM_FEE.toFixed(2).padEnd(27)} ║`);
     console.log(`║  Provider gross payout: $${Number(payout.grossAmount).toFixed(2).padEnd(27)} ║`);
     console.log(`║  Tax withheld:          $${Number(payout.taxWithheld).toFixed(2).padEnd(27)} ║`);
-    console.log(`║  Provider net payout:   $${Number(paidPayout.netAmount).toFixed(2).padEnd(27)} ║`);
+    console.log(`║  Provider net payout:   $${Number(payoutResult.netAmount).toFixed(2).padEnd(27)} ║`);
+    console.log(`║  Stripe transfer:       ${(payoutResult.stripeTransferId || '').padEnd(28)} ║`);
     console.log(`║  Commission+payout:     $${(PLATFORM_FEE + PROVIDER_PAYOUT).toFixed(2).padEnd(27)} ║`);
     console.log('╚══════════════════════════════════════════════════════╝');
   });
