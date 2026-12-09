@@ -391,6 +391,27 @@ export async function executeWalletBookingTransaction(
               )
             }
 
+            // Active SlotReservation check — prevents taking a slot another
+            // customer is currently holding (10-min hold from public bulk).
+            // The public bulk route creates these holds; the wallet path must
+            // honour them to prevent the two channels from double-booking.
+            const reservationConflict = await tx.slotReservation.findFirst({
+              where: {
+                providerId: item.providerId,
+                expiresAt: { gt: nowInner },
+                AND: [
+                  { startTime: { lt: endTime } },
+                  { endTime: { gt: startTime } },
+                ],
+              },
+              select: { id: true, sessionId: true },
+            })
+            if (reservationConflict) {
+              throw new Error(
+                `Time slot no longer available for ${item.instructorName} at ${item.date} ${item.time} — another customer is currently completing their booking`,
+              )
+            }
+
             // WAL-02: Defence-in-depth — reject zero/negative price inside the
             // transaction. checkProviderEligible already blocks zero-rate providers
             // at the route layer; this guard catches any path that bypasses it.

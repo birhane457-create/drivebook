@@ -8,10 +8,23 @@ export async function GET() {
   try {
     const instructors = await prisma.provider.findMany({
       where: {
-        // Only return approved, active, and bookable instructors
+        // Only return approved, active, and bookable instructors.
+        // These conditions mirror checkProviderEligible() so discovery and
+        // booking use consistent eligibility rules.
         approvalStatus: 'APPROVED',
         isActive: true,
         hourlyRate: { gt: 0 },
+        acceptingBookings: true,
+        // Subscription must be ACTIVE or an unexpired TRIAL.
+        // PAST_DUE, CANCELED and expired-TRIAL providers cannot accept bookings
+        // and must not appear in public discovery.
+        OR: [
+          { subscriptionStatus: 'ACTIVE' },
+          {
+            subscriptionStatus: 'TRIAL',
+            trialEndsAt: { gte: new Date() },
+          },
+        ],
       },
       select: {
         id: true,

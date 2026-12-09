@@ -332,6 +332,26 @@ export async function validateBookingSubmission(
   // ── D2/D3: service area ──────────────────────────────────────────────────
   const warnings: ValidationWarning[] = []
   const pickup = input.pickupAddress?.trim()
+
+  // For public (STUDENT_ONLINE) bookings: if the provider has a configured
+  // service radius, a pickup address is required. Without it we cannot
+  // establish whether the instructor serves the student's location.
+  // D2 (no radius configured) → skip; D2 (no pickup for a provider WITH radius) → reject.
+  // Provider-initiated bookings (PROVIDER, ADMIN) are exempt from this gate.
+  if (
+    !pickup &&
+    provider.serviceRadiusKm &&
+    input.profile === 'STUDENT_ONLINE'
+  ) {
+    return {
+      ok: false,
+      failure: {
+        code: 'SERVICE_AREA_REJECTED',
+        message: 'A pickup address is required to confirm this instructor covers your location.',
+      },
+    }
+  }
+
   if (pickup && provider.serviceRadiusKm) {
     let baseLat = provider.baseLatitude
     let baseLng = provider.baseLongitude

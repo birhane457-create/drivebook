@@ -131,38 +131,41 @@ export async function GET(req: NextRequest) {
 
           if (isAutoConfirmable) {
             try {
-              await prisma.booking.update({
-                where: { id: booking.id },
-                data: { status: 'CONFIRMED', isPaid: true, paidAt: new Date(), paymentIntentId: pi.id } as any,
-              });
-              // Write the missing ledger entry
+              // GP-REC-01: All recovery writes in a single atomic transaction.
+              // If any step fails, the booking stays PENDING_PAYMENT so the
+              // next cron run can retry. Without atomicity, a partial failure
+              // (booking confirmed, ledger not updated) becomes permanent
+              // because subsequent runs only look for PENDING_PAYMENT status.
               const { appendLedgerEntry, incrementLedger } = await import('@/lib/services/ledger-service');
-              await appendLedgerEntry({
-                type: 'PAYMENT_COLLECTED',
-                amount: pi.amount / 100,
-                referenceId: booking.id,
-                referenceType: 'BOOKING',
-                description: `Auto-reconciled: Stripe ${pi.id} â€” booking was PENDING_PAYMENT`,
-                metadata: { autoReconciled: true, stripePaymentIntentId: pi.id, reconReportId: report.id },
+              await prisma.$transaction(async (tx) => {
+                await tx.booking.update({
+                  where: { id: booking.id },
+                  data: { status: 'CONFIRMED', isPaid: true, paidAt: new Date(), paymentIntentId: pi.id } as any,
+                });
+                await appendLedgerEntry({
+                  type: 'PAYMENT_COLLECTED',
+                  amount: pi.amount / 100,
+                  referenceId: booking.id,
+                  referenceType: 'BOOKING',
+                  description: `Auto-reconciled: Stripe ${pi.id} — booking was PENDING_PAYMENT`,
+                  metadata: { autoReconciled: true, stripePaymentIntentId: pi.id, reconReportId: report.id },
+                }, tx);
+                await incrementLedger({
+                  totalCollected: pi.amount / 100,
+                  totalReserved: booking.providerPayout ?? 0,
+                }, tx);
+                await tx.auditLog.create({
+                  data: {
+                    action: 'BOOKING_AUTO_RECONCILED',
+                    actorId: 'SYSTEM_CRON',
+                    actorRole: 'SYSTEM',
+                    targetType: 'BOOKING',
+                    targetId: booking.id,
+                    success: true,
+                    metadata: { stripePaymentIntentId: pi.id, amount: pi.amount / 100, reconReportId: report.id },
+                  },
+                });
               });
-              await incrementLedger({
-                totalCollected: pi.amount / 100,
-                totalReserved: booking.providerPayout ?? 0,
-              });
-              // Audit log
-              await prisma.auditLog.create({
-                data: {
-                  action: 'BOOKING_AUTO_RECONCILED',
-                  actorId: 'SYSTEM_CRON',
-                  actorRole: 'SYSTEM',
-                  targetType: 'BOOKING',
-                  targetId: booking.id,
-                  success: true,
-                  metadata: { stripePaymentIntentId: pi.id, amount: pi.amount / 100, reconReportId: report.id },
-                },
-              });
-              autoConfirmed++;
-              console.log(`[RECONCILIATION] Auto-confirmed booking ${booking.id} â€” Stripe PI ${pi.id}`);
             } catch (autoErr) {
               console.error(`[RECONCILIATION] Auto-confirm failed for booking ${bookingId}:`, autoErr);
               flaggedMissingPayments.push({
