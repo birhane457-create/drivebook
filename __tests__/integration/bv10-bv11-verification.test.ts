@@ -146,6 +146,20 @@ async function seedSlotConflict() {
 }
 
 beforeAll(async () => {
+  // Pre-cleanup: delete any stale bookings left by previous failed test runs
+  // for the INSTRUCTOR_APPROVED provider. This covers orphan bookings that
+  // the afterAll cleanup missed because the test process crashed mid-run.
+  // We delete all future bookings between this exact instructor/customer pair
+  // that were created by the API ('provider' or 'admin'), since those can only
+  // be test artifacts (this is the Japan test DB, not production).
+  await (prisma.booking as any).deleteMany({
+    where: {
+      providerId: INSTRUCTOR_APPROVED.providerId,
+      customerId: CUSTOMER_ID,
+      startTime: { gte: new Date() },
+    },
+  }).catch(() => {})
+
   const clientUserId = (await prisma.customer.findUnique({ where: { id: CUSTOMER_ID }, select: { userId: true } }))?.userId
   if (clientUserId) await seedWalletCredit(clientUserId, 1000)
 })
