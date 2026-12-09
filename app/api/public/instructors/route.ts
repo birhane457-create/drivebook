@@ -26,13 +26,12 @@ export async function GET() {
           },
         ],
         // Service area policy (D2 / No-radius rule):
-        // A provider with no configured radius and no base address cannot be
-        // located by students. We require at least a base address so the
-        // student knows roughly where the instructor operates.
-        // A provider with a base address but no radius is treated as having
-        // unrestricted availability — the student's pickup address is still
-        // shown to them and the instructor can decline. This is the least
-        // disruptive policy for existing accounts at launch.
+        // A provider with no base address is excluded from discovery.
+        // A provider with a base address but no service radius is included —
+        // they are treated as unrestricted (D2: unconfigured area = not applicable).
+        // The student's pickup address is still required at booking time if the
+        // provider later configures a radius; during discovery, no distance check
+        // is performed. This is the least disruptive policy for existing accounts.
         baseAddress: { not: null },
       },
       select: {
