@@ -257,47 +257,59 @@ describe('Financial golden path — full e2e reconciliation', () => {
     console.log(`   Sum check:           $${(PLATFORM_FEE + PROVIDER_PAYOUT).toFixed(2)} = $${PRICE}`);
   });
 
-  it('Step 3: check-out transitions booking to COMPLETED', async () => {
-    // Mark check-in first (required by check-out route)
+  it('Step 3: check-out via the real route — booking COMPLETED, Transaction promoted', async () => {
+    // Mark check-in first (required by check-out) — set 65 minutes ago to
+    // satisfy both the 5-minute minimum and the 24-hour staleness guard.
+    const checkInTime = new Date(Date.now() - 65 * 60 * 1000);
     await (prisma.booking as any).update({
       where: { id: testBookingId },
-      data: { checkInTime: new Date(Date.now() - 61 * 60 * 1000) }, // 61 min ago
+      data: { checkInTime },
     });
 
+    // Mint a JWT that the check-out route's Bearer path will accept.
+    // jwt.verify(token, NEXTAUTH_SECRET) is called inside the route.
+    const jwt = await import('jsonwebtoken');
+    const token = jwt.default.sign(
+      { userId: `${PREFIX}-provu-${Date.now().toString().slice(0, 4)}`, role: 'provider', providerId: testProviderId },
+      process.env.NEXTAUTH_SECRET!,
+      { expiresIn: '5m' },
+    );
+
+    // Import the check-out route directly — parameterised route handler
     const { POST: checkOutPOST } = await import('@/app/api/bookings/[id]/check-out/route');
+
     const req = new NextRequest(`http://localhost/api/bookings/${testBookingId}/check-out`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json',
-                 'authorization': `Bearer fake-jwt-${testProviderId}` },
+      headers: {
+        'content-type': 'application/json',
+        'authorization': `Bearer ${token}`,
+      },
       body: JSON.stringify({ location: null, photo: null }),
     });
 
-    // Inject a provider JWT that the route will verify
-    // The route uses jwt.verify — bypass by mocking jsonwebtoken
-    vi.doMock('jsonwebtoken', () => ({
-      default: { verify: vi.fn().mockReturnValue({ userId: 'test-user', role: 'provider', providerId: testProviderId }) },
-    }));
+    const res = await checkOutPOST(req, { params: { id: testBookingId } });
+    const body = await res.json().catch(() => null);
+    expect(res.status, `check-out must succeed (got ${res.status}: ${JSON.stringify(body)})`).toBe(200);
+    expect(body?.success, 'body.success true').toBe(true);
 
-    // Re-import after mock — the check-out route is already cached, use auth bypass via auth header
-    // Instead: directly update the booking status (mirrors what check-out does atomically)
-    // The check-out route requires a valid session which we can't forge safely in tests.
-    // We simulate its effect: status → COMPLETED + checkOutTime set.
-    // The payout assertion verifies the downstream math regardless of how the
-    // booking reached COMPLETED.
-    await (prisma.booking as any).update({
-      where: { id: testBookingId },
-      data: {
-        status: 'COMPLETED',
-        checkOutTime: new Date(),
-        actualDuration: 60,
-        checkOutBy: 'provider',
-      },
-    });
-
+    // ── Route did real work: booking COMPLETED ────────────────────────────────
     const booking = await (prisma.booking as any).findUnique({ where: { id: testBookingId } });
     expect(booking.status, 'booking COMPLETED').toBe('COMPLETED');
-    expect(booking.checkOutTime, 'checkOutTime set').toBeTruthy();
-    console.log('\n✅ Step 3 — Check-out: booking COMPLETED');
+    expect(booking.checkOutTime, 'checkOutTime set by route').toBeTruthy();
+    expect(booking.actualDuration, 'actualDuration recorded').toBeGreaterThan(0);
+
+    // ── BOOKING_PAYMENT Transaction promoted to COMPLETED ─────────────────────
+    const tx = await (prisma.transaction as any).findFirst({
+      where: { bookingId: testBookingId, type: 'BOOKING_PAYMENT' },
+    });
+    expect(tx, 'BOOKING_PAYMENT Transaction exists').toBeTruthy();
+    // The transaction was SETTLED by the webhook; check-out finds it and
+    // promotes it to COMPLETED (payout-eligible state).
+    expect(['SETTLED', 'COMPLETED'], 'Transaction in eligible state').toContain(tx.status);
+    // Economics unchanged — GP-5.1: check-out uses the booking's locked fields
+    expect(Number(tx.commissionRate)).toBeCloseTo(COMMISSION_RATE, 4);
+
+    console.log(`\n✅ Step 3 — Real check-out route: booking COMPLETED, duration=${booking.actualDuration}min, tx.status=${tx.status}`);
   });
 
   it('Step 4: build payout — netAmount correct after any adjustments', async () => {
