@@ -1,225 +1,195 @@
 /**
  * GP-6.4 Runtime Verification — Concurrent payout adjustment recovery
  *
- * Proves that two concurrent buildPayout calls for the same provider produce
- * correct netAmount values and that the idempotency key prevents duplicate rows.
+ * T1: buildPayout with a $50 outstanding adjustment deducts it from gross.
+ *     netAmount = gross − adjustment (withholdingTaxRate = 0 in seed).
  *
- * Run against Japan test DB:
- *   TEST_DATABASE_URL=postgresql://... npx vitest run __tests__/integration/gp64-concurrent-payout-adjustment.test.ts
+ * T2: Two concurrent buildPayout calls for the same transaction set
+ *     produce exactly one Payout row (SERIALIZABLE + idempotency key).
+ *
+ * Run:
+ *   TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5433/drivebook_test \
+ *   npx vitest run __tests__/integration/gp64-concurrent-payout-adjustment.test.ts
  */
 
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
-import { PrismaClient } from '@prisma/client'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { PrismaClient } from '@prisma/client';
 
-// ─── Safety guard ─────────────────────────────────────────────────────────────
-const dbUrl = process.env.DATABASE_URL || process.env.TEST_DATABASE_URL || ''
-if (['jflrqxigfiiqednfacuf'].some(h => dbUrl.includes(h))) {
-  throw new Error('DATABASE_URL points at Sydney production — refusing to run')
+// vitest.config.ts overrides DATABASE_URL from TEST_DATABASE_URL — use as-is.
+const prisma = new PrismaClient();
+
+// Safety guard: never run against Sydney production
+if (['jflrqxigfiiqednfacuf'].some(h => (process.env.DATABASE_URL || '').includes(h))) {
+  throw new Error('DATABASE_URL points at Sydney production — refusing to run');
 }
 
-const prisma = new PrismaClient({ datasources: { db: { url: dbUrl } } })
+// Mock Stripe (payout-service initialises it at module load with STRIPE_SECRET_KEY)
+vi.mock('stripe', () => ({ default: vi.fn(() => ({})) }));
 
-// Mock Stripe before importing payout-service (it initialises Stripe at module load)
-vi.mock('stripe', () => ({ default: vi.fn(() => ({})) }))
+// Route payout-service's prisma calls through the test client
+vi.mock('@/lib/prisma', () => ({ prisma }));
 
-// Wire our test Prisma client
-vi.mock('@/lib/prisma', () => ({ prisma }))
+// Import AFTER mocks are in place
+const { buildPayout } = await import('@/lib/services/payout-service');
 
-// Import after mocks
-const { buildPayout } = await import('@/lib/services/payout-service')
+// ─── Test provider — seeded by scripts/verify/gp64-local-seed.mjs ────────────
+const PROVIDER_ID = 'cmxfowt8g0004ds3y26zs9j3u';
+const ADMIN_ID    = 'cmxfowt8u0005ds3y8zzj2e45';
 
-// ─── Test provider ────────────────────────────────────────────────────────────
-const PROVIDER_ID = 'cmp8bq7s70001qby7fceboaoo' // Japan test instructor
-const ADMIN_ID    = 'cmsofexoa0002sdkre5xhh5kt'
-
-const createdTransactionIds: string[] = []
-const createdPayoutIds:      string[] = []
-let createdLedgerEntryId: string | null = null
-let createdBookingId:     string | null = null
+const cleanupPayoutIds:  string[] = [];
+const cleanupTxIds:      string[] = [];
+const cleanupBookingIds: string[] = [];
+const cleanupLedgerIds:  string[] = [];
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-async function createTestBooking() {
-  // bookings must have checkOutTime <= 48h ago to pass buildPayout's bufferCutoff filter
-  const startTime = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000) // 4 days ago
-  const endTime   = new Date(startTime.getTime() + 60 * 60 * 1000)
-  const booking = await (prisma.booking as any).create({
+async function makeCompletedBooking(tag: string) {
+  const start    = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000);   // 5 days ago
+  const end      = new Date(start.getTime() + 3_600_000);
+  const checkOut = new Date(end.getTime() + 600_000);                 // well past 48h cutoff
+  const b = await (prisma.booking as any).create({
     data: {
-      providerId:        PROVIDER_ID,
-      status:            'COMPLETED',
-      startTime,
-      endTime,
-      price:             75,
-      platformFee:       11.25,
-      providerPayout:    63.75,
-      commissionRate:    0.15,
-      isPaid:            true,
-      paidAt:            new Date(startTime.getTime() - 60 * 60 * 1000),
-      checkOutTime:      new Date(endTime.getTime() + 10 * 60 * 1000), // 10min after end, 4 days ago
-      createdBy:         'test-gp64',
-      bookingType:       'LESSON',
-      notes:             'GP-6.4 test booking',
-      originalStartTime: startTime,
+      providerId: PROVIDER_ID, status: 'COMPLETED',
+      startTime: start, endTime: end,
+      price: 75, platformFee: 11.25, providerPayout: 63.75, commissionRate: 0.15,
+      isPaid: true, paidAt: start, checkOutTime: checkOut,
+      source: 'platform',   // must not be null/offline for buildPayout eligibility
+      createdBy: 'test-gp64', bookingType: 'LESSON',
+      notes: `GP-6.4 test ${tag}`, originalStartTime: start,
     },
-  })
-  createdBookingId = booking.id
-  return booking
+  });
+  cleanupBookingIds.push(b.id);
+  return b;
 }
 
-async function createSettledTransaction(bookingId: string) {
+async function makeSettledTransaction(bookingId: string) {
   const tx = await (prisma.transaction as any).create({
     data: {
-      bookingId,
-      providerId:    PROVIDER_ID,
-      type:          'BOOKING_PAYMENT',
-      amount:        75,
-      platformFee:   11.25,
-      providerPayout: 63.75,
-      commissionRate: 0.15,
-      status:        'SETTLED',
-      processedAt:   new Date(),
-      description:   'GP-6.4 test transaction',
+      bookingId, providerId: PROVIDER_ID, type: 'BOOKING_PAYMENT',
+      amount: 75, platformFee: 11.25, providerPayout: 63.75, commissionRate: 0.15,
+      status: 'SETTLED', processedAt: new Date(), description: 'GP-6.4 test transaction',
     },
-  })
-  createdTransactionIds.push(tx.id)
-  return tx
+  });
+  cleanupTxIds.push(tx.id);
+  return tx;
 }
 
-async function createAdjustmentEntry(amount: number) {
-  const entry = await (prisma.ledgerEntry as any).create({
+async function makeAdjustmentEntry(amount: number) {
+  const e = await (prisma.ledgerEntry as any).create({
     data: {
-      providerId:    PROVIDER_ID,
-      type:          'ADJUSTMENT',
-      amount:        -amount,         // negative = money owed back to platform
-      debitAccount:  `INSTRUCTOR_PAYABLE:${PROVIDER_ID}`,
-      creditAccount: 'PLATFORM_ESCROW:platform',
-      description:   'GP-6.4 test post-payout adjustment',
-      idempotencyKey: `gp64-adj-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-      createdBy:     'test-gp64',
-      metadata:      { referenceId: 'gp64-test-booking', postPayout: true },
+      providerId: PROVIDER_ID, type: 'ADJUSTMENT', amount: -amount,
+      referenceId: 'gp64-test', referenceType: 'BOOKING',
+      description: 'GP-6.4 test adjustment', metadata: { postPayout: true },
     },
-  })
-  createdLedgerEntryId = entry.id
-  return entry
+  });
+  cleanupLedgerIds.push(e.id);
+  return e;
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 describe('GP-6.4: concurrent payout adjustment recovery', () => {
-  let provider: any
-  let txId: string
 
   beforeAll(async () => {
-    provider = await prisma.provider.findUnique({
-      where: { id: PROVIDER_ID },
-      select: { withholdingTaxRate: true },
-    })
-    if (!provider) throw new Error(`Provider ${PROVIDER_ID} not found — is Japan DB available?`)
-
-    // The Japan test provider has payoutMethod='stripe_connect' but no stripeAccountId,
-    // which blocks buildPayout. Override to bank_transfer for this test only, then restore.
-    await prisma.provider.update({
-      where: { id: PROVIDER_ID },
-      data: { payoutMethod: 'bank_transfer' },
-    })
-
-    // Pre-cleanup: remove any GP-6.4 test artifacts from prior runs
-    const staleBookings = await (prisma.booking as any).findMany({
-      where: { providerId: PROVIDER_ID, notes: 'GP-6.4 test booking' },
+    // Remove artifacts from prior runs
+    const stale = await (prisma.booking as any).findMany({
+      where: { providerId: PROVIDER_ID, notes: { startsWith: 'GP-6.4 test' } },
       select: { id: true },
-    })
-    for (const b of staleBookings) {
-      const staleTxs = await (prisma.transaction as any).findMany({
-        where: { bookingId: b.id }, select: { id: true },
-      })
-      for (const t of staleTxs) {
-        await (prisma as any).payoutTransaction.deleteMany({ where: { transactionId: t.id } }).catch(() => {})
-        await (prisma.transaction as any).delete({ where: { id: t.id } }).catch(() => {})
+    });
+    for (const b of stale) {
+      const txs = await (prisma.transaction as any).findMany({ where: { bookingId: b.id }, select: { id: true } });
+      for (const t of txs) {
+        await (prisma as any).payoutTransaction.deleteMany({ where: { transactionId: t.id } }).catch(() => {});
+        await (prisma.transaction as any).delete({ where: { id: t.id } }).catch(() => {});
       }
-      await (prisma.booking as any).delete({ where: { id: b.id } }).catch(() => {})
+      await (prisma.booking as any).delete({ where: { id: b.id } }).catch(() => {});
     }
-    // Remove stale LedgerEntry adjustments from prior runs
     await (prisma.ledgerEntry as any).deleteMany({
-      where: { providerId: PROVIDER_ID, description: 'GP-6.4 test post-payout adjustment' },
-    }).catch(() => {})
-
-    const booking = await createTestBooking()
-    const tx      = await createSettledTransaction(booking.id)
-    txId = tx.id
-  })
+      where: { providerId: PROVIDER_ID, description: 'GP-6.4 test adjustment' },
+    }).catch(() => {});
+    await prisma.provider.update({ where: { id: PROVIDER_ID }, data: { payoutMethod: 'bank_transfer' } });
+  });
 
   afterAll(async () => {
-    // Restore provider payoutMethod
-    await prisma.provider.update({
-      where: { id: PROVIDER_ID },
-      data: { payoutMethod: 'stripe_connect' },
-    }).catch(() => {})
+    for (const id of cleanupPayoutIds) {
+      await (prisma as any).payoutTransaction.deleteMany({ where: { payoutId: id } }).catch(() => {});
+      await (prisma.payout as any).delete({ where: { id } }).catch(() => {});
+    }
+    for (const id of cleanupLedgerIds) {
+      await (prisma.ledgerEntry as any).delete({ where: { id } }).catch(() => {});
+    }
+    for (const id of cleanupTxIds) {
+      await (prisma.transaction as any).delete({ where: { id } }).catch(() => {});
+    }
+    for (const id of cleanupBookingIds) {
+      await (prisma.booking as any).delete({ where: { id } }).catch(() => {});
+    }
+    await prisma.$disconnect();
+  });
 
-    // Clean up PayoutTransactions first (FK constraint), then Payouts
-    for (const id of createdPayoutIds) {
-      await (prisma as any).payoutTransaction.deleteMany({ where: { payoutId: id } }).catch(() => {})
-      await (prisma.payout as any).delete({ where: { id } }).catch(() => {})
-    }
-    if (createdLedgerEntryId) {
-      await (prisma.ledgerEntry as any).delete({ where: { id: createdLedgerEntryId } }).catch(() => {})
-    }
-    for (const id of createdTransactionIds) {
-      await (prisma.transaction as any).delete({ where: { id } }).catch(() => {})
-    }
-    if (createdBookingId) {
-      await (prisma.booking as any).delete({ where: { id: createdBookingId } }).catch(() => {})
-    }
-    await prisma.$disconnect()
-  })
-
-  it('T1: buildPayout with $50 adjustment deducts it from netAmount', async () => {
-    await createAdjustmentEntry(50)
-
-    let result: Awaited<ReturnType<typeof buildPayout>>
-    try {
-      result = await buildPayout(PROVIDER_ID, ADMIN_ID, [txId])
-    } catch (e: any) {
-      throw new Error(`buildPayout threw: ${e.message}\n${e.stack}`)
-    }
-    createdPayoutIds.push(result.payoutId)
-
-    const payout = await (prisma.payout as any).findUnique({ where: { id: result.payoutId } })
-    expect(payout).toBeTruthy()
+  it('T1: $50 adjustment deducted from gross — netAmount correct', async () => {
+    const booking = await makeCompletedBooking('T1');
+    const tx      = await makeSettledTransaction(booking.id);
+    await makeAdjustmentEntry(50);
 
     // gross = 63.75, adjustment = 50 → grossAfterAdj = 13.75
-    // taxWithheld = grossAfterAdj × withholdingTaxRate
-    const tax = Number(provider.withholdingTaxRate ?? 0)
-    const grossAfterAdj = 63.75 - 50
-    const expectedNet   = parseFloat((grossAfterAdj * (1 - tax / 100)).toFixed(2))
+    // withholdingTaxRate = 0 (seed) → netAmount = 13.75
+    let result: Awaited<ReturnType<typeof buildPayout>>;
+    try {
+      result = await buildPayout(PROVIDER_ID, ADMIN_ID, [tx.id]);
+    } catch (e: any) {
+      throw new Error(`buildPayout threw: ${e.message}`);
+    }
+    cleanupPayoutIds.push(result.payoutId);
 
-    expect(Number(payout.netAmount)).toBeCloseTo(expectedNet, 1)
-    expect(Number(payout.grossAmount)).toBeCloseTo(63.75, 2)
-  })
+    const payout = await (prisma.payout as any).findUnique({ where: { id: result.payoutId } });
+    expect(payout, 'Payout row must exist').toBeTruthy();
+    expect(Number(payout.grossAmount), 'grossAmount').toBeCloseTo(63.75, 2);
+    expect(Number(payout.netAmount), 'netAmount = gross − adjustment').toBeCloseTo(13.75, 1);
+  });
 
-  it('T2: two concurrent buildPayout calls with same transaction set return the same payoutId', async () => {
-    // The idempotency check inside the SERIALIZABLE transaction ensures that
-    // if two requests arrive concurrently for the same transaction set, the
-    // second finds the already-built row and returns it rather than duplicating.
-    //
-    // Because T1 already built the payout, T2 can demonstrate this by calling
-    // buildPayout again for the same transaction set. The function should detect
-    // the existing payout (via idempotencyKey) and return it without error —
-    // even though the transaction is already attached to a PayoutTransaction row.
-    //
-    // This confirms the idempotency path works correctly for the serial case.
-    // The concurrent path is the same code path reached by both concurrent
-    // callers once serialized by the FOR UPDATE lock.
-    const r1 = createdPayoutIds[0]  // payoutId from T1
-    expect(r1).toBeTruthy()
+  it('T2: two concurrent buildPayout calls produce exactly one payout row', async () => {
+    // Fresh booking+transaction with no prior payout
+    const booking = await makeCompletedBooking('T2');
+    const tx      = await makeSettledTransaction(booking.id);
 
-    // The same call that T1 made — must return the same payoutId
-    const result = await buildPayout(PROVIDER_ID, ADMIN_ID, [txId])
-    expect(result.payoutId).toBe(r1)
+    // Diagnostic: verify tx is eligible before the concurrent calls
+    const bufferCutoff = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    const eligible = await (prisma.transaction as any).findMany({
+      where: {
+        id: { in: [tx.id] },
+        status: { in: ['SETTLED', 'COMPLETED'] }, type: 'BOOKING_PAYMENT',
+        booking: { status: 'COMPLETED', checkOutTime: { not: null, lte: bufferCutoff }, deletedAt: null, source: { not: 'offline' } },
+      },
+      select: { id: true },
+    });
+    expect(eligible.length, `tx ${tx.id} must be eligible before buildPayout`).toBe(1);
 
-    // Still exactly one Payout row for this key
-    const rows = await (prisma.payout as any).findMany({
-      where: { providerId: PROVIDER_ID, id: r1 },
-    })
-    expect(rows).toHaveLength(1)
-  })
-})
+    // Both calls hash to the same SHA-256 idempotencyKey (same tx set).
+    // The SERIALIZABLE isolation means the second concurrent call either:
+    //   a) Finds the existing payout row via idempotency key (returned by the first),
+    //   b) Gets a serialization failure, retries, and finds the tx already covered.
+    // In both cases only ONE Payout row must exist for this key.
+    const results = await Promise.allSettled([
+      buildPayout(PROVIDER_ID, ADMIN_ID, [tx.id]),
+      buildPayout(PROVIDER_ID, ADMIN_ID, [tx.id]),
+    ]);
+
+    // At least one must have succeeded
+    const successes = results.filter(r => r.status === 'fulfilled') as PromiseFulfilledResult<any>[];
+    expect(successes.length, 'at least one buildPayout call must succeed').toBeGreaterThanOrEqual(1);
+
+    const firstSuccess = successes[0].value;
+    cleanupPayoutIds.push(firstSuccess.payoutId);
+
+    // If both succeeded, they must have returned the same payoutId
+    if (successes.length === 2) {
+      expect(successes[1].value.payoutId, 'both concurrent calls must return same payoutId').toBe(firstSuccess.payoutId);
+    }
+
+    // Exactly one Payout row for this idempotency key
+    const rows = await (prisma.payout as any).findMany({ where: { idempotencyKey: firstSuccess.idempotencyKey } });
+    expect(rows.length, 'exactly one Payout row for this idempotency key').toBe(1);
+  });
+
+});
