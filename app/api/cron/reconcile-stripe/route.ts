@@ -41,30 +41,21 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  // â”€â”€ Concurrency lock â€” prevent overlapping runs â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  // ── Concurrency lock — prevent overlapping runs ──────────────────────────
-  // GP-REC-02: Atomic lock using PostgreSQL session-level advisory lock.
-  // pg_try_advisory_lock returns true if this connection acquires the lock,
-  // false if another session already holds it. Auto-releases when the
-  // connection closes. Two concurrent cron runs: first acquires and runs;
-  // second sees false and returns without touching data.
-  // This replaces the non-atomic findFirst(RUNNING) + create pattern.
-  const RECON_ADVISORY_LOCK = 999001; // stable integer for this cron job
-  const lockResult = await prisma.$queryRaw<Array<{ acquired: boolean }>>`
-    SELECT pg_try_advisory_lock(${RECON_ADVISORY_LOCK}::bigint) AS acquired
-  `;
-  if (!lockResult[0]?.acquired) {
-    return NextResponse.json({ skipped: true, reason: 'Another reconciliation run holds the advisory lock' });
-  }
-
-  // Also guard via RUNNING report for observability (advisory lock is the
-  // correctness gate; this check just surfaces stale RUNNING rows in the UI).
-  const running = await (prisma as any).reconciliationReport.findFirst({
-    where: { status: 'RUNNING' },
+  // GP-REC-02 FIX: Transaction-scoped advisory lock (pg_try_advisory_xact_lock).
+  // Acquired and released inside a single short Prisma transaction � no connection
+  // pool routing concerns, no session-lifetime lock retention, no manual unlock.
+  // Auto-releases when the transaction commits or rolls back (including on error).
+  // The CAS updateMany(status:PENDING_PAYMENT) inside each recovery further ensures
+  // idempotency even if two concurrent runs both pass this check in the same instant.
+  const RECON_ADVISORY_LOCK = 999001;
+  const lockAcquired = await prisma.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<Array<{ acquired: boolean }>>`
+      SELECT pg_try_advisory_xact_lock(${RECON_ADVISORY_LOCK}::bigint) AS acquired
+    `;
+    return rows[0]?.acquired ?? false;
   });
-  if (running) {
-    await prisma.$queryRaw`SELECT pg_advisory_unlock(${RECON_ADVISORY_LOCK}::bigint)`;
-    return NextResponse.json({ skipped: true, reason: 'Another reconciliation run is in progress' });
+  if (!lockAcquired) {
+    return NextResponse.json({ skipped: true, reason: "Another reconciliation run is in progress" });
   }
 
   // â”€â”€ Determine window â€” last 25 hours (overlap to catch edge cases) â”€â”€â”€â”€â”€â”€â”€â”€
