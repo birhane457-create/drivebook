@@ -23,18 +23,43 @@ const nextConfig = {
   allowedDevOrigins: ['*.localhost', 'localhost', '*.localhost:3000'],
   async headers() {
     return [
+      // ── SEO pages: aggressive CDN caching to absorb bot traffic ──────────────
+      // These pages are ISR (revalidate=3600). Tell CDN to serve stale responses
+      // for up to 1 day while revalidating in the background (s-maxage + stale-while-revalidate).
+      // Bots hitting a cached suburb page get an instant CDN response — zero Fluid compute.
+      {
+        source: '/driving-lessons/:path*',
+        headers: [
+          { key: 'Cache-Control', value: 'public, s-maxage=3600, stale-while-revalidate=86400' },
+        ],
+      },
+      {
+        source: '/blog/:path*',
+        headers: [
+          { key: 'Cache-Control', value: 'public, s-maxage=3600, stale-while-revalidate=86400' },
+        ],
+      },
+      {
+        source: '/instructors',
+        headers: [
+          { key: 'Cache-Control', value: 'public, s-maxage=1800, stale-while-revalidate=3600' },
+        ],
+      },
+      // ── Home, marketing, and static pages ────────────────────────────────────
+      {
+        source: '/(|for-instructors|learn-to-drive|pricing|about|contact|platform|pda-guide|teach-with-drivebook)',
+        headers: [
+          { key: 'Cache-Control', value: 'public, s-maxage=3600, stale-while-revalidate=86400' },
+        ],
+      },
+      // ── Security headers for all routes ──────────────────────────────────────
       {
         source: '/(.*)',
         headers: [
-          // Prevent clickjacking
           { key: 'X-Frame-Options', value: 'DENY' },
-          // Prevent MIME type sniffing
           { key: 'X-Content-Type-Options', value: 'nosniff' },
-          // Control referrer information
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
-          // Restrict browser features
           { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
-          // Force HTTPS (only effective in production)
           {
             key: 'Strict-Transport-Security',
             value: 'max-age=63072000; includeSubDomains; preload',
