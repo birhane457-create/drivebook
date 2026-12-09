@@ -42,10 +42,28 @@ export async function GET(req: NextRequest) {
   }
 
   // â”€â”€ Concurrency lock â€” prevent overlapping runs â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Concurrency lock — prevent overlapping runs ──────────────────────────
+  // GP-REC-02: Atomic lock using PostgreSQL session-level advisory lock.
+  // pg_try_advisory_lock returns true if this connection acquires the lock,
+  // false if another session already holds it. Auto-releases when the
+  // connection closes. Two concurrent cron runs: first acquires and runs;
+  // second sees false and returns without touching data.
+  // This replaces the non-atomic findFirst(RUNNING) + create pattern.
+  const RECON_ADVISORY_LOCK = 999001; // stable integer for this cron job
+  const lockResult = await prisma.$queryRaw<Array<{ acquired: boolean }>>`
+    SELECT pg_try_advisory_lock(${RECON_ADVISORY_LOCK}::bigint) AS acquired
+  `;
+  if (!lockResult[0]?.acquired) {
+    return NextResponse.json({ skipped: true, reason: 'Another reconciliation run holds the advisory lock' });
+  }
+
+  // Also guard via RUNNING report for observability (advisory lock is the
+  // correctness gate; this check just surfaces stale RUNNING rows in the UI).
   const running = await (prisma as any).reconciliationReport.findFirst({
     where: { status: 'RUNNING' },
   });
   if (running) {
+    await prisma.$queryRaw`SELECT pg_advisory_unlock(${RECON_ADVISORY_LOCK}::bigint)`;
     return NextResponse.json({ skipped: true, reason: 'Another reconciliation run is in progress' });
   }
 
@@ -132,16 +150,16 @@ export async function GET(req: NextRequest) {
           if (isAutoConfirmable) {
             try {
               // GP-REC-01: All recovery writes in a single atomic transaction.
-              // If any step fails, the booking stays PENDING_PAYMENT so the
-              // next cron run can retry. Without atomicity, a partial failure
-              // (booking confirmed, ledger not updated) becomes permanent
-              // because subsequent runs only look for PENDING_PAYMENT status.
+              // GP-REC-02: Conditional CAS — updateMany with status:'PENDING_PAYMENT'
+              // guard prevents duplicate recovery if two cron runs overlap.
               const { appendLedgerEntry, incrementLedger } = await import('@/lib/services/ledger-service');
               await prisma.$transaction(async (tx) => {
-                await tx.booking.update({
-                  where: { id: booking.id },
+                const updated = await tx.booking.updateMany({
+                  where: { id: booking.id, status: 'PENDING_PAYMENT' },  // CAS: only proceed if still unconfirmed
                   data: { status: 'CONFIRMED', isPaid: true, paidAt: new Date(), paymentIntentId: pi.id } as any,
                 });
+                // 0 rows: booking was already confirmed (concurrent run or webhook). Skip ledger writes.
+                if (updated.count === 0) return;
                 await appendLedgerEntry({
                   type: 'PAYMENT_COLLECTED',
                   amount: pi.amount / 100,
