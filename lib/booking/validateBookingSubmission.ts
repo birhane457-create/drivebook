@@ -336,7 +336,9 @@ export async function validateBookingSubmission(
   // For public (STUDENT_ONLINE) bookings: if the provider has a configured
   // service radius, a pickup address is required. Without it we cannot
   // establish whether the instructor serves the student's location.
-  // D2 (no radius configured) → skip; D2 (no pickup for a provider WITH radius) → reject.
+  // D2 (no radius configured) → provider is treated as unrestricted for
+  // booking purposes, but won't appear in discovery without a base address
+  // (enforced in app/api/public/instructors/route.ts).
   // Provider-initiated bookings (PROVIDER, ADMIN) are exempt from this gate.
   if (
     !pickup &&
