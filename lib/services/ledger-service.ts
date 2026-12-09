@@ -226,8 +226,41 @@ export interface OutstandingAdjustment {
 export async function getOutstandingAdjustments(
   providerId: string,
   txClient?: Prisma.TransactionClient,
+  /** GP-6.4: exclude this payout's own claim — used by commitPayoutCompletion
+   *  so the payout being completed sees the balance it reserved at build time. */
+  excludePayoutId?: string,
 ): Promise<OutstandingAdjustment[]> {
   const db = txClient ?? prisma;
+
+  // ── GP-6.4: subtract adjustment amounts claimed by active payouts ─────────
+  //
+  // Each active (not yet PAID, not FAILED) payout's deduction was baked into
+  // its netAmount at build time:
+  //   claim = grossAmount − netAmount − taxWithheld  ( = the adjustment deducted )
+  // but the LedgerEntry is only marked (recoveredAmount) at commitPayoutCompletion.
+  // Between build and commit, that portion of the outstanding balance is
+  // RESERVED. Without subtracting these claims, a second payout with a
+  // different transaction set reads the same outstanding balance and deducts
+  // the same adjustment twice.
+  //
+  // PAID payouts are excluded — their claim was already converted into
+  // recoveredAmount marking (atomically at commit). FAILED payouts never
+  // recover anything — their claim auto-releases.
+  const activePayouts = await db.payout.findMany({
+    where: {
+      providerId,
+      status: { in: ['ELIGIBLE', 'PROCESSING', 'PENDING_TRANSFER', 'SENT', 'ON_HOLD'] },
+      ...(excludePayoutId ? { id: { not: excludePayoutId } } : {}),
+    },
+    select: { grossAmount: true, netAmount: true, taxWithheld: true },
+  });
+  let claimedTotal = 0;
+  for (const p of activePayouts) {
+    const claim =
+      Number(p.grossAmount) - Number(p.netAmount) - Number(p.taxWithheld);
+    if (claim > 0.0001) claimedTotal = parseFloat((claimedTotal + claim).toFixed(2));
+  }
+
   const entries = await db.ledgerEntry.findMany({
     where: { type: 'ADJUSTMENT', providerId },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -241,7 +274,16 @@ export async function getOutstandingAdjustments(
     const recoveredSoFar = meta.recovered === true && meta.recoveredAmount == null
       ? full // legacy boolean-marked entry
       : Number(meta.recoveredAmount ?? 0);
-    const remaining = Math.max(0, parseFloat((full - Math.min(recoveredSoFar, full)).toFixed(2)));
+    let remaining = Math.max(0, parseFloat((full - Math.min(recoveredSoFar, full)).toFixed(2)));
+
+    // Reduce by amounts claimed by active payouts — consumed FIFO, matching
+    // the order commitPayoutCompletion will convert claims into marking.
+    if (remaining > 0 && claimedTotal > 0) {
+      const consumed = Math.min(remaining, claimedTotal);
+      remaining = parseFloat((remaining - consumed).toFixed(2));
+      claimedTotal = parseFloat((claimedTotal - consumed).toFixed(2));
+    }
+
     if (remaining > 0) {
       result.push({
         id: entry.id,
@@ -477,9 +519,11 @@ export async function commitPayoutCompletion(
 
     // GP-6.2 FIX (partial-recovery aware): compute FIFO allocation via the
     // shared pure function, then write each entry's new metadata atomically
-    // inside this transaction.
+    // inside this transaction. The outstanding re-read EXCLUDES this payout's
+    // own claim (GP-6.4: its deduction was reserved at build time and already
+    // counted against the balance) so the allocation sees the balance it reserved.
     {
-      const outstanding = await getOutstandingAdjustments(payout.providerId, tx);
+      const outstanding = await getOutstandingAdjustments(payout.providerId, tx, payoutId);
       const allocations = allocateAdjustmentRecovery(
         outstanding,
         payout.grossAmount,

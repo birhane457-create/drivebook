@@ -31,6 +31,7 @@ vi.mock('@/lib/prisma', () => ({ prisma }));
 
 // Import AFTER mocks are in place
 const { buildPayout } = await import('@/lib/services/payout-service');
+const { commitPayoutCompletion, getOutstandingAdjustments } = await import('@/lib/services/ledger-service');
 
 // ─── Test provider — seeded by scripts/verify/gp64-local-seed.mjs ────────────
 const PROVIDER_ID = 'cmxfowt8g0004ds3y26zs9j3u';
@@ -91,6 +92,16 @@ async function makeAdjustmentEntry(amount: number) {
 describe('GP-6.4: concurrent payout adjustment recovery', () => {
 
   beforeAll(async () => {
+    // Remove stale payouts (and their PayoutTransaction links) from prior runs —
+    // their claims reduce the outstanding adjustment balance for this run.
+    const stalePayouts = await (prisma.payout as any).findMany({
+      where: { providerId: PROVIDER_ID },
+      select: { id: true },
+    });
+    for (const p of stalePayouts) {
+      await (prisma as any).payoutTransaction.deleteMany({ where: { payoutId: p.id } }).catch(() => {});
+      await (prisma.payout as any).delete({ where: { id: p.id } }).catch(() => {});
+    }
     // Remove artifacts from prior runs
     const stale = await (prisma.booking as any).findMany({
       where: { providerId: PROVIDER_ID, notes: { startsWith: 'GP-6.4 test' } },
@@ -190,6 +201,124 @@ describe('GP-6.4: concurrent payout adjustment recovery', () => {
     // Exactly one Payout row for this idempotency key
     const rows = await (prisma.payout as any).findMany({ where: { idempotencyKey: firstSuccess.idempotencyKey } });
     expect(rows.length, 'exactly one Payout row for this idempotency key').toBe(1);
+  });
+
+  // ─── T3: the ACTUAL GP-6.4 race — two DIFFERENT transaction sets ────────────
+  //
+  // Both payouts cover the same provider with a shared $50 outstanding
+  // adjustment. The claim-subtraction in getOutstandingAdjustments() must
+  // ensure the adjustment is deducted EXACTLY ONCE across both payouts,
+  // regardless of which build commits first.
+  it('T3: two payouts with different transaction sets deduct the shared adjustment exactly once', async () => {
+    // Snapshot the PlatformLedger so the test can restore it exactly
+    const ledgerBefore = await (prisma.platformLedger as any).findUnique({ where: { key: 'default' } });
+    const snap = (k: string) => Number(ledgerBefore?.[k] ?? 0);
+
+    // T1's payout is still ELIGIBLE and CLAIMS $50 of the adjustment balance.
+    // Complete it first so its claim converts into marking and releases the
+    // balance for this test.
+    const t1PayoutId = cleanupPayoutIds[0];
+    const t1p = await (prisma.payout as any).findUnique({ where: { id: t1PayoutId } });
+    expect(t1p, 'T1 payout must exist').toBeTruthy();
+    await (prisma.payout as any).update({
+      where: { id: t1PayoutId },
+      data: { status: 'PROCESSING', reservedAt: new Date(), reservedAmount: t1p.netAmount },
+    });
+    await (prisma.platformLedger as any).update({
+      where: { key: 'default' },
+      data: { totalPayoutReserved: { increment: Number(t1p.netAmount) }, totalCollected: { increment: 200 } },
+    });
+    await commitPayoutCompletion({
+      payoutId: t1PayoutId, stripeTransferId: null,
+      payout: { netAmount: Number(t1p.netAmount), grossAmount: Number(t1p.grossAmount),
+                taxWithheld: Number(t1p.taxWithheld), payoutRef: t1p.payoutRef,
+                providerId: PROVIDER_ID },
+      txCount: 1, adminUserId: ADMIN_ID, path: 'manual',
+    });
+    // T1's adjustment entry must now be fully marked — its claim is released
+    const t1Adj = await (prisma.ledgerEntry as any).findFirst({
+      where: { providerId: PROVIDER_ID, description: 'GP-6.4 test adjustment' },
+      orderBy: { createdAt: 'asc' },
+    });
+    expect(Number((t1Adj.metadata as any).recoveredAmount), 'T1 adjustment marked 50 at commit').toBeCloseTo(50, 1);
+
+    // ── Fresh race setup ──────────────────────────────────────────────────────
+    const bookingA = await makeCompletedBooking('T3-A');
+    const txA      = await makeSettledTransaction(bookingA.id);
+    const bookingB = await makeCompletedBooking('T3-B');
+    const txB      = await makeSettledTransaction(bookingB.id);
+    await makeAdjustmentEntry(50);   // the shared adjustment for this race
+
+    // Both builds run concurrently with DIFFERENT transaction sets.
+    // grossA = grossB = 63.75, outstanding = 50, withholding = 0.
+    // Whichever commits its payout row first claims the $50; the other
+    // (P2034 retry or post-commit read) sees outstanding = 0 and deducts 0.
+    const settled = await Promise.allSettled([
+      buildPayout(PROVIDER_ID, ADMIN_ID, [txA.id]),
+      buildPayout(PROVIDER_ID, ADMIN_ID, [txB.id]),
+    ]);
+    const ok = settled.filter(r => r.status === 'fulfilled') as PromiseFulfilledResult<any>[];
+    expect(ok.length, 'both builds must succeed (different tx sets)').toBe(2);
+
+    const pa = await (prisma.payout as any).findUnique({ where: { id: ok[0].value.payoutId } });
+    const pb = await (prisma.payout as any).findUnique({ where: { id: ok[1].value.payoutId } });
+    cleanupPayoutIds.push(pa.id, pb.id);
+
+    // Invariant: the shared $50 adjustment is deducted EXACTLY ONCE.
+    const deductionA = parseFloat((Number(pa.grossAmount) - Number(pa.netAmount) - Number(pa.taxWithheld)).toFixed(2));
+    const deductionB = parseFloat((Number(pb.grossAmount) - Number(pb.netAmount) - Number(pb.taxWithheld)).toFixed(2));
+
+    expect(deductionA + deductionB, 'shared adjustment deducted exactly once').toBeCloseTo(50, 1);
+    expect(Math.max(deductionA, deductionB), 'one payout takes the full $50').toBeCloseTo(50, 1);
+    expect(Math.min(deductionA, deductionB), 'the other takes 0').toBeCloseTo(0, 1);
+
+    // ── Commit both and verify marking happens exactly once ─────────────────
+    for (const payout of [pa, pb]) {
+      await (prisma.payout as any).update({
+        where: { id: payout.id },
+        data: { status: 'PROCESSING', reservedAt: new Date(), reservedAmount: payout.netAmount },
+      });
+      await (prisma.platformLedger as any).update({
+        where: { key: 'default' },
+        data: { totalPayoutReserved: { increment: Number(payout.netAmount) }, totalCollected: { increment: 200 } },
+      });
+    }
+    for (const payout of [pa, pb]) {
+      await commitPayoutCompletion({
+        payoutId: payout.id, stripeTransferId: null,
+        payout: { netAmount: Number(payout.netAmount), grossAmount: Number(payout.grossAmount),
+                  taxWithheld: Number(payout.taxWithheld), payoutRef: payout.payoutRef,
+                  providerId: PROVIDER_ID },
+        txCount: 1, adminUserId: ADMIN_ID, path: 'manual',
+      });
+    }
+
+    // The newest adjustment entry (T3's) must be marked with exactly $50
+    // — $100 would mean the race is still present.
+    const t3Adj = await (prisma.ledgerEntry as any).findFirst({
+      where: { providerId: PROVIDER_ID, description: 'GP-6.4 test adjustment' },
+      orderBy: { createdAt: 'desc' },
+    });
+    expect(Number((t3Adj.metadata as any).recoveredAmount), 'recoveredAmount = 50 (once)').toBeCloseTo(50, 1);
+    expect((t3Adj.metadata as any).recovered, 'entry fully recovered').toBe(true);
+
+    // No outstanding adjustment remains
+    const remaining = await getOutstandingAdjustments(PROVIDER_ID);
+    const totalRemaining = remaining.reduce((s: number, a: any) => s + a.remaining, 0);
+    expect(totalRemaining, 'no outstanding adjustment left').toBeCloseTo(0, 1);
+
+    // Restore the PlatformLedger to the pre-test snapshot
+    await (prisma.platformLedger as any).update({
+      where: { key: 'default' },
+      data: {
+        totalCollected:     snap('totalCollected'),
+        totalPaidOut:       snap('totalPaidOut'),
+        totalReserved:      snap('totalReserved'),
+        totalRefunded:      snap('totalRefunded'),
+        totalTaxWithheld:   snap('totalTaxWithheld'),
+        totalPayoutReserved: snap('totalPayoutReserved'),
+      },
+    }).catch(() => {});
   });
 
 });
