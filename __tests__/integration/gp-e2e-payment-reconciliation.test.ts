@@ -72,6 +72,7 @@ let testCustomerId: string;
 let testBookingId: string;
 let realPiId: string;        // from Stripe API
 let eventIdemKey: string;
+let originalProviderId: string | null | undefined;  // Connect metadata snapshot
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -134,9 +135,19 @@ describe('Financial golden path — full e2e reconciliation', () => {
     });
     testCustomerId = customer.id;
 
-    // Before starting the test, update the Connect account metadata to point
-    // to the test provider. payout-security.ts requires metadata.providerId === payout.providerId.
-    // We restore the original value in afterAll.
+    // Connect account metadata handling (GP-TEST-ISOLATION):
+    // This account (birhane457@gmail.com / acct_1TnIpJPBmTtXIJ89) is the
+    // owner-designated TEST-MODE Connect account. payout-security.ts requires
+    // account.metadata.providerId === payout.providerId, so the test points
+    // the metadata at its own test provider for the run.
+    //
+    // Safety: the ORIGINAL metadata is snapshotted BEFORE overwriting, and
+    // restored from the SNAPSHOT (not a hard-coded value) in afterAll. If the
+    // test is interrupted, the account owner restores metadata from the Stripe
+    // Dashboard (the value is the production provider ID: cmp8bq7s70001qby7fceboaoo).
+    // Re-running the test is also safe — it snapshots whatever it finds first.
+    const originalAccount = await stripe.accounts.retrieve(PROVIDER_CONNECT_ACCOUNT);
+    originalProviderId = originalAccount.metadata?.providerId ?? null;
     await stripe.accounts.update(PROVIDER_CONNECT_ACCOUNT, {
       metadata: { providerId: testProviderId },
     });
@@ -157,10 +168,15 @@ describe('Financial golden path — full e2e reconciliation', () => {
   });
 
   afterAll(async () => {
-    // Restore Connect account metadata to production provider ID
-    await stripe.accounts.update(PROVIDER_CONNECT_ACCOUNT, {
-      metadata: { providerId: CONNECT_PROVIDER_ID },
-    }).catch(() => {});
+    // Restore Connect account metadata from the SNAPSHOT captured at test
+    // start (not a hard-coded value). If the snapshot is undefined (retrieve
+    // failed), fall back to the known production provider ID.
+    const restoreTo = originalProviderId !== undefined ? originalProviderId : CONNECT_PROVIDER_ID;
+    if (restoreTo !== null && restoreTo !== undefined) {
+      await stripe.accounts.update(PROVIDER_CONNECT_ACCOUNT, {
+        metadata: { providerId: restoreTo },
+      }).catch((e) => console.error('Metadata restore failed:', e?.message));
+    }
 
     await prisma.financialLedger.deleteMany({ where: { bookingId: testBookingId } }).catch(() => {});
     await prisma.ledgerEntry.deleteMany({ where: { referenceId: testBookingId } }).catch(() => {});

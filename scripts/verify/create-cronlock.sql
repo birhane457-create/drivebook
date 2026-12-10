@@ -1,0 +1,9 @@
+DROP TABLE IF EXISTS "cronlock" CASCADE;
+DROP TABLE IF EXISTS "CronLock" CASCADE;
+CREATE TABLE "CronLock" (
+    "key"      TEXT NOT NULL,
+    "lockedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "expiresAt" TIMESTAMP(3) NOT NULL,
+    "lockedBy" TEXT NOT NULL,
+    CONSTRAINT "CronLock_pkey" PRIMARY KEY ("key")
+);

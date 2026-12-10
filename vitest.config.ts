@@ -21,20 +21,21 @@ export default defineConfig({
     ],
     exclude: ['node_modules', 'dist', '.next'],
     env: {
-      // Guard: refuse to run tests against production databases.
-      // TEST_DATABASE_URL must point to localhost or a designated test project.
-      // Production Supabase project (Sydney, jflrqxigfiiqednfacuf) is explicitly blocked.
-      // Designated test project (Japan, zzntmozvppyzeaqautpi) is allowed — it is an
-      // unused project with old schema, no production users.
+      // Guard: POSITIVELY require an isolated test database.
+      // TEST_DATABASE_URL must be localhost/127.0.0.1 (any port) or the
+      // designated Japan test project. Anything else — including any Supabase
+      // pooler host, any *.neon.tech host, or any other remote — is rejected.
+      // This is allow-list, not deny-list: an unknown production hostname
+      // cannot slip through.
       DATABASE_URL: (() => {
         const url = process.env.TEST_DATABASE_URL || 'postgresql://postgres:testpass@localhost:5433/drivebook_test'
-        const blocked = ['jflrqxigfiiqednfacuf']  // production only — Japan test project allowed
-        if (blocked.some(h => url.includes(h))) {
+        const isLocal = /@(localhost|127\.0\.0\.1)[/:]/.test(url)
+        const isJapanTest = url.includes('zzntmozvppyzeaqautpi')  // designated test project
+        if (!isLocal && !isJapanTest) {
           throw new Error(
-            `TEST_DATABASE_URL points at the production database (Sydney).\n` +
-            `Tests must not run against production. Use localhost:5433/drivebook_test\n` +
-            `or the designated test project (Japan: zzntmozvppyzeaqautpi).\n` +
-            `Blocked: ${blocked.join(', ')}`
+            `TEST_DATABASE_URL must point at an isolated test database.\n` +
+            `Allowed: localhost/127.0.0.1 (any port) or the Japan test project (zzntmozvppyzeaqautpi).\n` +
+            `Refusing to run against: ${url.replace(/:[^:@/]+@/, ':***@')}`
           )
         }
         return url
