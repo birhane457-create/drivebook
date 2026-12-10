@@ -268,7 +268,13 @@ export class AvailabilityService {
       // Non-fatal
     }
 
-    // 6. Generate all possible slots
+    // 6. Generate all possible slots.
+    // Step size = max(15, effectiveGapMinutes) so the grid is never coarser than
+    // the buffer. With a 15min buffer the step is 15min → 10:15 surfaces correctly.
+    // With a 30min buffer the step is 30min (no finer granularity needed).
+    // Minimum 15min avoids offering 5-min slots which would be noise.
+    const stepMinutes = Math.max(15, effectiveGapMinutes)
+
     const availableSlots: Date[] = []
 
     for (const slot of daySlots) {
@@ -284,7 +290,7 @@ export class AvailabilityService {
 
         // Never offer slots that have already elapsed today
         if (currentTime.getTime() <= Date.now()) {
-          currentTime = addMinutes(currentTime, 30)
+          currentTime = addMinutes(currentTime, stepMinutes)
           continue
         }
 
@@ -314,7 +320,7 @@ export class AvailabilityService {
           availableSlots.push(new Date(currentTime))
         }
 
-        currentTime = addMinutes(currentTime, 30)
+        currentTime = addMinutes(currentTime, stepMinutes)
       }
     }
 
