@@ -519,16 +519,16 @@ export default function BookingsPage() {
                               </span>
                             )}
                           </div>
-                          <div className="flex items-center gap-4 text-sm text-muted-foreground">
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
                             <span className="flex items-center gap-1">
                               <Calendar className="h-3 w-3" />
                               {bookingDate.toLocaleDateString('en-AU', { month: 'short', day: 'numeric', timeZone: instructorTz })}
                             </span>
                             <span className="flex items-center gap-1">
                               <Clock className="h-3 w-3" />
-                              {startTime} - {endTime}
+                              {startTime} – {endTime}
                             </span>
-                            <span className="hidden sm:inline font-semibold text-foreground">
+                            <span className="font-semibold text-foreground">
                               {formatPrice(booking.price)}
                             </span>
                           </div>
@@ -536,9 +536,6 @@ export default function BookingsPage() {
                       </div>
 
                       <div className="flex items-center gap-2 flex-shrink-0">
-                        <span className="sm:hidden font-semibold text-foreground">
-                          {formatPrice(booking.price)}
-                        </span>
                         {isExpanded
                           ? <ChevronUp className="h-5 w-5 text-muted-foreground" />
                           : <ChevronDown className="h-5 w-5 text-muted-foreground" />
