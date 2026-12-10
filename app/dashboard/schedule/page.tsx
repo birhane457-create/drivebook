@@ -12,6 +12,7 @@ import { DashboardPageLayout } from '@/components/ui'
  */
 
 import { useState, useEffect, useRef, useCallback } from 'react';
+import React from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import {
@@ -41,11 +42,14 @@ type ViewMode    = 'today' | 'week' | 'agenda';
 type AgendaRange = 'today' | 'week' | 'month' | 'past';
 
 // Buffer settings fetched from /api/instructor/settings
+interface WorkingSlot { start: string; end: string }
 interface BufferSettings {
   bookingBufferMinutes: number;
   enableTravelTime: boolean;
   travelTimeMinutes: number;
   timezone: string;
+  // keyed by day name: monday, tuesday, …, sunday
+  workingHours: Record<string, WorkingSlot[]> | null;
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
@@ -120,34 +124,142 @@ function matchesSearch(b: ScheduleBooking, q: string): boolean {
   );
 }
 
+// ── Working-hours helpers ──────────────────────────────────────────────────────
+
+const DAY_NAMES = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
+
+/** Parse "HH:MM" → decimal hours (e.g. "08:30" → 8.5) */
+function parseHourMinute(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number);
+  return h + (m ?? 0) / 60;
+}
+
+/**
+ * Given workingHours config and the 7 visible week days, compute:
+ *   gridStart — earliest start across all active days, padded −30min, floored to hour
+ *   gridEnd   — latest end across all active days, padded +30min, ceiled to hour
+ * Returns [gridStart, gridEnd] in decimal hours. Falls back to [6, 21] if not configured.
+ */
+function deriveGridBounds(
+  workingHours: Record<string, WorkingSlot[]> | null,
+  weekDays: Date[],
+  tz: string,
+): [number, number] {
+  if (!workingHours) return [6, 21];
+  let earliest = 24;
+  let latest   = 0;
+  let found    = false;
+  weekDays.forEach(day => {
+    const local   = toLocal(day, tz);
+    const dayName = DAY_NAMES[local.getUTCDay()];
+    const slots   = workingHours[dayName];
+    if (!slots || slots.length === 0) return;
+    slots.forEach(slot => {
+      earliest = Math.min(earliest, parseHourMinute(slot.start));
+      latest   = Math.max(latest,   parseHourMinute(slot.end));
+      found    = true;
+    });
+  });
+  if (!found) return [6, 21];
+  // 30-min padding, then clamp and snap to nearest hour boundary
+  const start = Math.max(0,  Math.floor(earliest - 0.5));
+  const end   = Math.min(24, Math.ceil(latest   + 0.5));
+  return [start, end];
+}
+
+/**
+ * Returns the working slots for a given day, or null if the day has no config.
+ * Used to render "out-of-hours" shading in the week grid.
+ */
+function getSlotsForDay(
+  workingHours: Record<string, WorkingSlot[]> | null,
+  day: Date,
+  tz: string,
+): WorkingSlot[] | null {
+  if (!workingHours) return null;
+  const local   = toLocal(day, tz);
+  const dayName = DAY_NAMES[local.getUTCDay()];
+  return workingHours[dayName] ?? null;
+}
+
+// ── Status colour map for week-view blocks ────────────────────────────────────
+// Returns Tailwind classes for bg + border + text based on booking status.
+// These are intentionally opaque enough to read but transparent enough not to
+// block the grid lines showing through.
+function blockColour(status: string): { bg: string; border: string; text: string; badge: string } {
+  switch (status) {
+    case 'CONFIRMED':
+      return {
+        bg:     'bg-emerald-500/20 hover:bg-emerald-500/30',
+        border: 'border-l-emerald-500',
+        text:   'text-emerald-100',
+        badge:  'bg-emerald-500/30 text-emerald-200',
+      };
+    case 'COMPLETED':
+      return {
+        bg:     'bg-emerald-900/30 hover:bg-emerald-900/40',
+        border: 'border-l-emerald-700',
+        text:   'text-emerald-300/80',
+        badge:  'bg-emerald-900/40 text-emerald-400',
+      };
+    case 'PENDING':
+    case 'PENDING_PAYMENT':
+      return {
+        bg:     'bg-amber-500/20 hover:bg-amber-500/30',
+        border: 'border-l-amber-500',
+        text:   'text-amber-100',
+        badge:  'bg-amber-500/30 text-amber-200',
+      };
+    case 'CANCELLED':
+      return {
+        bg:     'bg-secondary/40 hover:bg-secondary/60 opacity-50',
+        border: 'border-l-muted-foreground/30',
+        text:   'text-muted-foreground',
+        badge:  'bg-secondary/50 text-muted-foreground',
+      };
+    case 'NO_SHOW':
+      return {
+        bg:     'bg-rose-900/20 hover:bg-rose-900/30 opacity-70',
+        border: 'border-l-rose-700',
+        text:   'text-rose-300',
+        badge:  'bg-rose-900/30 text-rose-300',
+      };
+    default:
+      return {
+        bg:     'bg-secondary/50 hover:bg-secondary/70',
+        border: 'border-l-primary/60',
+        text:   'text-foreground',
+        badge:  'bg-primary/20 text-primary',
+      };
+  }
+}
+
 // ── Booking card ───────────────────────────────────────────────────────────────
 
 function BookingCard({ booking, compact = false, tz = DEFAULT_TIMEZONE }: { booking: ScheduleBooking; compact?: boolean; tz?: string }) {
   const { customer } = useBusinessConfig()
   const cfg    = getStatusConfig(booking.status);
+  const colour = blockColour(booking.status);
   const suburb = extractSuburb(booking.pickupAddress);
   return (
     <Link
       href={`/dashboard/bookings/${booking.id}`}
-      className={`block rounded-xl border-l-4 ${cfg.border} bg-secondary/60 hover:bg-secondary transition-colors no-underline`}
+      className={`block rounded border-l-4 ${colour.border} ${colour.bg} transition-colors no-underline overflow-hidden`}
     >
-      <div className={`px-3 ${compact ? 'py-1.5' : 'py-2.5'}`}>
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <p className={`font-semibold text-foreground truncate ${compact ? 'text-xs' : 'text-sm'}`}>
-              {booking.customerName ?? customer}
-            </p>
-            <p className={`text-muted-foreground ${compact ? 'text-[10px]' : 'text-xs'} mt-0.5`}>
-              {formatTime(booking.startTime, tz)}
-              {booking.endTime ? ` – ${formatTime(booking.endTime, tz)}` : ''}
-              {suburb ? ` · ${suburb}` : ''}
-            </p>
-          </div>
-          <span className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${cfg.badge} shrink-0`}>
-            <span className={`w-1 h-1 rounded-full ${cfg.dot}`} />
-            {cfg.label}
-          </span>
-        </div>
+      <div className={`px-2 ${compact ? 'py-1' : 'py-2'}`}>
+        <p className={`font-semibold truncate leading-tight ${colour.text} ${compact ? 'text-[10px]' : 'text-xs'}`}>
+          {booking.customerName ?? customer}
+        </p>
+        {!compact && (
+          <p className="text-[10px] text-muted-foreground mt-0.5 truncate">
+            {formatTime(booking.startTime, tz)}
+            {booking.endTime ? ` – ${formatTime(booking.endTime, tz)}` : ''}
+            {suburb ? ` · ${suburb}` : ''}
+          </p>
+        )}
+        <span className={`inline-flex items-center gap-0.5 rounded-sm px-1 py-0.5 text-[9px] font-semibold mt-0.5 ${colour.badge}`}>
+          {cfg.label}
+        </span>
       </div>
     </Link>
   );
@@ -155,10 +267,7 @@ function BookingCard({ booking, compact = false, tz = DEFAULT_TIMEZONE }: { book
 
 // ── Week view ──────────────────────────────────────────────────────────────────
 
-const HOUR_HEIGHT    = 64;
-const DAY_START_HOUR = 6;
-const DAY_END_HOUR   = 21;
-const VISIBLE_HOURS  = DAY_END_HOUR - DAY_START_HOUR;
+const HOUR_HEIGHT = 64; // px per hour — constant; grid height scales with derived bounds
 
 function WeekView({ bookings, weekStart, search, statusFilter, bufferSettings }: {
   bookings: ScheduleBooking[];
@@ -171,56 +280,110 @@ function WeekView({ bookings, weekStart, search, statusFilter, bufferSettings }:
   const [nowPct, setNowPct] = useState<number | null>(null);
   const weekDays = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
 
-  // Effective buffer gap in minutes
   const effectiveBufferMins = bufferSettings.enableTravelTime
     ? Math.max(bufferSettings.bookingBufferMinutes, bufferSettings.travelTimeMinutes)
     : bufferSettings.bookingBufferMinutes;
   const tz = bufferSettings.timezone ?? DEFAULT_TIMEZONE;
 
+  // Derive the visible hour range from actual working hours
+  const [gridStart, gridEnd] = deriveGridBounds(bufferSettings.workingHours, weekDays, tz);
+  const visibleHours = gridEnd - gridStart;
+
   useEffect(() => {
     function update() {
       const p = toLocal(new Date(), tz);
       const h = p.getUTCHours() + p.getUTCMinutes() / 60;
-      setNowPct(h >= DAY_START_HOUR && h <= DAY_END_HOUR
-        ? ((h - DAY_START_HOUR) / VISIBLE_HOURS) * 100
+      setNowPct(h >= gridStart && h <= gridEnd
+        ? ((h - gridStart) / visibleHours) * 100
         : null);
     }
     update();
     const t = setInterval(update, 60_000);
     return () => clearInterval(t);
-  }, [tz]);
+  }, [tz, gridStart, gridEnd, visibleHours]);
 
   useEffect(() => {
     if (!scrollRef.current) return;
     const p = toLocal(new Date(), tz);
     const h = p.getUTCHours() + p.getUTCMinutes() / 60;
     scrollRef.current.scrollTop = Math.max(
-      0, ((h - DAY_START_HOUR) / VISIBLE_HOURS) * (VISIBLE_HOURS * HOUR_HEIGHT) - 80
+      0, ((h - gridStart) / visibleHours) * (visibleHours * HOUR_HEIGHT) - 80
     );
-  }, []);
+  }, [gridStart, visibleHours]);
 
   function bookingStyle(b: ScheduleBooking) {
     const p = toLocal(b.startTime, tz);
-    const startH = p.getUTCHours() + p.getUTCMinutes() / 60;
-    const dur    = b.duration ? b.duration / 60 : 1;
+    const startH  = p.getUTCHours() + p.getUTCMinutes() / 60;
+    const durMins = b.duration ?? 60;
+    const durH    = durMins / 60;
+    const topPct    = ((startH - gridStart) / visibleHours) * 100;
+    const heightPct = (durH / visibleHours) * 100;
     return {
-      top:    `${((startH - DAY_START_HOUR) / VISIBLE_HOURS) * 100}%`,
-      height: `${Math.max((dur / VISIBLE_HOURS) * 100, 3)}%`,
+      top:    `${topPct}%`,
+      height: `max(20px, ${heightPct}%)`,
     };
   }
 
-  // Buffer stripe rendered immediately after a lesson ends
   function bufferStyle(b: ScheduleBooking) {
     if (effectiveBufferMins <= 0) return null;
+    const durMins = b.duration ?? 60;
     const end = b.endTime
       ? toLocal(b.endTime, tz)
-    : toLocal(new Date(new Date(b.startTime).getTime() + ((b).duration ?? 60) * 60 * 1000), tz);
+      : toLocal(new Date(new Date(b.startTime).getTime() + durMins * 60_000), tz);
     const endH = end.getUTCHours() + end.getUTCMinutes() / 60;
-    if (endH >= DAY_END_HOUR) return null;
+    if (endH >= gridEnd) return null;
     return {
-      top:    `${((endH - DAY_START_HOUR) / VISIBLE_HOURS) * 100}%`,
-      height: `${((effectiveBufferMins / 60) / VISIBLE_HOURS) * 100}%`,
+      top:    `${((endH - gridStart) / visibleHours) * 100}%`,
+      height: `${((effectiveBufferMins / 60) / visibleHours) * 100}%`,
     };
+  }
+
+  /**
+   * Compute out-of-hours shading regions for a day column.
+   * Returns an array of { topPct, heightPct } stripes to render as dimmed overlays.
+   * Any hour in the grid that is NOT covered by a working slot gets shaded.
+   */
+  function offHoursStripes(day: Date): Array<{ topPct: number; heightPct: number }> {
+    const slots = getSlotsForDay(bufferSettings.workingHours, day, tz);
+    // No config → no shading (don't penalise instructors who haven't set hours)
+    if (!slots || slots.length === 0) return [];
+
+    // Build a list of [start, end] working ranges, clamped to grid
+    const ranges = slots
+      .map(s => [
+        Math.max(parseHourMinute(s.start), gridStart),
+        Math.min(parseHourMinute(s.end),   gridEnd),
+      ] as [number, number])
+      .filter(([s, e]) => e > s)
+      .sort((a, b) => a[0] - b[0]);
+
+    if (ranges.length === 0) {
+      // Whole day is out of hours
+      return [{ topPct: 0, heightPct: 100 }];
+    }
+
+    const stripes: Array<{ topPct: number; heightPct: number }> = [];
+    let cursor = gridStart;
+
+    for (const [wStart, wEnd] of ranges) {
+      if (wStart > cursor) {
+        // Gap before this working block
+        stripes.push({
+          topPct:    ((cursor  - gridStart) / visibleHours) * 100,
+          heightPct: ((wStart - cursor)  / visibleHours) * 100,
+        });
+      }
+      cursor = Math.max(cursor, wEnd);
+    }
+
+    if (cursor < gridEnd) {
+      stripes.push({
+        topPct:    ((cursor  - gridStart) / visibleHours) * 100,
+        heightPct: ((gridEnd - cursor)   / visibleHours) * 100,
+      });
+    }
+
+    return stripes;
   }
 
   const filtered = bookings
@@ -231,59 +394,99 @@ function WeekView({ bookings, weekStart, search, statusFilter, bufferSettings }:
 
   return (
     <div className="rounded-2xl border border-border bg-card/60 overflow-hidden">
+      {/* Day header row */}
       <div className="flex border-b border-border">
         <div className="w-12 shrink-0" />
         {weekDays.map((day, i) => {
           const isToday = isSameLocalDay(today, day, tz);
+          const slots   = getSlotsForDay(bufferSettings.workingHours, day, tz);
+          const isOff   = slots !== null && slots.length === 0;
           return (
             <div key={i} className={`flex-1 px-1 py-2 text-center text-xs font-medium border-l border-white/5 ${
-              isToday ? 'bg-sky-950/30 text-primary' : 'text-muted-foreground'
+              isToday ? 'bg-sky-950/30 text-primary' :
+              isOff   ? 'text-muted-foreground/30'   :
+                        'text-muted-foreground'
             }`}>
               {formatDay(day, tz)}
+              {isOff && <span className="block text-[9px] text-muted-foreground/30 mt-0.5">off</span>}
             </div>
           );
         })}
       </div>
+
+      {/* Scrollable grid */}
       <div ref={scrollRef} className="overflow-y-auto" style={{ maxHeight: '70vh' }}>
-        <div className="relative flex" style={{ height: `${VISIBLE_HOURS * HOUR_HEIGHT}px` }}>
+        <div className="relative flex" style={{ height: `${visibleHours * HOUR_HEIGHT}px` }}>
+
+          {/* Hour labels */}
           <div className="w-12 shrink-0 border-r border-white/5">
-            {Array.from({ length: VISIBLE_HOURS }, (_, i) => {
-              const h = DAY_START_HOUR + i;
+            {Array.from({ length: visibleHours }, (_, i) => {
+              const h = gridStart + i;
               return (
-                <div key={h} className="flex items-start justify-end pr-2 text-[10px] text-muted-foreground select-none"
-                  style={{ height: `${HOUR_HEIGHT}px` }}>
+                <div
+                  key={h}
+                  className="flex items-start justify-end pr-2 text-[10px] text-muted-foreground select-none"
+                  style={{ height: `${HOUR_HEIGHT}px` }}
+                >
                   {h === 12 ? '12pm' : h < 12 ? `${h}am` : `${h - 12}pm`}
                 </div>
               );
             })}
           </div>
+
+          {/* Day columns */}
           {weekDays.map((day, di) => {
-            const isToday = isSameLocalDay(today, day, tz);
+            const isToday     = isSameLocalDay(today, day, tz);
             const dayBookings = filtered.filter((b: any) => isSameLocalDay(b.startTime, day, tz));
+            const offStripes  = offHoursStripes(day);
+
             return (
-              <div key={di} className={`relative flex-1 border-l border-white/5 ${isToday ? 'bg-sky-950/10' : ''}`}>
-                {Array.from({ length: VISIBLE_HOURS }, (_, i) => (
-                  <div key={i} className="absolute w-full border-t border-white/5"
-                    style={{ top: `${(i / VISIBLE_HOURS) * 100}%` }} />
+              <div
+                key={di}
+                className={`relative flex-1 border-l border-white/5 ${isToday ? 'bg-sky-950/10' : ''}`}
+              >
+                {/* Hour grid lines */}
+                {Array.from({ length: visibleHours }, (_, i) => (
+                  <div
+                    key={i}
+                    className="absolute w-full border-t border-white/5"
+                    style={{ top: `${(i / visibleHours) * 100}%` }}
+                  />
                 ))}
+
+                {/* Out-of-hours shading — behind everything */}
+                {offStripes.map((s, si) => (
+                  <div
+                    key={`off-${si}`}
+                    className="absolute left-0 right-0 z-0 pointer-events-none bg-black/20"
+                    style={{ top: `${s.topPct}%`, height: `${s.heightPct}%` }}
+                  />
+                ))}
+
+                {/* Current-time indicator */}
                 {isToday && nowPct !== null && (
-                  <div className="absolute left-0 right-0 z-10 pointer-events-none" style={{ top: `${nowPct}%` }}>
+                  <div
+                    className="absolute left-0 right-0 z-10 pointer-events-none"
+                    style={{ top: `${nowPct}%` }}
+                  >
                     <div className="relative flex items-center">
                       <div className="w-2 h-2 rounded-full bg-red-400 shrink-0 -ml-1 z-10" />
                       <div className="h-px flex-1 bg-red-400/70" />
                     </div>
                   </div>
                 )}
+
+                {/* Booking blocks */}
                 {dayBookings.map((b: any) => (
-                  <>
-                    {/* Lesson block */}
-                    <div key={b.id} className="absolute left-0.5 right-0.5 z-20" style={bookingStyle(b)}>
+                  <React.Fragment key={b.id}>
+                    <div
+                      className="absolute left-0.5 right-0.5 z-20 overflow-hidden"
+                      style={bookingStyle(b)}
+                    >
                       <BookingCard booking={b} compact tz={tz} />
                     </div>
-                    {/* Buffer stripe — shows the blocked gap after the lesson */}
                     {bufferStyle(b) && (
                       <div
-                        key={`buf-${b.id}`}
                         className="absolute left-0.5 right-0.5 z-10 rounded-b border border-dashed border-amber-500/30 bg-amber-500/8 pointer-events-none"
                         style={bufferStyle(b)!}
                         title={`${effectiveBufferMins}min buffer`}
@@ -293,7 +496,7 @@ function WeekView({ bookings, weekStart, search, statusFilter, bufferSettings }:
                         </span>
                       </div>
                     )}
-                  </>
+                  </React.Fragment>
                 ))}
               </div>
             );
@@ -441,6 +644,7 @@ export default function SchedulePage() {
     timezone: DEFAULT_TIMEZONE,
     enableTravelTime: false,
     travelTimeMinutes: 0,
+    workingHours: null,
   });
 
   const fetchBookings = useCallback(async () => {
@@ -460,6 +664,7 @@ export default function SchedulePage() {
           enableTravelTime:     s.enableTravelTime     ?? false,
           travelTimeMinutes:    s.travelTimeMinutes     ?? 0,
           timezone:             s.timezone              ?? DEFAULT_TIMEZONE,
+          workingHours:         s.workingHours          ?? null,
         });
       }
     } catch (e: any) {
