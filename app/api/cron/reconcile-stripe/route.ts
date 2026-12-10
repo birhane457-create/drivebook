@@ -41,22 +41,32 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  // GP-REC-02 FIX: Transaction-scoped advisory lock (pg_try_advisory_xact_lock).
-  // Acquired and released inside a single short Prisma transaction � no connection
-  // pool routing concerns, no session-lifetime lock retention, no manual unlock.
-  // Auto-releases when the transaction commits or rolls back (including on error).
-  // The CAS updateMany(status:PENDING_PAYMENT) inside each recovery further ensures
-  // idempotency even if two concurrent runs both pass this check in the same instant.
-  const RECON_ADVISORY_LOCK = 999001;
-  const lockAcquired = await prisma.$transaction(async (tx) => {
-    const rows = await tx.$queryRaw<Array<{ acquired: boolean }>>`
-      SELECT pg_try_advisory_xact_lock(${RECON_ADVISORY_LOCK}::bigint) AS acquired
-    `;
-    return rows[0]?.acquired ?? false;
-  });
-  if (!lockAcquired) {
-    return NextResponse.json({ skipped: true, reason: "Another reconciliation run is in progress" });
+  // GP-REC-02 FIX: Database lease — holds the lock for the ENTIRE cron run.
+  // Uses INSERT ... ON CONFLICT to atomically acquire or reject the lock.
+  //   - INSERT returns 1 row: this run holds the lease.
+  //   - ON CONFLICT (key still unexpired): another run is active — skip.
+  //   - ON CONFLICT (key expired, prior crash): reclaim and proceed.
+  // The lease is deleted in a finally block — always released, even on throw.
+  const LOCK_KEY = 'reconciliation';
+  const LOCK_EXPIRY_MS = 2 * 60 * 60 * 1000; // 2 hours staleness guard
+  const lockedBy = `cron-${Date.now()}`;
+  const expiresAt = new Date(Date.now() + LOCK_EXPIRY_MS);
+
+  const claimResult = await prisma.$queryRaw<Array<{ key: string }>>`
+    INSERT INTO "CronLock" ("key", "lockedAt", "expiresAt", "lockedBy")
+    VALUES (${LOCK_KEY}, NOW(), ${expiresAt}, ${lockedBy})
+    ON CONFLICT ("key") DO UPDATE
+      SET "lockedAt" = NOW(),
+          "expiresAt" = ${expiresAt},
+          "lockedBy"  = ${lockedBy}
+      WHERE "CronLock"."expiresAt" < NOW()
+    RETURNING "key"
+  `;
+  if (claimResult.length === 0) {
+    return NextResponse.json({ skipped: true, reason: 'Another reconciliation run is in progress' });
   }
+  // Lease acquired — always release in finally.
+  let releaseResult: NextResponse;
 
   // â”€â”€ Determine window â€” last 25 hours (overlap to catch edge cases) â”€â”€â”€â”€â”€â”€â”€â”€
   const windowEnd = new Date();
@@ -663,7 +673,7 @@ export async function GET(req: NextRequest) {
     }
 
     await pingCronHealth('reconcile-stripe');
-    return NextResponse.json({
+    releaseResult = NextResponse.json({
       success: true,
       reportId: report.id,
       status: finalStatus,
@@ -692,9 +702,14 @@ export async function GET(req: NextRequest) {
 
     console.error('[RECONCILIATION FAILED]', error);
     await failCronHealth('reconcile-stripe', error);
-    return NextResponse.json(
+    releaseResult = NextResponse.json(
       { error: error instanceof Error ? error.message : 'Reconciliation failed' },
       { status: 500 },
     );
+  } finally {
+    // GP-REC-02: Always release the CronLock lease so the next run can proceed.
+    // Silently ignore errors — the 2-hour expiresAt is the safety net.
+    await prisma.$queryRaw`DELETE FROM "CronLock" WHERE "key" = ${LOCK_KEY}`.catch(() => {});
   }
+  return releaseResult!;
 }

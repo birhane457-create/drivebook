@@ -80,6 +80,7 @@ model Customer {
 /// A plumber, electrician, or beauty therapist has a Provider record here
 /// and no DrivingProviderProfile record at all.
 model Provider {
+  voiceCallbacks VoiceCallback[]
   id                        String             @id @default(cuid())
   userId                    String?            @unique
   name                      String
@@ -772,6 +773,17 @@ model PlatformSettings {
   // RBAC configurable limits â€” adjustable by SUPER_ADMIN via settings API
   maxAdminCreditAmount        Decimal  @default(500) @db.Decimal(12, 2)
   maxAdminDeductAmount        Decimal  @default(500) @db.Decimal(12, 2)
+}
+
+// Atomic mutex for the daily reconciliation cron.
+// A single row with key='reconciliation' acts as a database lease.
+// The row is created at the start and deleted at the end (or when expired).
+// Using INSERT ... ON CONFLICT ensures only one concurrent run proceeds.
+model CronLock {
+  key         String   @id                   // 'reconciliation', 'weekly-payouts', etc.
+  lockedAt    DateTime @default(now())
+  expiresAt   DateTime                        // staleness guard: auto-expire after 2h
+  lockedBy    String                          // request id for debugging
 }
 
 model ReconciliationReport {
@@ -1598,4 +1610,19 @@ model DrivingLessonOutcome {
   updatedAt DateTime @updatedAt
 
   @@index([bookingId])
+}
+
+model VoiceCallback {
+  providerId     String
+  callId         String
+  callerName     String
+  callbackNumber String
+  reason         String
+  preferredTime  String?
+  createdAt      DateTime @default(now())
+  handledAt      DateTime?
+  provider       Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@id([providerId, callId])
+  @@index([providerId, createdAt])
 }
