@@ -22,6 +22,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import crypto from 'crypto';
 import Stripe from 'stripe';
 import { prisma } from '@/lib/prisma';
 import { sendAlert } from '@/lib/services/alert-service';
@@ -49,7 +50,7 @@ export async function GET(req: NextRequest) {
   // The lease is deleted in a finally block — always released, even on throw.
   const LOCK_KEY = 'reconciliation';
   const LOCK_EXPIRY_MS = 2 * 60 * 60 * 1000; // 2 hours staleness guard
-  const lockedBy = `cron-${Date.now()}`;
+  const lockedBy = `cron-${crypto.randomUUID()}`;
   const expiresAt = new Date(Date.now() + LOCK_EXPIRY_MS);
 
   const claimResult = await prisma.$queryRaw<Array<{ key: string }>>`
@@ -67,28 +68,31 @@ export async function GET(req: NextRequest) {
   }
   // Lease acquired — always release in finally.
   let releaseResult: NextResponse;
+  // GP-REC-02: report is declared OUTSIDE the try so the catch block can
+  // reference it even when the report creation itself failed (report === null).
+  let report: { id: string } | null = null;
+  try {  
 
   // â”€â”€ Determine window â€” last 25 hours (overlap to catch edge cases) â”€â”€â”€â”€â”€â”€â”€â”€
-  const windowEnd = new Date();
-  const windowStart = new Date(windowEnd.getTime() - 25 * 60 * 60 * 1000);
+    const windowEnd = new Date();
+    const windowStart = new Date(windowEnd.getTime() - 25 * 60 * 60 * 1000);
 
-  // â”€â”€ Create report record (RUNNING) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  const report = await (prisma as any).reconciliationReport.create({
-    data: {
-      status: 'RUNNING',
-      windowStart,
-      windowEnd,
-    },
-  });
+    // â”€â”€ Create report record (RUNNING) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    report = await (prisma as any).reconciliationReport.create({
+      data: {
+        status: 'RUNNING',
+        windowStart,
+        windowEnd,
+      },
+    });
 
-  const flaggedMissingPayments: { stripePaymentIntentId: string; amount: number; created: number }[] = [];
-  const flaggedMissingTransfers: { payoutId: string; payoutRef: string; stripeTransferId: string }[] = [];
-  const flaggedStuckPayouts: { payoutId: string; payoutRef: string; stuckSinceMinutes: number }[] = [];
+    const flaggedMissingPayments: { stripePaymentIntentId: string; amount: number; created: number }[] = [];
+    const flaggedMissingTransfers: { payoutId: string; payoutRef: string; stripeTransferId: string }[] = [];
+    const flaggedStuckPayouts: { payoutId: string; payoutRef: string; stuckSinceMinutes: number }[] = [];
 
-  let paymentsChecked = 0;
-  let transfersChecked = 0;
+    let paymentsChecked = 0;
+    let transfersChecked = 0;
 
-  try {
     // â”€â”€ Check 1: Missing payments â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Pull Stripe payment_intents that succeeded in the window
     // and verify each has a corresponding LedgerEntry(PAYMENT_COLLECTED).
@@ -675,7 +679,7 @@ export async function GET(req: NextRequest) {
     await pingCronHealth('reconcile-stripe');
     releaseResult = NextResponse.json({
       success: true,
-      reportId: report.id,
+      reportId: report!.id,
       status: finalStatus,
       paymentsChecked,
       missingPayments: flaggedMissingPayments.length,
@@ -690,15 +694,18 @@ export async function GET(req: NextRequest) {
       refundDiscrepancies: newRefundDiscrepancies.filter(d => !d.autoRepaired).length,
     });
   } catch (error) {
-    // Mark report FAILED so the lock is released
-    await (prisma as any).reconciliationReport.update({
-      where: { id: report.id },
-      data: {
-        status: 'FAILED',
-        completedAt: new Date(),
-        metadata: { error: error instanceof Error ? error.message : String(error) },
-      },
-    });
+    // Mark report FAILED so the lock is released — only if the report exists
+    // (if report creation itself failed, report is null and there's nothing to mark)
+    if (report) {
+      await (prisma as any).reconciliationReport.update({
+        where: { id: report.id },
+        data: {
+          status: 'FAILED',
+          completedAt: new Date(),
+          metadata: { error: error instanceof Error ? error.message : String(error) },
+        },
+      }).catch(() => {});
+    }
 
     console.error('[RECONCILIATION FAILED]', error);
     await failCronHealth('reconcile-stripe', error);
@@ -709,7 +716,7 @@ export async function GET(req: NextRequest) {
   } finally {
     // GP-REC-02: Always release the CronLock lease so the next run can proceed.
     // Silently ignore errors — the 2-hour expiresAt is the safety net.
-    await prisma.$queryRaw`DELETE FROM "CronLock" WHERE "key" = ${LOCK_KEY}`.catch(() => {});
+    await prisma.$queryRaw`DELETE FROM "CronLock" WHERE "key" = ${LOCK_KEY} AND "lockedBy" = ${lockedBy}`.catch(() => {});
   }
   return releaseResult!;
 }
