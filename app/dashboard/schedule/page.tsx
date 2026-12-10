@@ -135,33 +135,64 @@ function parseHourMinute(hhmm: string): number {
 }
 
 /**
- * Given workingHours config and the 7 visible week days, compute:
- *   gridStart — earliest start across all active days, padded −30min, floored to hour
- *   gridEnd   — latest end across all active days, padded +30min, ceiled to hour
- * Returns [gridStart, gridEnd] in decimal hours. Falls back to [6, 21] if not configured.
+ * Derive the visible hour range for the week grid.
+ *
+ * Rules (in priority order):
+ * 1. Always show every confirmed booking in the week — even if it falls
+ *    outside working hours. An instructor who reduces hours must still
+ *    see bookings they already accepted.
+ * 2. If working hours are configured, include them (they define the
+ *    "normal" band that gets shading applied).
+ * 3. Apply ±30min padding around the combined range, snap to the hour.
+ * 4. Fall back to 6am–9pm if neither bookings nor working hours give a range.
  */
 function deriveGridBounds(
   workingHours: Record<string, WorkingSlot[]> | null,
   weekDays: Date[],
+  weekBookings: ScheduleBooking[],
   tz: string,
 ): [number, number] {
-  if (!workingHours) return [6, 21];
   let earliest = 24;
   let latest   = 0;
   let found    = false;
-  weekDays.forEach(day => {
-    const local   = toLocal(day, tz);
-    const dayName = DAY_NAMES[local.getUTCDay()];
-    const slots   = workingHours[dayName];
-    if (!slots || slots.length === 0) return;
-    slots.forEach(slot => {
-      earliest = Math.min(earliest, parseHourMinute(slot.start));
-      latest   = Math.max(latest,   parseHourMinute(slot.end));
-      found    = true;
+
+  // 1. Working hours contribution
+  if (workingHours) {
+    weekDays.forEach(day => {
+      const local   = toLocal(day, tz);
+      const dayName = DAY_NAMES[local.getUTCDay()];
+      const slots   = workingHours[dayName];
+      if (!slots || slots.length === 0) return;
+      slots.forEach(slot => {
+        earliest = Math.min(earliest, parseHourMinute(slot.start));
+        latest   = Math.max(latest,   parseHourMinute(slot.end));
+        found    = true;
+      });
     });
+  }
+
+  // 2. Booking times — always wins if outside working hours
+  weekBookings.forEach(b => {
+    const startLocal = toLocal(b.startTime, tz);
+    const startH     = startLocal.getUTCHours() + startLocal.getUTCMinutes() / 60;
+    earliest = Math.min(earliest, startH);
+    latest   = Math.max(latest,   startH);
+
+    // Also include the end time
+    if (b.endTime) {
+      const endLocal = toLocal(b.endTime, tz);
+      const endH     = endLocal.getUTCHours() + endLocal.getUTCMinutes() / 60;
+      latest = Math.max(latest, endH);
+    } else if (b.duration) {
+      // Estimate end from duration in minutes
+      latest = Math.max(latest, startH + b.duration / 60);
+    }
+    found = true;
   });
+
   if (!found) return [6, 21];
-  // 30-min padding, then clamp and snap to nearest hour boundary
+
+  // 3. ±30min padding, snap to nearest hour, clamp 0–24
   const start = Math.max(0,  Math.floor(earliest - 0.5));
   const end   = Math.min(24, Math.ceil(latest   + 0.5));
   return [start, end];
@@ -285,8 +316,13 @@ function WeekView({ bookings, weekStart, search, statusFilter, bufferSettings }:
     : bufferSettings.bookingBufferMinutes;
   const tz = bufferSettings.timezone ?? DEFAULT_TIMEZONE;
 
-  // Derive the visible hour range from actual working hours
-  const [gridStart, gridEnd] = deriveGridBounds(bufferSettings.workingHours, weekDays, tz);
+  // Derive the visible hour range from actual working hours AND booked times.
+  // Bookings outside working hours always expand the grid — the instructor
+  // must be able to see every confirmed booking regardless of current hours config.
+  const weekBookings = bookings.filter((b: any) =>
+    weekDays.some(day => isSameLocalDay(b.startTime, day, tz))
+  );
+  const [gridStart, gridEnd] = deriveGridBounds(bufferSettings.workingHours, weekDays, weekBookings, tz);
   const visibleHours = gridEnd - gridStart;
 
   useEffect(() => {
