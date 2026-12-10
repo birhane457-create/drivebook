@@ -283,7 +283,7 @@ export default function LoginPage() {
 
           if (deviceData.isNewDevice && role === 'provider') {
             // Compute the final redirect (onboarding check) BEFORE showing OTP.
-            // Same policy as the standard login path: API failure → onboarding (safe default).
+            // Only redirect existing providers when APIs succeed and confirm incomplete setup.
             let postOtpRedirect = redirectTo
             try {
               const [bizRes, profileRes] = await Promise.all([
@@ -292,11 +292,18 @@ export default function LoginPage() {
               ])
               const biz = bizRes.ok ? await bizRes.json() : null
               const profile = profileRes.ok ? await profileRes.json() : null
-              const hasName = !!(biz?.name?.trim())
-              const hasRate = profile?.hourlyRate > 0
-              if (!hasName || !hasRate) postOtpRedirect = `${mainDomain}/onboarding?from=register`
+              if (bizRes.ok && profileRes.ok) {
+                const hasName = !!(biz?.name?.trim())
+                const hasRate = profile?.hourlyRate > 0
+                if (!hasName || !hasRate) postOtpRedirect = `${mainDomain}/onboarding?from=register`
+              } else {
+                // API error — only redirect if account is very new
+                const createdAt = profile?.createdAt ? new Date(profile.createdAt) : null
+                const isNew = createdAt && (Date.now() - createdAt.getTime()) < 10 * 60 * 1000
+                if (isNew) postOtpRedirect = `${mainDomain}/onboarding?from=register`
+              }
             } catch {
-              postOtpRedirect = `${mainDomain}/onboarding?from=register`
+              // Network error — no redirect for existing providers
             }
 
             // Send OTP to the instructor's email and show the modal
@@ -325,10 +332,11 @@ export default function LoginPage() {
       // Known device, non-instructor, or OTP unavailable → navigate immediately
       // Check whether this instructor has completed onboarding:
       // requires a Business name AND a bookable hourly rate.
-      // Policy: when either API is unreachable or returns an error, treat the
-      // provider as incomplete and redirect to onboarding. This is the safer
-      // default — an unknown state should not silently grant dashboard access.
-      // A provider who is set up will re-confirm on the next successful login.
+      // Policy for EXISTING providers: only redirect to onboarding if the APIs
+      // succeed and confirm setup is genuinely incomplete. A server error (500)
+      // or network failure must NOT redirect an already-configured provider to
+      // onboarding — the DB may have had a momentary hiccup.
+      // Policy for NEW providers (<10 min old): any failure → onboarding (safe default).
       let finalRedirect = redirectTo
       if (role === 'provider') {
         try {
@@ -336,15 +344,26 @@ export default function LoginPage() {
             fetch('/api/business', { cache: 'no-store' }),
             fetch('/api/instructor/profile', { cache: 'no-store' }),
           ])
-          const biz = bizRes.ok ? await bizRes.json() : null
           const profile = profileRes.ok ? await profileRes.json() : null
-          // null means the API failed — treat as incomplete
-          const hasName = !!(biz?.name?.trim())
-          const hasRate = profile?.hourlyRate > 0
-          if (!hasName || !hasRate) finalRedirect = `${mainDomain}/onboarding?from=register`
+          const biz = bizRes.ok ? await bizRes.json() : null
+
+          // Only redirect to onboarding when BOTH APIs responded successfully
+          // but the data shows setup is incomplete. If either API failed,
+          // skip the redirect for existing providers (< 10min check below).
+          if (bizRes.ok && profileRes.ok) {
+            const hasName = !!(biz?.name?.trim())
+            const hasRate = profile?.hourlyRate > 0
+            if (!hasName || !hasRate) finalRedirect = `${mainDomain}/onboarding?from=register`
+          } else {
+            // At least one API failed — only redirect if the account is very new
+            const createdAt = profile?.createdAt ? new Date(profile.createdAt) : null
+            const isNew = createdAt && (Date.now() - createdAt.getTime()) < 10 * 60 * 1000
+            if (isNew) finalRedirect = `${mainDomain}/onboarding?from=register`
+            // Existing providers: proceed to dashboard despite API error
+          }
         } catch {
-          // Network failure — also redirect to onboarding (safe default)
-          finalRedirect = `${mainDomain}/onboarding?from=register`
+          // Network failure — only block new providers from bypassing setup
+          // Existing providers go straight to dashboard
         }
       }
 
@@ -402,11 +421,14 @@ export default function LoginPage() {
           ])
           const biz = bizRes.ok ? await bizRes.json() : null
           const profile = profileRes.ok ? await profileRes.json() : null
-          const hasName = !!(biz?.name?.trim())
-          const hasRate = profile?.hourlyRate > 0
-          if (!hasName || !hasRate) dest = '/onboarding?from=register'
+          if (bizRes.ok && profileRes.ok) {
+            const hasName = !!(biz?.name?.trim())
+            const hasRate = profile?.hourlyRate > 0
+            if (!hasName || !hasRate) dest = '/onboarding?from=register'
+          }
+          // If either API failed, keep existing providers on /dashboard
         } catch {
-          dest = '/onboarding?from=register'
+          // Network error — keep existing providers on /dashboard
         }
       }
 
