@@ -66,6 +66,33 @@ export async function GET(req: NextRequest) {
   if (claimResult.length === 0) {
     return NextResponse.json({ skipped: true, reason: 'Another reconciliation run is in progress' });
   }
+
+  // GP-REC-02 (fencing): verify this execution still owns the lease before
+  // each mutation phase, and renew the expiry (heartbeat) while it runs.
+  // If the lease expired and another run reclaimed it, this (stale) run
+  // must STOP mutating financial records immediately.
+  // Returns true when ownership is intact (and refreshes expiresAt).
+  // Returns false when the lease was taken over — the caller must abort.
+  const verifyLeaseOwnership = async (): Promise<boolean> => {
+    try {
+      const rows = await prisma.$queryRaw<Array<{ key: string }>>`
+        UPDATE "CronLock"
+        SET "expiresAt" = ${new Date(Date.now() + LOCK_EXPIRY_MS)}
+        WHERE "key" = ${LOCK_KEY}
+          AND "lockedBy" = ${lockedBy}
+        RETURNING "key"
+      `;
+      return rows.length > 0;
+    } catch {
+      return false;
+    }
+  };
+  const abortIfStale = async (): Promise<void> => {
+    if (!(await verifyLeaseOwnership())) {
+      throw new Error('LEASE_TAKEN_OVER: this reconciliation run is stale — another run has reclaimed the lease. Aborting to prevent duplicate financial mutations.');
+    }
+  };
+
   // Lease acquired — always release in finally.
   let releaseResult: NextResponse;
   // GP-REC-02: report is declared OUTSIDE the try so the catch block can
@@ -104,6 +131,9 @@ export async function GET(req: NextRequest) {
     let autoConfirmed = 0;
 
     while (hasMore) {
+      // Fencing: renew the lease heartbeat and abort if taken over.
+      // The Stripe pagination loop is the longest phase — check every page.
+      await abortIfStale();
       const params: Stripe.PaymentIntentListParams = {
         limit: 100,
         created: {
@@ -218,6 +248,7 @@ export async function GET(req: NextRequest) {
 
     // â”€â”€ Check 2: Missing transfers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // For every PAID payout with a stripeTransferId, verify the transfer exists in Stripe
+    await abortIfStale();
     const paidPayouts = await prisma.payout.findMany({
       where: {
         status: 'PAID',
@@ -247,6 +278,7 @@ export async function GET(req: NextRequest) {
 
     // â”€â”€ Check 3: Stuck payouts â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     const stuckCutoff = new Date(Date.now() - STUCK_THRESHOLD_MINUTES * 60 * 1000);
+    await abortIfStale();
     const stuckPayouts = await prisma.payout.findMany({
       where: {
         status: 'PROCESSING',
@@ -268,6 +300,7 @@ export async function GET(req: NextRequest) {
     // Finds bookings that were confirmed in the window but have no FinancialLedger
     // entry for `booking-{id}-payment`. Backfills them automatically.
     // This catches transient failures from the webhook or booking routes.
+    await abortIfStale();
     let ledgerGapsFound = 0;
     let ledgerGapsBackfilled = 0;
 
@@ -365,6 +398,8 @@ export async function GET(req: NextRequest) {
     }
 
     const flaggedRefundDiscrepancies: RefundDiscrepancy[] = []
+    // Fencing: verify lease ownership before the refund-mutation phase.
+    await abortIfStale();
     let refundsChecked = 0
     let refundIdsRepaired = 0
 
