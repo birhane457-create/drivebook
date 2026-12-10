@@ -413,7 +413,7 @@ export default async function DashboardPage() {
     duration:      b.duration,
     status:        b.status,
     customerName:  b.customerName  ?? null,
-    customerPhone: b.clientPhone   ?? b.client?.phone ?? null,
+    customerPhone: b.customer?.phone ?? null,
     pickupAddress: b.pickupAddress ?? null,
     price:         b.price         ?? 0,
   }))
@@ -624,13 +624,10 @@ export default async function DashboardPage() {
           sub={`${termBookings.toLowerCase()} after today`}
           href="/dashboard/bookings"
         />
-        <StatCard
-          title="This Week"
-          value="—"
-          icon={TrendingUp}
-          sub="see wallet"
-          href="/dashboard/wallet"
-        />
+        {/* 4th cell: This Week earnings — fills the grid and avoids a blank slot */}
+        <div className="col-span-2 md:col-span-1">
+          <EarningsThisWeekCard />
+        </div>
       </div>
 
       {/* ── Main content + right panel ───────────────────────────────────── */}
@@ -796,9 +793,6 @@ export default async function DashboardPage() {
               </div>
             )}
           </div>
-
-          {/* EarningsThisWeekCard — promoted from KPI row to its own section */}
-          <EarningsThisWeekCard />
 
         </div>
 
