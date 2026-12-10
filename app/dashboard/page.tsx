@@ -598,7 +598,7 @@ export default async function DashboardPage() {
       )}
 
       {/* ── KPI row (StatCard style) ─────────────────────────────────────── */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
         <StatCard
           title={`Total ${termCustomers}`}
           value={totalClientCount}
@@ -624,11 +624,10 @@ export default async function DashboardPage() {
           sub={`${termBookings.toLowerCase()} after today`}
           href="/dashboard/bookings"
         />
-        {/* 4th cell: This Week earnings — fills the grid and avoids a blank slot */}
-        <div className="col-span-2 md:col-span-1">
-          <EarningsThisWeekCard />
-        </div>
       </div>
+
+      {/* ── This-week earnings (full-width below KPI row) ────────────────── */}
+      <EarningsThisWeekCard />
 
       {/* ── Main content + right panel ───────────────────────────────────── */}
       <div className="flex gap-6">
@@ -687,7 +686,11 @@ export default async function DashboardPage() {
                           : 'TBD'}
                       </span>
                       {booking.duration && (
-                        <span className="text-primary font-medium">{booking.duration}m</span>
+                        <span className="text-primary font-medium">
+                          {booking.duration >= 60
+                            ? `${Math.floor(booking.duration / 60)}h${booking.duration % 60 > 0 ? ` ${booking.duration % 60}m` : ''}`
+                            : `${booking.duration}m`}
+                        </span>
                       )}
                     </div>
                   </Link>
