@@ -13,6 +13,8 @@ import ProfileCompletenessCard from '@/components/instructor/ProfileCompleteness
 import TodayWorkspace from '@/components/instructor/TodayWorkspace'
 import RemindButton from '@/components/instructor/RemindButton'
 import { StatCard } from '@/components/ui'
+import VoiceSetupBanner from '@/components/instructor/VoiceSetupBanner'
+import DiscoveryBanner from '@/components/instructor/DiscoveryBanner'
 
 export default async function DashboardPage() {
   const session = await getServerSession(authOptions)
@@ -552,23 +554,7 @@ export default async function DashboardPage() {
 
       {/* ── Provider discovery — optional onboarding step ──────────────── */}
       {(!(instructor as any).discovery || (instructor as any).discovery?.skipped === true) && (
-        <div className="rounded-xl border border-violet-500/30 bg-violet-500/5 p-4 flex items-start gap-3">
-          <div className="w-9 h-9 rounded-lg bg-violet-500/10 flex items-center justify-center shrink-0">
-            <Sparkles className="h-4 w-4 text-violet-500" />
-          </div>
-          <div className="flex-1">
-            <p className="text-sm font-semibold text-violet-600">Explore DriveBook capabilities</p>
-            <p className="text-xs text-muted-foreground mt-0.5">
-              Discover how DriveBook can help your business and tell us what you need.
-            </p>
-          </div>
-          <Link
-            href="/dashboard/discovery"
-            className="shrink-0 bg-violet-600 text-white px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-violet-700 transition-colors"
-          >
-            Explore
-          </Link>
-        </div>
+        <DiscoveryBanner />
       )}
 
       {/* ── AI Receptionist banner ───────────────────────────────────────── */}
@@ -606,11 +592,7 @@ export default async function DashboardPage() {
               <p className="text-sm text-destructive font-medium flex-1">AI Receptionist — Suspended. <span className="font-normal text-muted-foreground">Contact support to reactivate.</span></p>
             </div>
           ) : (
-            <div className="rounded-xl border border-amber-500/20 bg-amber-500/5 p-3 flex items-center gap-3">
-              <Phone className="h-4 w-4 text-amber-400 shrink-0" />
-              <p className="text-sm text-amber-400 font-medium flex-1">AI Receptionist line being set up — usually ready within a day.</p>
-              <Link href="/dashboard/settings" className="text-xs text-muted-foreground hover:text-foreground underline shrink-0">Details</Link>
-            </div>
+            <VoiceSetupBanner />
           )}
         </>
       )}
