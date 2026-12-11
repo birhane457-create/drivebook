@@ -1,26 +1,35 @@
 /**
  * Buffer gap concurrency test
  *
- * Acceptance criterion (from audit review):
- *   Two simultaneous bookings with a 10-minute gap and a 15-minute buffer
- *   must result in exactly one success and one rejection, regardless of which
- *   booking is submitted first.
+ * Acceptance criteria (from audit review):
+ *   1. Two simultaneous bookings with a 10-minute gap and a 15-minute buffer
+ *      must result in exactly one success and one rejection — including the
+ *      case where the two appointments do NOT overlap (adjacent gap race).
+ *   2. The race must be demonstrated with both transactions reading the
+ *      initially empty schedule before either inserts (barrier-synchronised).
+ *   3. Both booking orders must be tested (A before B, and B before A).
+ *
+ * The conflict rule under test is the PRODUCTION helper
+ * (lib/booking/checkBufferConflict) — not a reimplementation — so the test
+ * fails if production logic drifts. The transaction wiring (SERIALIZABLE +
+ * withSerializableRetry) mirrors the route wiring.
  *
  * Tests:
- *   CONC-BUF-01  Existing booking BEFORE new slot (new slot starts 10 min after existing ends)
- *   CONC-BUF-02  Existing booking AFTER new slot  (new slot ends 10 min before existing starts)
- *   CONC-BUF-03  Two concurrent requests for the same slot gap — only one succeeds
- *   CONC-BUF-04  Zero buffer — slots back-to-back are allowed
- *
- * These tests run against the local test database (TEST_DATABASE_URL).
- * They do NOT hit the HTTP route — they call the transaction logic directly
- * so the test is deterministic and fast.
+ *   CONC-BUF-01  Existing booking BEFORE new slot, 10-min gap  → rejected
+ *   CONC-BUF-02  Existing booking AFTER new slot,  10-min gap  → rejected (symmetric)
+ *   CONC-BUF-03  Two concurrent requests for the same slot     → exactly one succeeds
+ *   CONC-BUF-04  Zero buffer — back-to-back bookings allowed
+ *   CONC-BUF-05  16-min gap with 15-min buffer                 → allowed
+ *   CONC-BUF-06  Barrier race: adjacent 10-min-gap bookings,
+ *                both read before either inserts               → exactly one succeeds
+ *   CONC-BUF-07  Same race with booking order reversed         → exactly one succeeds
  */
 
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest'
 import { PrismaClient }                                           from '@prisma/client'
 import { addMinutes }                                             from 'date-fns'
 import { withSerializableRetry }                                  from '@/lib/utils/transaction-retry'
+import { checkBufferConflict }                                    from '@/lib/booking/checkBufferConflict'
 
 // ── Test DB ───────────────────────────────────────────────────────────────────
 
@@ -31,13 +40,12 @@ const prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } })
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 
-const TEST_PREFIX  = 'buf_conc_test'
-const BASE_DATE    = new Date('2027-03-15T01:00:00.000Z') // 09:00 AWST
+const TEST_PREFIX = 'buf_conc_test'
+const BASE_DATE   = new Date('2027-03-15T01:00:00.000Z') // 09:00 AWST
 
 let testProviderId: string
 
 beforeAll(async () => {
-  // Create a minimal provider with 15-minute buffer
   const user = await prisma.user.create({
     data: {
       email:    `${TEST_PREFIX}_user@test.invalid`,
@@ -69,61 +77,70 @@ afterAll(async () => {
   await prisma.$disconnect()
 })
 
-// ── Buffer-aware conflict helper (mirrors the booking route logic) ─────────────
+// ── Booking attempt using the PRODUCTION conflict helper ──────────────────────
 
-/**
- * Attempt to create a booking using the same SERIALIZABLE + buffer-aware
- * conflict check as the production booking routes.
- * Returns 'created' on success, 'rejected' on buffer/slot conflict.
- */
 async function attemptBooking(
   start: Date,
   end:   Date,
   gapMinutes: number,
   label: string,
+  barrier?: { slot: () => { signal: () => void; wait: () => Promise<void> }; attempt: { count: number } },
 ): Promise<'created' | 'rejected'> {
+  const gate = barrier ? barrier.slot() : null
   try {
     await withSerializableRetry(
       () => prisma.$transaction(async (tx) => {
-        const candidates = await tx.booking.findMany({
-          where: {
-            providerId: testProviderId,
-            status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
-            AND: [
-              { endTime:   { gt: new Date(start.getTime() - gapMinutes * 60_000) } },
-              { startTime: { lt: new Date(end.getTime()   + gapMinutes * 60_000) } },
-            ],
-          },
-          select: { id: true, startTime: true, endTime: true },
+        // Production conflict rule — single source of truth.
+        const conflict = await checkBufferConflict(tx, {
+          providerId:          testProviderId,
+          startTime:           start,
+          endTime:             end,
+          effectiveGapMinutes: gapMinutes,
         })
 
-        for (const b of candidates) {
-          if (!b.startTime || !b.endTime) continue
-          const bufferedEnd   = new Date(b.endTime.getTime()   + gapMinutes * 60_000)
-          const bufferedStart = new Date(b.startTime.getTime() - gapMinutes * 60_000)
-          if (start < bufferedEnd && end > bufferedStart) {
-            const err = new Error('BUFFER_CONFLICT')
-            ;(err as any).code = 'BUFFER_CONFLICT'
-            throw err
-          }
+        // Barrier: on the FIRST attempt only, signal that this transaction has
+        // completed its read, then wait until every racing transaction has also
+        // completed its read — guaranteeing both saw the pre-insert state.
+        if (gate && barrier!.attempt.count === 0) {
+          gate.signal()
+          // Race a timeout so a peer transaction that aborts before signalling
+          // cannot strand this one inside the barrier forever.
+          await Promise.race([
+            gate.wait(),
+            new Promise<void>(res => setTimeout(res, 5000)),
+          ])
+        }
+
+        if (conflict) {
+          const err = new Error('BUFFER_CONFLICT')
+          ;(err as any).code = 'BUFFER_CONFLICT'
+          throw err
         }
 
         await tx.booking.create({
           data: {
-            providerId:   testProviderId,
-            status:       'CONFIRMED',
-            startTime:    start,
-            endTime:      end,
-            duration:     (end.getTime() - start.getTime()) / 60_000,
-            price:        60,
+            providerId:     testProviderId,
+            status:         'CONFIRMED',
+            startTime:      start,
+            endTime:        end,
+            duration:       (end.getTime() - start.getTime()) / 60_000,
+            price:          60,
             commissionRate: 0.12,
-            providerPayout: 52.80,
-            customerName: label,
+            providerPayout:  52.80,
+            customerName:   label,
           } as any,
         })
       }, { isolationLevel: 'Serializable' }),
-      { operationName: `buf-conc-${label}` },
+      {
+        operationName: `buf-conc-${label}`,
+        // Keep retries minimal so the loser surfaces as P2034 quickly —
+        // the acceptance criterion is exactly one success, which retrying
+        // the loser would convert into a buffer rejection instead. Either
+        // outcome is a rejection for the client; we assert on that basis.
+        maxRetries: 0,
+      },
     )
+    if (barrier) barrier.attempt.count++
     return 'created'
   } catch (err: any) {
     if (err?.code === 'BUFFER_CONFLICT' || err?.code === 'P2034') return 'rejected'
@@ -131,139 +148,103 @@ async function attemptBooking(
   }
 }
 
+async function seedBooking(start: Date, end: Date, label: string) {
+  await prisma.booking.create({
+    data: {
+      providerId:     testProviderId,
+      status:         'CONFIRMED',
+      startTime:      start,
+      endTime:        end,
+      duration:       (end.getTime() - start.getTime()) / 60_000,
+      price:          60,
+      commissionRate: 0.12,
+      providerPayout: 52.80,
+      customerName:   label,
+    } as any,
+  })
+}
+
+function makeBarrier(n: number) {
+  let fired = 0
+  let releaseAll: () => void = () => {}
+  const allReads = new Promise<void>(res => { releaseAll = res })
+  const slot = () => ({
+    signal: () => { if (++fired === n) releaseAll() },
+    wait:   () => allReads,
+  })
+  return { slot, attempt: { count: 0 } }
+}
+
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 describe('Buffer gap concurrency', () => {
 
-  it('CONC-BUF-01 — new slot starts 10 min after existing ends (< 15 min gap) → rejected', async () => {
-    // Existing: 09:00–10:00
-    // New:      10:10–11:10  (gap = 10 min < 15 min buffer → must be blocked)
-    const existingStart = BASE_DATE                        // 09:00
-    const existingEnd   = addMinutes(BASE_DATE, 60)        // 10:00
-
-    // Create the existing booking directly (bypasses buffer check — it's the first booking)
-    await prisma.booking.create({
-      data: {
-        providerId:    testProviderId,
-        status:        'CONFIRMED',
-        startTime:     existingStart,
-        endTime:       existingEnd,
-        duration:      60,
-        price:         60,
-        commissionRate: 0.12,
-        providerPayout: 52.80,
-        customerName:  'Existing',
-      } as any,
-    })
-
-    const newStart = addMinutes(BASE_DATE, 70)   // 10:10
-    const newEnd   = addMinutes(BASE_DATE, 130)  // 11:10
-
-    const result = await attemptBooking(newStart, newEnd, 15, 'New-after')
-    expect(result).toBe('rejected')
+  it('CONC-BUF-01 — existing before new, 10-min gap, 15-min buffer → rejected', async () => {
+    await seedBooking(BASE_DATE, addMinutes(BASE_DATE, 60), 'Existing')          // 09:00–10:00
+    const r = await attemptBooking(
+      addMinutes(BASE_DATE, 70), addMinutes(BASE_DATE, 130), 15, 'New-after',   // 10:10–11:10
+    )
+    expect(r).toBe('rejected')
   })
 
-  it('CONC-BUF-02 — new slot ends 10 min before existing starts (< 15 min gap) → rejected', async () => {
-    // Existing: 10:10–11:10
-    // New:      09:00–10:00  (gap = 10 min < 15 min buffer → must be blocked)
-    const existingStart = addMinutes(BASE_DATE, 70)   // 10:10
-    const existingEnd   = addMinutes(BASE_DATE, 130)  // 11:10
-
-    await prisma.booking.create({
-      data: {
-        providerId:    testProviderId,
-        status:        'CONFIRMED',
-        startTime:     existingStart,
-        endTime:       existingEnd,
-        duration:      60,
-        price:         60,
-        commissionRate: 0.12,
-        providerPayout: 52.80,
-        customerName:  'Existing-after',
-      } as any,
-    })
-
-    const newStart = BASE_DATE                        // 09:00
-    const newEnd   = addMinutes(BASE_DATE, 60)        // 10:00
-
-    const result = await attemptBooking(newStart, newEnd, 15, 'New-before')
-    expect(result).toBe('rejected')
+  it('CONC-BUF-02 — existing after new, 10-min gap, 15-min buffer → rejected (symmetric)', async () => {
+    await seedBooking(addMinutes(BASE_DATE, 70), addMinutes(BASE_DATE, 130), 'Existing-after') // 10:10–11:10
+    const r = await attemptBooking(
+      BASE_DATE, addMinutes(BASE_DATE, 60), 15, 'New-before',                                // 09:00–10:00
+    )
+    expect(r).toBe('rejected')
   })
 
-  it('CONC-BUF-03 — two concurrent requests for same gap, exactly one succeeds', async () => {
-    // Both try to book 09:00–10:00 simultaneously on an empty day.
-    // SERIALIZABLE isolation means one will get P2034 and be rejected.
-    const start = BASE_DATE
-    const end   = addMinutes(BASE_DATE, 60)
-
+  it('CONC-BUF-03 — two concurrent requests for the same slot → exactly one succeeds', async () => {
+    const barrier = makeBarrier(2)
     const [r1, r2] = await Promise.all([
-      attemptBooking(start, end, 15, 'Concurrent-A'),
-      attemptBooking(start, end, 15, 'Concurrent-B'),
+      attemptBooking(BASE_DATE, addMinutes(BASE_DATE, 60), 15, 'Concurrent-A', barrier),
+      attemptBooking(BASE_DATE, addMinutes(BASE_DATE, 60), 15, 'Concurrent-B', barrier),
     ])
-
-    const successes = [r1, r2].filter(r => r === 'created').length
-    const rejections = [r1, r2].filter(r => r === 'rejected').length
-    expect(successes).toBe(1)
-    expect(rejections).toBe(1)
-
-    // Verify only one booking row was created
-    const count = await prisma.booking.count({ where: { providerId: testProviderId } })
-    expect(count).toBe(1)
+    expect([r1, r2].filter(r => r === 'created')).toHaveLength(1)
+    expect([r1, r2].filter(r => r === 'rejected')).toHaveLength(1)
+    expect(await prisma.booking.count({ where: { providerId: testProviderId } })).toBe(1)
   })
 
   it('CONC-BUF-04 — zero buffer allows back-to-back bookings', async () => {
-    // Existing: 09:00–10:00
-    // New:      10:00–11:00  (gap = 0, buffer = 0 → must be allowed)
-    const existingStart = BASE_DATE
-    const existingEnd   = addMinutes(BASE_DATE, 60)  // 10:00
-
-    await prisma.booking.create({
-      data: {
-        providerId:    testProviderId,
-        status:        'CONFIRMED',
-        startTime:     existingStart,
-        endTime:       existingEnd,
-        duration:      60,
-        price:         60,
-        commissionRate: 0.12,
-        providerPayout: 52.80,
-        customerName:  'First',
-      } as any,
-    })
-
-    const newStart = existingEnd                      // 10:00
-    const newEnd   = addMinutes(existingEnd, 60)      // 11:00
-
-    // Buffer = 0 → no gap required
-    const result = await attemptBooking(newStart, newEnd, 0, 'BackToBack')
-    expect(result).toBe('created')
+    await seedBooking(BASE_DATE, addMinutes(BASE_DATE, 60), 'First')             // 09:00–10:00
+    const r = await attemptBooking(
+      addMinutes(BASE_DATE, 60), addMinutes(BASE_DATE, 120), 0, 'BackToBack',   // 10:00–11:00
+    )
+    expect(r).toBe('created')
   })
 
-  it('CONC-BUF-05 — 15 min gap respected correctly allows booking at exactlyBuffer+1 away', async () => {
-    // Existing: 09:00–10:00
-    // New:      10:16–11:16  (gap = 16 min > 15 min buffer → must be allowed)
-    const existingStart = BASE_DATE
-    const existingEnd   = addMinutes(BASE_DATE, 60)   // 10:00
+  it('CONC-BUF-05 — 16-min gap with 15-min buffer → allowed', async () => {
+    await seedBooking(BASE_DATE, addMinutes(BASE_DATE, 60), 'First')             // 09:00–10:00
+    const r = await attemptBooking(
+      addMinutes(BASE_DATE, 76), addMinutes(BASE_DATE, 136), 15, 'CleanSlot',   // 10:16–11:16
+    )
+    expect(r).toBe('created')
+  })
 
-    await prisma.booking.create({
-      data: {
-        providerId:    testProviderId,
-        status:        'CONFIRMED',
-        startTime:     existingStart,
-        endTime:       existingEnd,
-        duration:      60,
-        price:         60,
-        commissionRate: 0.12,
-        providerPayout: 52.80,
-        customerName:  'First',
-      } as any,
-    })
+  it('CONC-BUF-06 — barrier race: adjacent 10-min-gap bookings, both read before either inserts → exactly one succeeds', async () => {
+    // A: 09:00–10:00   B: 10:10–11:10 — no overlap, gap 10 min < buffer 15 min.
+    // Both transactions complete their conflict read before either inserts.
+    const barrier = makeBarrier(2)
+    const [rA, rB] = await Promise.all([
+      attemptBooking(BASE_DATE,                       addMinutes(BASE_DATE, 60),  15, 'Race-A-first', barrier),
+      attemptBooking(addMinutes(BASE_DATE, 70),       addMinutes(BASE_DATE, 130), 15, 'Race-B-second', barrier),
+    ])
+    expect([rA, rB].filter(r => r === 'created')).toHaveLength(1)
+    expect([rA, rB].filter(r => r === 'rejected')).toHaveLength(1)
+    expect(await prisma.booking.count({ where: { providerId: testProviderId } })).toBe(1)
+  })
 
-    const newStart = addMinutes(BASE_DATE, 76)   // 10:16
-    const newEnd   = addMinutes(BASE_DATE, 136)  // 11:16
-
-    const result = await attemptBooking(newStart, newEnd, 15, 'CleanSlot')
-    expect(result).toBe('created')
+  it('CONC-BUF-07 — same race with booking order reversed → exactly one succeeds', async () => {
+    // A: 10:10–11:10 (submitted first), B: 09:00–10:00 (submitted second).
+    const barrier = makeBarrier(2)
+    const [rLate, rEarly] = await Promise.all([
+      attemptBooking(addMinutes(BASE_DATE, 70),       addMinutes(BASE_DATE, 130), 15, 'Race-late-first', barrier),
+      attemptBooking(BASE_DATE,                      addMinutes(BASE_DATE, 60),  15, 'Race-early-second', barrier),
+    ])
+    expect([rLate, rEarly].filter(r => r === 'created')).toHaveLength(1)
+    expect([rLate, rEarly].filter(r => r === 'rejected')).toHaveLength(1)
+    expect(await prisma.booking.count({ where: { providerId: testProviderId } })).toBe(1)
   })
 
 })
