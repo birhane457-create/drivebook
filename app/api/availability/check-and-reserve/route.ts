@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { localDateTimeToUTC, resolveTimezone, timezoneFromState, DEFAULT_TIMEZONE } from '@/lib/utils/timezone';
-import { checkBufferConflict } from '@/lib/booking/checkBufferConflict';
+import { checkReservationConflict } from '@/lib/booking/checkReservationConflict';
 import { withSerializableRetry } from '@/lib/utils/transaction-retry';
 import { z } from 'zod';
 
@@ -57,12 +57,8 @@ async function parseInstructorDateTime(providerId: string, date: string, time: s
 
 /**
  * In-transaction availability checks for a reservation attempt.
- * Runs entirely on the provided transaction client so the subsequent
- * reservation insert is atomic with these reads under SERIALIZABLE isolation.
- *
- * Checks (symmetric gap rule against BOTH active holds and bookings):
- *   1. No other session's active reservation within the buffer clearance.
- *   2. No existing booking within the buffer clearance (shared helper).
+ * Delegates to checkReservationConflict (lib/booking/checkReservationConflict.ts)
+ * which is the authoritative exported helper used by both this route and tests.
  */
 async function assertSlotReservable(
   tx: any,
@@ -73,53 +69,15 @@ async function assertSlotReservable(
   effectiveGapMinutes: number,
   now: Date,
 ): Promise<void> {
-  // PAY-H-04 Layer 1: delete expired rows that overlap the target interval,
-  // scoped so the GiST constraint cannot fire on logically-expired holds.
-  await tx.slotReservation.deleteMany({
-    where: {
-      providerId,
-      expiresAt: { lt: now },
-      AND: [
-        { startTime: { lt: endDateTime } },
-        { endTime:   { gt: startDateTime } },
-      ],
-    },
-  });
-
-  // Reservation-vs-reservation, widened symmetrically by the provider's gap:
-  // two holds closer together than the required buffer cannot coexist.
-  const existingReservation = await tx.slotReservation.findFirst({
-    where: {
-      providerId,
-      sessionId: { not: sessionId },
-      expiresAt: { gt: now },
-      AND: [
-        { startTime: { lt: new Date(endDateTime.getTime()   + effectiveGapMinutes * 60_000) } },
-        { endTime:   { gt: new Date(startDateTime.getTime() - effectiveGapMinutes * 60_000) } },
-      ],
-    },
-    select: { id: true },
-  });
-
-  if (existingReservation) {
-    const err = new Error('Slot is temporarily reserved by another user');
-    (err as any).code = 'RESERVATION_CONFLICT';
-    throw err;
-  }
-
-  // Booking-vs-hold buffer clearance — the production symmetric rule.
-  const bookingConflict = await checkBufferConflict(tx, {
+  return checkReservationConflict(tx, {
     providerId,
-    startTime:           startDateTime,
-    endTime:             endDateTime,
+    sessionId,
+    startTime:   startDateTime,
+    endTime:     endDateTime,
     effectiveGapMinutes,
-  });
-
-  if (bookingConflict) {
-    const err = new Error('Slot falls within the required buffer gap around an existing booking');
-    (err as any).code = 'BUFFER_CONFLICT';
-    throw err;
-  }
+    now,
+    deleteExpiredOverlap: true,
+  })
 }
 
 /**
