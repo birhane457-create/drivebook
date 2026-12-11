@@ -242,21 +242,41 @@ export async function POST(req: NextRequest) {
 
     let booking: any
     try {
+      // Fetch provider buffer settings for the in-transaction re-check.
+      // validateBookingSubmission (above) already checked the buffer gap, but
+      // that check is advisory (pre-lock). The in-transaction re-check must also
+      // apply the gap to close the race window where two requests pass the
+      // pre-check simultaneously and both attempt to create conflicting bookings.
+      const providerBuffer = await prisma.provider.findUnique({
+        where:  { id: data.providerId },
+        select: { bookingBufferMinutes: true, enableTravelTime: true, travelTimeMinutes: true },
+      })
+      const bufferMins  = providerBuffer?.bookingBufferMinutes ?? 0
+      const travelMins  = providerBuffer?.enableTravelTime ? (providerBuffer.travelTimeMinutes ?? 0) : 0
+      const txGapMinutes = Math.max(bufferMins, travelMins)
+
       booking = await prisma.$transaction(async (tx) => {
-        const conflictingBooking = await tx.booking.findFirst({
+        // Buffer-aware conflict re-check inside the transaction.
+        // Fetch bookings whose endTime + buffer > newStart AND startTime < newEnd,
+        // then verify the buffer tail actually reaches the new slot in app code.
+        const candidatesInTx = await tx.booking.findMany({
           where: {
             providerId: data.providerId,
             status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
-            OR: [
-              { startTime: { lte: startTime }, endTime: { gt: startTime } },
-              { startTime: { lt: endTime }, endTime: { gte: endTime } },
-              { startTime: { gte: startTime }, endTime: { lte: endTime } },
+            AND: [
+              { endTime:   { gt: new Date(startTime.getTime() - txGapMinutes * 60_000) } },
+              { startTime: { lt: endTime } },
             ],
           },
+          select: { id: true, startTime: true, endTime: true },
         })
 
-        if (conflictingBooking) {
-          throw Object.assign(new Error('SLOT_UNAVAILABLE'), { code: 'SLOT_UNAVAILABLE' })
+        for (const b of candidatesInTx) {
+          if (!b.startTime || !b.endTime) continue
+          const bufferedEnd = new Date(b.endTime.getTime() + txGapMinutes * 60_000)
+          if (startTime < bufferedEnd && endTime > b.startTime) {
+            throw Object.assign(new Error('SLOT_UNAVAILABLE'), { code: 'SLOT_UNAVAILABLE' })
+          }
         }
 
         const newBooking = await tx.booking.create({

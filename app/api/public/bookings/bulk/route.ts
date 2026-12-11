@@ -1023,20 +1023,38 @@ export async function POST(req: NextRequest) {
       const slotExpiresAt = new Date();
       slotExpiresAt.setMinutes(slotExpiresAt.getMinutes() + 10);
 
+      // Fetch provider buffer settings for the in-transaction re-check.
+      // validateBookingSubmission checked the gap pre-lock; this closes the race
+      // window where two requests pass validation simultaneously.
+      const providerBufferBulk = await prisma.provider.findUnique({
+        where:  { id: resolvedInstructorId },
+        select: { bookingBufferMinutes: true, enableTravelTime: true, travelTimeMinutes: true },
+      })
+      const bulkBufMins    = providerBufferBulk?.bookingBufferMinutes ?? 0
+      const bulkTravelMins = providerBufferBulk?.enableTravelTime ? (providerBufferBulk.travelTimeMinutes ?? 0) : 0
+      const bulkGapMinutes = Math.max(bulkBufMins, bulkTravelMins)
+
       booking = await prisma.$transaction(async (tx) => {
         if (startTime && endTime) {
-          const conflict = await tx.booking.findFirst({
+          // Buffer-aware conflict re-check inside the transaction.
+          const bulkCandidates = await tx.booking.findMany({
             where: {
               providerId: resolvedInstructorId,
               status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
-              OR: [
-                { startTime: { lte: startTime }, endTime: { gt: startTime } },
-                { startTime: { lt: endTime }, endTime: { gte: endTime } },
-                { startTime: { gte: startTime }, endTime: { lte: endTime } },
+              AND: [
+                { endTime:   { gt: new Date(startTime.getTime() - bulkGapMinutes * 60_000) } },
+                { startTime: { lt: endTime } },
               ],
             },
-          });
-          if (conflict) throw new Error('SLOT_TAKEN');
+            select: { id: true, startTime: true, endTime: true },
+          })
+          for (const b of bulkCandidates) {
+            if (!b.startTime || !b.endTime) continue
+            const bufferedEnd = new Date(b.endTime.getTime() + bulkGapMinutes * 60_000)
+            if (startTime < bufferedEnd && endTime > b.startTime) {
+              throw new Error('SLOT_TAKEN')
+            }
+          }
 
           // PAY-H-04 Layer 1: Delete expired rows overlapping this interval before
           // the slot create, so the GiST constraint does not fire on logically-
