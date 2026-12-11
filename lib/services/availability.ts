@@ -299,7 +299,15 @@ export class AvailabilityService {
       while (currentTime < slotEnd) {
         const slotEndTime = addMinutes(currentTime, lessonDurationMinutes)
 
+        // The lesson itself must fit within working hours
         if (slotEndTime > slotEnd) break
+
+        // The buffer tail must also fit within working hours.
+        // A 4:00–5:00 lesson with a 15-min travel buffer commits the
+        // instructor until 5:15 — past their 5:00 finish. Hide it.
+        // Since the grid steps forward, all subsequent points also fail → break.
+        const bufferedSlotEnd = addMinutes(slotEndTime, effectiveGapMinutes)
+        if (bufferedSlotEnd > slotEnd) break
 
         // Never offer slots that have already elapsed today
         if (currentTime.getTime() <= Date.now()) {
