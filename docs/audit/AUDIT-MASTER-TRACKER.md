@@ -1583,3 +1583,65 @@ All 7 production findings resolved and accepted by the reviewer. The buffer gap 
 3. **Booking creation** (all 6 writers) — `checkBufferConflict` inside SERIALIZABLE transactions with `withSerializableRetry`
 
 Test evidence: `reservation-buffer-barrier.test.ts` (6/6), `buffer-concurrency.test.ts` (7/7), `payh04b-slot-reservation-race.test.ts` (9/9) — all passing against local PG14 at `localhost:5433/drivebook_test`.
+
+
+---
+
+## Section 13 — DIRECT Payment Architecture Audit (Dec 2026)
+
+**Audit scope:** Independent review of Stripe Connect DIRECT payment implementation readiness at HEAD `78aefa0ac`.  
+**Reviewer conclusion:** DIRECT payment mode is not ready for activation. PLATFORM payment flow is unaffected and correct.  
+**Action required:** No code changes. WLA-002 must be resolved before any DIRECT implementation begins.
+
+### 13.1 — Findings
+
+| ID | Title | Risk | Finding | Status | Notes |
+|---|---|---|---|---|---|
+| DIR-01 | Registration derives DIRECT but all payment paths reject it with 503 | ARCHITECTURAL | CONFIRMED | OPEN — by design | `lib/registration/derive-registration-fields.ts` correctly maps SaaS→DIRECT. All payment routes (`create-intent`, `bulk`) retain 503 guard. Intentional: DIRECT is a declared future intent, not an implemented payment path. No code change needed — guard must stay until all phases complete. |
+| DIR-02 | `createDirectPaymentIntent()` referenced in old docs does not exist in source | MEDIUM | CONFIRMED | OPEN — doc cleanup needed | Old documentation references a `createDirectPaymentIntent()` with `on_behalf_of` + `transfer_data.destination`. Current `lib/services/stripe.ts` does not contain this method. The documentation is misleading and must be corrected when implementation begins. No code change now. |
+| DIR-03 | Existing Stripe Connect is configured for payouts, not for direct-charge SaaS | ARCHITECTURAL | CONFIRMED | OPEN — Stripe confirmation required | Express accounts with `card_payments` + `transfers` capabilities serve the PLATFORM payout flow. This configuration may not support direct charges on connected accounts as required by the SaaS DIRECT architecture. Written Stripe confirmation required (see WLA-002 items). |
+| DIR-04 | Webhook has no DIRECT-specific settlement branch | CRITICAL | CONFIRMED — if DIRECT were activated | BLOCKED — guard prevents activation | No `payment_intent.succeeded` / `charge.refunded` / dispute handling paths exist for DIRECT. This is a financial correctness gap that would affect real money if the 503 guard were removed. Guard must not be removed until Phase 5 of the implementation plan is complete and verified. |
+| DIR-05 | `getAccountFeatures().directPayments` and `canUseDirectPayments` hardcoded false | HIGH | CONFIRMED — by design | OPEN — intentional | Both feature gates return `false` unconditionally. This is correct. They must remain false until all implementation phases are complete and the pilot provider is explicitly enabled via a server-side activation flag. |
+
+### 13.2 — Architecture decision (reviewer recommendation, Dec 2026)
+
+**Initial pilot baseline:** SaaS subscription-only revenue model (Option A from WLA-002):
+- Customer pays provider's advertised price directly on the provider's connected Stripe account
+- Provider pays Stripe processing fees; no marketplace commission applied
+- DriveBook earns SaaS subscription revenue separately
+- `fees_collector: "stripe"`, no `application_fee_amount`
+
+**Account type:** Do NOT commit to Express or Standard/Accounts v2 without written Stripe confirmation. Existing Express accounts may not be reusable for direct charges.
+
+**Pilot scope:** One explicitly approved SaaS provider, server-side activation gate only. No broad SaaS exception. No self-service provider enablement.
+
+### 13.3 — Implementation phases (not started — requires Phase 0 first)
+
+| Phase | Description | Gate |
+|---|---|---|
+| Phase 0 | Resolve WLA-002; written Stripe confirmation on 6 items | **External — Stripe approval** |
+| Phase 1 | Server-side pilot activation flag; eligibility checks | Phase 0 complete |
+| Phase 2 | Connect onboarding for direct charges (inspect/reuse/replace existing) | Phase 1 complete |
+| Phase 3 | Dedicated DIRECT payment service (no `transfer_data.destination`) | Phase 2 complete |
+| Phase 4 | All booking entry points route through payment adapter by provider config | Phase 3 complete |
+| Phase 5 | Webhook DIRECT branch: settlement, refunds, disputes, reconciliation | Phase 4 complete |
+| Phase 6 | Refund authority, dispute attribution, cancellation lifecycle | Phase 5 complete |
+| Phase 7 | Remove hardcoded-false feature gates; add dashboard connection status | Phase 6 complete |
+| Phase 8 | Test-mode acceptance: all 17 required scenarios | Phase 7 complete |
+| Phase 9 | Controlled live pilot: one provider, one verified payment, monitor | Phase 8 complete |
+
+### 13.4 — What must NOT happen
+
+- Do not remove the 503 guards before Phase 5 is complete and verified
+- Do not create a DIRECT path that falls back silently to PLATFORM on error
+- Do not accept Stripe account ID or payment amount from the browser
+- Do not use `transfer_data.destination` for the direct-charge SaaS architecture
+- Do not add `application_fee_amount` in the subscription-only MVP
+- Do not allow providers to enable their own DIRECT eligibility via API
+- Do not change any PLATFORM payment code as part of DIRECT implementation
+
+### 13.5 — WLA-002 dependency
+
+WLA-002 remains OPEN. The 6 Stripe confirmation items (AU platform eligibility; both pricing arrangements coexisting; full Dashboard access; Express account migration; existing provider account connection; revenue-share eligibility) must be resolved before Phase 1 code work begins.
+
+**Current status of DIRECT implementation:** `NOT STARTED`. All guards are intentional and correct. PLATFORM payment flow is unaffected.
