@@ -141,13 +141,27 @@ export class AvailabilityService {
     date: Date,
     lessonDurationMinutes: number = 60
   ): Promise<Date[]> {
-    // BV-17 fix: use instructor-local date for the cache key so entries are
-    // correctly keyed by the instructor's calendar day, not the UTC date.
-    // We resolve the instructor timezone first (needs a DB round-trip later),
-    // but for the cache key we can derive it quickly from the ISO string since
-    // getLocalDateKey handles the offset math.
-    const dateStr = date.toISOString().slice(0, 10);
-    const key = cacheKey(providerId, dateStr, lessonDurationMinutes);
+    // Resolve timezone early so we can derive the local date string first.
+    // We need localDateStr for the cache key, working-hours parsing, and
+    // exception timestamp parsing — not the UTC date string.
+    const instructorMeta = await prisma.provider.findUnique({
+      where: { id: providerId },
+      select: { timezone: true, state: true }
+    })
+    const instructorTz = instructorMeta
+      ? (resolveTimezone(instructorMeta.timezone) !== DEFAULT_TIMEZONE
+          ? resolveTimezone(instructorMeta.timezone)
+          : timezoneFromState((instructorMeta as any).state ?? ''))
+      : DEFAULT_TIMEZONE
+
+    const { getLocalDateKey } = await import('@/lib/utils/timezone')
+    // localDateStr is the YYYY-MM-DD in the instructor's own timezone.
+    // This is the canonical date for all working-hours and exception lookups.
+    const localDateStr = getLocalDateKey(date, instructorTz)
+
+    // Cache key uses localDateStr — a Perth instructor at UTC+8 on Dec 13
+    // local time must not share a cache entry with a UTC Dec 12 request.
+    const key = cacheKey(providerId, localDateStr, lessonDurationMinutes);
 
     // Return cached result if still fresh
     const cached = getCached(key);
@@ -172,20 +186,9 @@ export class AvailabilityService {
     const travelMinutes = instructor.enableTravelTime ? (instructor.travelTimeMinutes ?? 0) : 0;
     const effectiveGapMinutes = Math.max(bufferMinutes, travelMinutes);
 
-    // Resolve timezone: use stored value, fall back to state-derived, then Perth
-    const instructorTz = resolveTimezone(instructor.timezone) !== DEFAULT_TIMEZONE
-      ? resolveTimezone(instructor.timezone)
-      : timezoneFromState((instructor as any).state ?? '')
-
-    // BV-17 fix: derive the weekday name in the instructor's timezone, not the
-    // server's local timezone. `format(date, 'EEEE')` from date-fns uses the
-    // server TZ — a Perth instructor at UTC+8 would get the wrong weekday for
-    // any slot between midnight and 08:00 UTC (their previous local day).
-    // getLocalDateKey() gives the YYYY-MM-DD in the instructor's TZ, then we
-    // extract the weekday from that string safely via a UTC-noon construction
-    // that is day-boundary-independent.
-    const { getLocalDateKey } = await import('@/lib/utils/timezone')
-    const localDateStr = getLocalDateKey(date, instructorTz)
+    // instructorTz and localDateStr already resolved above (before cache check).
+    // The second provider query above fetches remaining fields (workingHours, buffer).
+    // Derive dayName from localDateStr using UTC-noon to avoid DST boundary issues.
     const dayName = format(new Date(`${localDateStr}T12:00:00.000Z`), 'EEEE').toLowerCase()
 
     // Validate working hours JSON — returns null if malformed, with a logged error
@@ -212,6 +215,19 @@ export class AvailabilityService {
         providerId: providerId,
         startTime: { gte: localDayStart, lte: localDayEnd },
         status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
+      },
+      select: { startTime: true, endTime: true }
+    }) as any[]
+
+    // Also load active SlotReservation holds — these are 10-min payment-pending
+    // holds created by the public booking flow. A client currently on the payment
+    // page holds this slot; we must not offer it to another client.
+    const now = new Date()
+    const activeReservations = await prisma.slotReservation.findMany({
+      where: {
+        providerId: providerId,
+        startTime: { gte: localDayStart, lte: localDayEnd },
+        expiresAt: { gt: now },
       },
       select: { startTime: true, endTime: true }
     }) as any[]
@@ -301,10 +317,21 @@ export class AvailabilityService {
       })
     })
 
-    // Availability exceptions (no buffer tail — they block an exact window)
+    // Active SlotReservation holds — buffer tail applied so the next slot
+    // cannot start immediately after a held slot ends either.
+    activeReservations.forEach((res: any) => {
+      if (!res.startTime || !res.endTime) return
+      blockedIntervals.push({
+        start: res.startTime,
+        end:   addMinutes(res.endTime, effectiveGapMinutes),
+      })
+    })
+
+    // Availability exceptions (no buffer tail — they block an exact window).
+    // Use localDateStr (instructor's calendar date) not the UTC date string.
     exceptions.forEach(exception => {
-      const exStart = parseTimeUTC(exception.startTime, dateStr, instructorTz)
-      const exEnd   = parseTimeUTC(exception.endTime,   dateStr, instructorTz)
+      const exStart = parseTimeUTC(exception.startTime, localDateStr, instructorTz)
+      const exEnd   = parseTimeUTC(exception.endTime,   localDateStr, instructorTz)
       blockedIntervals.push({ start: exStart, end: exEnd })
     })
 
@@ -326,8 +353,10 @@ export class AvailabilityService {
     const availableSlots: Date[] = []
 
     for (const slot of daySlots) {
-      const workStart = parseTimeUTC(slot.start, dateStr, instructorTz)
-      const workEnd   = parseTimeUTC(slot.end,   dateStr, instructorTz)
+      // Working-hours boundaries use localDateStr — the instructor's calendar
+      // date — not the UTC date string.
+      const workStart = parseTimeUTC(slot.start, localDateStr, instructorTz)
+      const workEnd   = parseTimeUTC(slot.end,   localDateStr, instructorTz)
 
       // Compute free intervals within this working-hours slot
       const freeIntervals: Interval[] = []
