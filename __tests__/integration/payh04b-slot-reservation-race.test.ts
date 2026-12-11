@@ -333,3 +333,149 @@ describe('PAY-H-04-B: SlotReservation Concurrent Race (HTTP Hostile Baseline)', 
   });
 
 });
+
+// ── B7–B9: Buffer-gap reservation atomicity ───────────────────────────────
+//
+// These tests prove that two simultaneous reservation attempts for slots
+// separated by LESS than the provider's configured buffer gap cannot both
+// succeed, even when both requests race through the check before either
+// inserts (the critical race identified in the audit review of 9fbb124e9).
+//
+// The provider used here has bookingBufferMinutes = 15. The two slots are:
+//   Hold A: 09:00–10:00
+//   Hold B: 10:10–11:10  (gap = 10 min < 15 min buffer)
+//
+// Without the SERIALIZABLE transaction wrapping, both checks pass because
+// the schedule is empty when both reads occur. The second insert would then
+// succeed because the GiST constraint only protects exact-overlap intervals.
+// With the SERIALIZABLE transaction, one transaction is aborted (P2034) and
+// retried; the retry observes the first hold and returns 409.
+
+const BUF_DATE    = '2027-07-20';
+const BUF_PREFIX  = `payh04b_buf_${Date.now()}`;
+let bufProviderId: string;
+let bufUserId:     string;
+
+beforeAll(async () => {
+  const user = await prisma.user.create({
+    data: {
+      email:         `${BUF_PREFIX}_provider@test.com`,
+      name:          'PAY-H04B Buffer Test Provider',
+      role:          'CLIENT',
+      emailVerified: true,
+    },
+  });
+  bufUserId = user.id;
+
+  const provider = await (prisma.provider.create as any)({
+    data: {
+      userId:               user.id,
+      name:                 `${BUF_PREFIX} Provider`,
+      phone:                '0400000099',
+      hourlyRate:           60,
+      bookingBufferMinutes: 15,
+      enableTravelTime:     false,
+    },
+  });
+  bufProviderId = provider.id;
+});
+
+afterAll(async () => {
+  await prisma.slotReservation.deleteMany({ where: { providerId: bufProviderId } });
+  await prisma.booking.deleteMany({ where: { providerId: bufProviderId } });
+  await (prisma.provider.delete as any)({ where: { id: bufProviderId } });
+  await prisma.user.delete({ where: { id: bufUserId } });
+});
+
+// Clean up between buffer tests
+afterEach(async () => {
+  await prisma.slotReservation.deleteMany({
+    where: {
+      providerId: bufProviderId,
+      startTime: { gte: new Date(`${BUF_DATE}T00:00:00Z`) },
+    },
+  });
+});
+
+describe('B7–B9: Buffer-gap reservation atomicity (HTTP, 15-min buffer)', () => {
+
+  it('B7: sequential holds 10 min apart are blocked (single-request control)', async () => {
+    const sessionA = `${BUF_PREFIX}_B7_sessA`;
+    const sessionB = `${BUF_PREFIX}_B7_sessB`;
+
+    // A: 09:00–10:00
+    const resA = await request(TEST_SERVER_URL)
+      .post('/api/availability/check-and-reserve')
+      .send({ providerId: bufProviderId, date: BUF_DATE, time: '09:00', duration: 60, sessionId: sessionA });
+    expect(resA.status).toBe(200);
+
+    // B: 10:10–11:10 (gap = 10 min < 15-min buffer) — must be blocked
+    const resB = await request(TEST_SERVER_URL)
+      .post('/api/availability/check-and-reserve')
+      .send({ providerId: bufProviderId, date: BUF_DATE, time: '10:10', duration: 60, sessionId: sessionB });
+    expect(resB.status).toBe(409);
+
+    // Only one reservation should exist
+    const rows = await prisma.slotReservation.findMany({
+      where: { providerId: bufProviderId, expiresAt: { gt: new Date() } },
+    });
+    expect(rows).toHaveLength(1);
+  });
+
+  it('B8: concurrent near-gap holds — exactly one succeeds (the SERIALIZABLE race)', async () => {
+    const sessionA = `${BUF_PREFIX}_B8_sessA`;
+    const sessionB = `${BUF_PREFIX}_B8_sessB`;
+
+    const [resA, resB] = await Promise.all([
+      request(TEST_SERVER_URL)
+        .post('/api/availability/check-and-reserve')
+        .send({ providerId: bufProviderId, date: BUF_DATE, time: '09:00', duration: 60, sessionId: sessionA }),
+      request(TEST_SERVER_URL)
+        .post('/api/availability/check-and-reserve')
+        .send({ providerId: bufProviderId, date: BUF_DATE, time: '10:10', duration: 60, sessionId: sessionB }),
+    ]);
+
+    const successes = [resA.status, resB.status].filter(s => s === 200);
+    const rejections = [resA.status, resB.status].filter(s => s === 409);
+
+    console.log(`[B8] Hold A (09:00–10:00): ${resA.status} | Hold B (10:10–11:10): ${resB.status}`);
+
+    // Only one hold may exist in the database regardless of which request won
+    const rows = await prisma.slotReservation.findMany({
+      where: { providerId: bufProviderId, expiresAt: { gt: new Date() } },
+    });
+
+    expect(successes).toHaveLength(1);
+    expect(rejections).toHaveLength(1);
+    expect(rows).toHaveLength(1);
+  });
+
+  it('B9: order reversed — concurrent near-gap holds, exactly one succeeds', async () => {
+    // Same race, B submitted first
+    const sessionA = `${BUF_PREFIX}_B9_sessA`;
+    const sessionB = `${BUF_PREFIX}_B9_sessB`;
+
+    const [resB, resA] = await Promise.all([
+      request(TEST_SERVER_URL)
+        .post('/api/availability/check-and-reserve')
+        .send({ providerId: bufProviderId, date: BUF_DATE, time: '10:10', duration: 60, sessionId: sessionB }),
+      request(TEST_SERVER_URL)
+        .post('/api/availability/check-and-reserve')
+        .send({ providerId: bufProviderId, date: BUF_DATE, time: '09:00', duration: 60, sessionId: sessionA }),
+    ]);
+
+    const successes = [resA.status, resB.status].filter(s => s === 200);
+    const rejections = [resA.status, resB.status].filter(s => s === 409);
+
+    console.log(`[B9] Hold A (09:00–10:00): ${resA.status} | Hold B (10:10–11:10): ${resB.status}`);
+
+    const rows = await prisma.slotReservation.findMany({
+      where: { providerId: bufProviderId, expiresAt: { gt: new Date() } },
+    });
+
+    expect(successes).toHaveLength(1);
+    expect(rejections).toHaveLength(1);
+    expect(rows).toHaveLength(1);
+  });
+
+});
