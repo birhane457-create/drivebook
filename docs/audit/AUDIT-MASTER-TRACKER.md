@@ -1545,3 +1545,41 @@ CHECK (("cancellationStatus" IS NULL OR "cancellationStatus" = ANY (ARRAY['PENDI
 
 **Script committed:** `7bedb3288`  
 **WAL-03/WAL-04 production deployment dependency:** resolved. These findings may now be considered fully closed at the code-and-deployment level.
+
+
+---
+
+## Section 12 — Booking Availability Audit (Dec 2026)
+
+**Audit scope:** Availability slot generation, buffer gap enforcement, slot reservation atomicity, and booking-writer concurrency.
+
+**Reviewer decision (final):** Production implementation accepted at commit `bcf754957`. All production findings closed. Two test-quality improvements remain as MEDIUM-priority recommendations, not blockers.
+
+### 12.1 — Production findings
+
+| ID | Title | Risk | Finding | Fix | Fix-Verified | Status |
+|---|---|---|---|---|---|---|
+| BV-AVL-01 | Slot grid 15-min step ignores buffer setting — first available slot skipped | HIGH | CONFIRMED | `2641af57f` — `stepMinutes = max(15, effectiveGapMinutes)` | Availability service logic reviewed | ✅ CLOSED |
+| BV-AVL-02 | Fixed-anchor grid creates dead gaps with mixed-duration bookings | HIGH | CONFIRMED | `bf58f93fc` — Duration-anchored grid; `0045357ed` — step = duration+buffer; `2b389d9de` — gap-aware free-interval generation | Availability service logic reviewed | ✅ CLOSED |
+| BV-AVL-03 | Availability cache key uses UTC date, not instructor-local date | HIGH | CONFIRMED | `99daa06d1` — cache key, working-hours, exception parsing all use `localDateStr` | Source verified at `99daa06d1` | ✅ CLOSED |
+| BV-AVL-04 | Active SlotReservation holds not loaded in availability slot generation | HIGH | CONFIRMED | `99daa06d1` — `slotReservation.findMany` added to blocked intervals | Source verified | ✅ CLOSED |
+| BV-AVL-05 | Buffer gap check one-directional — existing booking AFTER new slot not blocked | CRITICAL | CONFIRMED | `a6a9208b7` — symmetric condition: `newStart < existingEnd+gap AND newEnd > existingStart-gap` | Source verified | ✅ CLOSED |
+| BV-AVL-06 | Booking writers use direct overlap only, no buffer gap enforcement | CRITICAL | CONFIRMED | `9fbb124e9` — `checkBufferConflict` helper applied to all 6 booking writers; offline and batch gain SERIALIZABLE | Source verified at `9fbb124e9` | ✅ CLOSED |
+| BV-AVL-07 | check-and-reserve: conflict check and insert are separate operations — concurrent near-gap holds can both succeed | CRITICAL | CONFIRMED | `dc03cdb4e` — `checkReservationConflict` + `slotReservation.create` inside single SERIALIZABLE transaction; `withSerializableRetry` wraps it; `ed0dc84df` — extracted helper `checkReservationConflict.ts` | Source verified at `bcf754957` by reviewer | ✅ CLOSED |
+| BV-AVL-08 | Booking writers in-transaction conflict check not SERIALIZABLE — race window exists | HIGH | CONFIRMED | `a6a9208b7` — `withSerializableRetry` + `{ isolationLevel: 'Serializable' }` on public/single and public/bulk; `9fbb124e9` — offline and batch also upgraded | Source verified | ✅ CLOSED |
+
+### 12.2 — Test quality items (non-blocking)
+
+| ID | Title | Risk | Recommendation | Status |
+|---|---|---|---|---|
+| BV-TEST-01 | RB-05 uses `indexOf` ordering — AST-based check would be stronger against future refactoring | LOW | Replace `indexOf` ordering with TypeScript AST parse to verify structural containment | OPEN — recommendation only; current test passes and catches most refactors |
+| BV-TEST-02 | RB-06 infers database identity from HTTP 500 — no explicit DB identity proof | LOW | Add a dedicated test-only endpoint that returns a hash of the first N chars of `DATABASE_URL`, or use `pg_postmaster_start_time()` as a DB identity token | OPEN — recommendation only; current 500-guard provides useful diagnostic |
+
+### 12.3 — Summary
+
+All 7 production findings resolved and accepted by the reviewer. The buffer gap rule is now enforced at three layers:
+1. **Display** (`lib/services/availability.ts`) — gap-aware free-interval generation, correct step size, correct timezone
+2. **Reservation** (`app/api/availability/check-and-reserve`) — `checkReservationConflict` inside SERIALIZABLE transaction
+3. **Booking creation** (all 6 writers) — `checkBufferConflict` inside SERIALIZABLE transactions with `withSerializableRetry`
+
+Test evidence: `reservation-buffer-barrier.test.ts` (6/6), `buffer-concurrency.test.ts` (7/7), `payh04b-slot-reservation-race.test.ts` (9/9) — all passing against local PG14 at `localhost:5433/drivebook_test`.
