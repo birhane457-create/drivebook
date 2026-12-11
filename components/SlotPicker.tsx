@@ -9,8 +9,9 @@
  *   - Any future surfaces
  *
  * Fetches available slots from /api/availability/slots, renders them as
- * a responsive pill grid. Falls back to a time input when no slots are
- * available (offline/cash bookings where the instructor records a past lesson).
+ * a responsive pill grid grouped by Morning / Afternoon / Evening.
+ * Only available slots are shown — unavailable slots are filtered out silently.
+ * Falls back to a time input when no slots are available (offline/cash bookings).
  *
  * Props
  * ─────
@@ -41,6 +42,51 @@ interface Props {
   variant?:      'dark' | 'light';
   allowFallback?: boolean;
   scheduledTimes?: string[];
+}
+
+/** Parse "HH:MM" → total minutes from midnight */
+function toMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number);
+  return h * 60 + (m ?? 0);
+}
+
+/** Add `durationMinutes` to "HH:MM" and return "HH:MM" */
+function addMinutesToTime(hhmm: string, durationMinutes: number): string {
+  const total = toMinutes(hhmm) + durationMinutes;
+  const h = Math.floor(total / 60) % 24;
+  const m = total % 60;
+  return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`;
+}
+
+/** Format "HH:MM" as "9:00 am" */
+function fmt(hhmm: string): string {
+  const [h, m] = hhmm.split(':').map(Number);
+  const ampm = h < 12 ? 'am' : 'pm';
+  const h12  = h === 0 ? 12 : h > 12 ? h - 12 : h;
+  return `${h12}:${m.toString().padStart(2, '0')} ${ampm}`;
+}
+
+interface SlotGroup { label: string; slots: Slot[] }
+
+/** Group available slots into Morning / Afternoon / Evening */
+function groupSlots(slots: Slot[]): SlotGroup[] {
+  const available = slots.filter(s => s.available);
+  const morning:   Slot[] = [];
+  const afternoon: Slot[] = [];
+  const evening:   Slot[] = [];
+
+  available.forEach(s => {
+    const mins = toMinutes(s.time);
+    if (mins < 12 * 60)       morning.push(s);
+    else if (mins < 17 * 60)  afternoon.push(s);
+    else                      evening.push(s);
+  });
+
+  const groups: SlotGroup[] = [];
+  if (morning.length)   groups.push({ label: 'Morning',   slots: morning   });
+  if (afternoon.length) groups.push({ label: 'Afternoon', slots: afternoon });
+  if (evening.length)   groups.push({ label: 'Evening',   slots: evening   });
+  return groups;
 }
 
 export default function SlotPicker({
@@ -178,56 +224,60 @@ export default function SlotPicker({
     );
   }
 
-  // ── Pill grid ─────────────────────────────────────────────────────────────
+  // ── Grouped slot grid ─────────────────────────────────────────────────────
+  // Only available slots are shown — blocked/past slots are filtered out silently.
+  // Groups: Morning (before 12pm) / Afternoon (12–5pm) / Evening (after 5pm).
+  // Each pill shows start time + end time so the client knows exactly what they're booking.
+  const groups = groupSlots(slots);
+
   return (
-    <div
-      className="grid gap-2"
-      style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(5.5rem, 1fr))' }}
-      role="group"
-      aria-label="Select a time"
-    >
-      {slots.map(slot => {
-        const isSelected   = value === slot.time;
-        const isUnavailable = !slot.available;
+    <div className="space-y-4" role="group" aria-label="Select a time">
+      {groups.map(group => (
+        <div key={group.label}>
+          {/* Group header */}
+          <p className={`text-xs font-semibold uppercase tracking-widest mb-2 ${
+            variant === 'dark' ? 'text-muted-foreground/60' : 'text-gray-400'
+          }`}>
+            {group.label}
+          </p>
 
-        if (isUnavailable) {
-          return (
-            <div
-              key={slot.time}
-              className={`flex items-center justify-center rounded-xl px-2 py-2.5 text-xs font-semibold select-none ${
-                variant === 'dark'
-                  ? 'bg-secondary/40 text-slate-600 line-through'
-                  : 'bg-gray-100 text-muted-foreground line-through'
-              }`}
-              aria-disabled="true"
-              title="Unavailable"
-            >
-              {slot.time}
-            </div>
-          );
-        }
+          {/* Slot pills */}
+          <div className="flex flex-wrap gap-2">
+            {group.slots.map(slot => {
+              const isSelected = value === slot.time;
+              const endTime    = addMinutesToTime(slot.time, duration);
 
-        return (
-          <button
-            key={slot.time}
-            type="button"
-            onClick={() => onChange(isSelected ? '' : slot.time)}
-            aria-pressed={isSelected}
-            className={[
-              'flex items-center justify-center rounded-xl px-2 py-2.5 text-xs font-bold transition-all duration-100',
-              variant === 'dark'
-                ? isSelected
-                  ? 'bg-primary text-foreground shadow-[0_4px_0_0_#0369a1] translate-y-px border-2 border-sky-400'
-                  : 'bg-secondary text-foreground border-2 border-border hover:border-sky-400 hover:text-foreground active:translate-y-px active:shadow-none shadow-[0_3px_0_0_#334155]'
-                : isSelected
-                  ? 'bg-primary text-foreground shadow-sm ring-2 ring-sky-400'
-                  : 'bg-white text-gray-700 border border-gray-200 hover:border-sky-400 hover:text-sky-700 shadow-sm',
-            ].join(' ')}
-          >
-            {slot.time}
-          </button>
-        );
-      })}
+              return (
+                <button
+                  key={slot.time}
+                  type="button"
+                  onClick={() => onChange(isSelected ? '' : slot.time)}
+                  aria-pressed={isSelected}
+                  className={[
+                    'flex flex-col items-center justify-center rounded-xl px-3 py-2 transition-all duration-100 min-w-[4.5rem]',
+                    variant === 'dark'
+                      ? isSelected
+                        ? 'bg-primary text-foreground shadow-[0_3px_0_0_#0369a1] border-2 border-sky-400 translate-y-px'
+                        : 'bg-secondary text-foreground border-2 border-border hover:border-sky-400 hover:text-foreground active:translate-y-px active:shadow-none shadow-[0_3px_0_0_#334155]'
+                      : isSelected
+                        ? 'bg-primary text-white shadow-sm ring-2 ring-sky-400'
+                        : 'bg-white text-gray-700 border border-gray-200 hover:border-sky-400 hover:text-sky-700 shadow-sm',
+                  ].join(' ')}
+                >
+                  <span className="text-xs font-bold leading-tight">{fmt(slot.time)}</span>
+                  <span className={`text-[10px] leading-tight mt-0.5 ${
+                    isSelected
+                      ? 'opacity-80'
+                      : variant === 'dark' ? 'text-muted-foreground' : 'text-gray-400'
+                  }`}>
+                    ends {fmt(endTime)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
