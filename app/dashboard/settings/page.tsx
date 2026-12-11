@@ -678,7 +678,7 @@ export default function SettingsPage() {
                   {/* Allowed Durations */}
                   <div>
                     <label className="block text-sm font-medium mb-3">{isDriving ? 'Lesson' : 'Booking'} Durations You Offer</label>
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                    <div className="flex flex-wrap gap-x-5 gap-y-2">
                       {[
                         { value: 30, label: '30 min' },
                         { value: 60, label: '1 hour' },
@@ -725,10 +725,10 @@ export default function SettingsPage() {
                     {/* Mode cards */}
                     <div className="grid sm:grid-cols-3 gap-3 mb-4">
                       {/* Mode 1 — No gap */}
-                      <label className={`cursor-pointer rounded-xl border p-3 transition-colors ${
+                      <label className={`cursor-pointer rounded-xl border-2 p-3 transition-colors ${
                         !formData.enableTravelTime && formData.bookingBufferMinutes === 0
                           ? 'border-primary bg-primary/5'
-                          : 'border-border hover:border-border/80'
+                          : 'border-border hover:border-border/60'
                       }`}>
                         <input type="radio" className="sr-only" name="gapMode"
                           checked={!formData.enableTravelTime && formData.bookingBufferMinutes === 0}
@@ -738,15 +738,22 @@ export default function SettingsPage() {
                             enableTravelTime: false,
                           }))}
                         />
-                        <p className="text-sm font-semibold text-foreground">No gap</p>
-                        <p className="text-xs text-muted-foreground mt-0.5">Back-to-back bookings. Best for fixed-location services (clinic, studio, salon).</p>
+                        <div className="flex items-center justify-between mb-1">
+                          <p className="text-sm font-semibold text-foreground">No gap</p>
+                          {!formData.enableTravelTime && formData.bookingBufferMinutes === 0 && (
+                            <span className="w-4 h-4 rounded-full bg-primary flex items-center justify-center shrink-0">
+                              <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground">Back-to-back bookings. Best for fixed-location services (clinic, studio, salon).</p>
                       </label>
 
                       {/* Mode 2 — Fixed break */}
-                      <label className={`cursor-pointer rounded-xl border p-3 transition-colors ${
+                      <label className={`cursor-pointer rounded-xl border-2 p-3 transition-colors ${
                         !formData.enableTravelTime && formData.bookingBufferMinutes > 0
                           ? 'border-primary bg-primary/5'
-                          : 'border-border hover:border-border/80'
+                          : 'border-border hover:border-border/60'
                       }`}>
                         <input type="radio" className="sr-only" name="gapMode"
                           checked={!formData.enableTravelTime && formData.bookingBufferMinutes > 0}
@@ -756,15 +763,22 @@ export default function SettingsPage() {
                             enableTravelTime: false,
                           }))}
                         />
-                        <p className="text-sm font-semibold text-foreground">Fixed break</p>
-                        <p className="text-xs text-muted-foreground mt-0.5">Set prep or rest time between every booking.</p>
+                        <div className="flex items-center justify-between mb-1">
+                          <p className="text-sm font-semibold text-foreground">Fixed break</p>
+                          {!formData.enableTravelTime && formData.bookingBufferMinutes > 0 && (
+                            <span className="w-4 h-4 rounded-full bg-primary flex items-center justify-center shrink-0">
+                              <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground">Set prep or rest time between every booking.</p>
                       </label>
 
                       {/* Mode 3 — Travel + prep */}
-                      <label className={`cursor-pointer rounded-xl border p-3 transition-colors ${
+                      <label className={`cursor-pointer rounded-xl border-2 p-3 transition-colors ${
                         formData.enableTravelTime
                           ? 'border-primary bg-primary/5'
-                          : 'border-border hover:border-border/80'
+                          : 'border-border hover:border-border/60'
                       }`}>
                         <input type="radio" className="sr-only" name="gapMode"
                           checked={formData.enableTravelTime}
@@ -774,8 +788,15 @@ export default function SettingsPage() {
                             enableTravelTime: true,
                           }))}
                         />
-                        <p className="text-sm font-semibold text-foreground">Travel + prep</p>
-                        <p className="text-xs text-muted-foreground mt-0.5">Fixed prep time, plus travel time to the next location. For mobile services.</p>
+                        <div className="flex items-center justify-between mb-1">
+                          <p className="text-sm font-semibold text-foreground">Travel + prep</p>
+                          {formData.enableTravelTime && (
+                            <span className="w-4 h-4 rounded-full bg-primary flex items-center justify-center shrink-0">
+                              <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground">Fixed prep time, plus travel time to the next location. For mobile services.</p>
                       </label>
                     </div>
 
@@ -850,8 +871,9 @@ export default function SettingsPage() {
                           : <><strong>Next available:</strong> {
                               (() => {
                                 const total = formData.bookingBufferMinutes + (formData.enableTravelTime ? formData.travelTimeMinutes : 0)
-                                const h = Math.floor(10 + total / 60)
-                                const m = total % 60
+                                const baseMinutes = 10 * 60 + total  // 10:00 = 600 min from midnight
+                                const h = Math.floor(baseMinutes / 60)
+                                const m = baseMinutes % 60
                                 return `${h}:${m.toString().padStart(2, '0')}`
                               })()
                             }</>
