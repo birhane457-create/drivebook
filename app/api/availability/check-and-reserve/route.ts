@@ -103,42 +103,25 @@ async function isSlotAvailable(
     return { available: false, reason: 'Slot is temporarily reserved by another user' };
   }
 
-  // Check for bookings that conflict with the requested slot, including the
-  // provider's configured buffer gap.
+  // Symmetric buffer-aware booking conflict check.
   //
-  // Expansion logic:
-  //   - An existing booking at [existingStart, existingEnd) blocks any new slot
-  //     that starts before existingEnd + effectiveGapMinutes (buffer tail).
-  //   - A new slot at [startDateTime, endDateTime) also must not end less than
-  //     effectiveGapMinutes before an existing booking starts (buffer head):
-  //     i.e. newEnd + effectiveGapMinutes > existingStart.
+  // A conflict exists when the gap between the proposed slot and any existing
+  // booking is less than effectiveGapMinutes in either direction:
   //
-  // Using a single query: expand the existing booking's footprint by the gap
-  // and check whether the new slot overlaps the expanded range.
-  //   bufferedEnd = existingEnd + gap
-  //   newSlot conflicts if: newStart < bufferedEnd AND newEnd > existingStart - 0
-  //   (The leading edge is not expanded — the gap applies AFTER a booking, not before,
-  //    because it represents travel/prep time needed after the previous booking ends.)
+  //   gap_after_existing  = newStart - existingEnd    (existing is BEFORE new)
+  //   gap_before_existing = existingStart - newEnd    (existing is AFTER new)
   //
-  // For the head: a new slot at 9:30 with a 15-min buffer means no booking can
-  // start until 10:30+15=10:45 — but that is enforced when the *next* booking
-  // runs this check. This check only guards the gap AFTER existing bookings.
-  const conflictWindowStart = startDateTime;
-  // A new slot [start, end) is blocked if any existing booking's buffered end > newStart
-  // AND existing booking start < newEnd.
-  // Equivalently: does any booking whose bufferedEnd > newStart AND bookingStart < newEnd exist?
-  // We can't compute bufferedEnd in a Prisma where clause directly, so we query a wider window
-  // and filter: fetch bookings whose endTime > (newStart - gap) AND startTime < newEnd,
-  // then verify bufferedEnd > newStart in application code.
+  // Conflict condition: gap_after < gap OR gap_before < gap
+  //   ⟺ newStart < existingEnd + gap  AND  newEnd > existingStart - gap
+  //
+  // DB query fetches the widened candidate window; app code verifies the exact gap.
   const candidateBookings = await prisma.booking.findMany({
     where: {
       providerId,
       status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
       AND: [
-        // Booking ends after (newStart - gap) — could have buffer tail reaching into new slot
-        { endTime: { gt: new Date(startDateTime.getTime() - effectiveGapMinutes * 60_000) } },
-        // Booking starts before newEnd
-        { startTime: { lt: endDateTime } },
+        { endTime:   { gt: new Date(startDateTime.getTime() - effectiveGapMinutes * 60_000) } },
+        { startTime: { lt: new Date(endDateTime.getTime()   + effectiveGapMinutes * 60_000) } },
       ],
     },
     select: { startTime: true, endTime: true },
@@ -146,10 +129,10 @@ async function isSlotAvailable(
 
   for (const booking of candidateBookings) {
     if (!booking.startTime || !booking.endTime) continue;
-    const bufferedEnd = new Date(booking.endTime.getTime() + effectiveGapMinutes * 60_000);
-    // New slot conflicts if it starts before the existing booking's buffered tail ends
-    if (startDateTime < bufferedEnd && endDateTime > booking.startTime) {
-      return { available: false, reason: 'Slot falls within the required buffer gap after an existing booking' };
+    const bufferedEnd   = new Date(booking.endTime.getTime()   + effectiveGapMinutes * 60_000);
+    const bufferedStart = new Date(booking.startTime.getTime() - effectiveGapMinutes * 60_000);
+    if (startDateTime < bufferedEnd && endDateTime > bufferedStart) {
+      return { available: false, reason: 'Slot falls within the required buffer gap around an existing booking' };
     }
   }
 

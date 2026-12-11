@@ -13,6 +13,7 @@ import { calculatePackagePriceDynamic } from '@/lib/config/packages';
 import crypto from 'crypto';
 import { invalidateAvailabilityCache } from '@/lib/services/availability';
 import { validateBookingSubmission } from '@/lib/booking/validateBookingSubmission';
+import { withSerializableRetry } from '@/lib/utils/transaction-retry';
 import { resolveTimezone, timezoneFromState, localDateTimeToUTC } from '@/lib/utils/timezone';
 
 // P0-2 FIX: Define constant here (was missing Ã¢â‚¬â€ caused key.length > undefined to always be false)
@@ -1034,24 +1035,26 @@ export async function POST(req: NextRequest) {
       const bulkTravelMins = providerBufferBulk?.enableTravelTime ? (providerBufferBulk.travelTimeMinutes ?? 0) : 0
       const bulkGapMinutes = Math.max(bulkBufMins, bulkTravelMins)
 
-      booking = await prisma.$transaction(async (tx) => {
+      booking = await withSerializableRetry(
+        () => prisma.$transaction(async (tx) => {
         if (startTime && endTime) {
-          // Buffer-aware conflict re-check inside the transaction.
+          // Buffer-aware symmetric conflict re-check inside a SERIALIZABLE transaction.
           const bulkCandidates = await tx.booking.findMany({
             where: {
               providerId: resolvedInstructorId,
               status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
               AND: [
                 { endTime:   { gt: new Date(startTime.getTime() - bulkGapMinutes * 60_000) } },
-                { startTime: { lt: endTime } },
+                { startTime: { lt: new Date(endTime.getTime()   + bulkGapMinutes * 60_000) } },
               ],
             },
             select: { id: true, startTime: true, endTime: true },
           })
           for (const b of bulkCandidates) {
             if (!b.startTime || !b.endTime) continue
-            const bufferedEnd = new Date(b.endTime.getTime() + bulkGapMinutes * 60_000)
-            if (startTime < bufferedEnd && endTime > b.startTime) {
+            const bufferedEnd   = new Date(b.endTime.getTime()   + bulkGapMinutes * 60_000)
+            const bufferedStart = new Date(b.startTime.getTime() - bulkGapMinutes * 60_000)
+            if (startTime < bufferedEnd && endTime > bufferedStart) {
               throw new Error('SLOT_TAKEN')
             }
           }
@@ -1273,10 +1276,16 @@ export async function POST(req: NextRequest) {
         }
 
         return newBooking;
-      });
+        }, { isolationLevel: 'Serializable' }),
+        { operationName: 'public-bulk-booking-create' },
+      )
     } catch (err: any) {
       if (err.message === 'SLOT_TAKEN') {
         return NextResponse.json({ error: 'This time slot is no longer available. Please choose another.' }, { status: 409 });
+      }
+      // withSerializableRetry exhausted P2034 — concurrent booking won the slot
+      if ((err as any)?.code === 'P2034') {
+        return NextResponse.json({ error: 'This time slot was claimed by another booking. Please choose another.' }, { status: 409 });
       }
       // PAY-H-04 Layer 3: GiST exclusion constraint fired (PostgreSQL 23P01).
       // Catches races that slipped past the application overlap check.

@@ -6,6 +6,7 @@ import { emailService } from '@/lib/services/email'
 import { googleCalendarService } from '@/lib/services/googleCalendar'
 import { calculateTravelTimeToNextBooking } from '@/lib/services/travelTime'
 import { paymentService } from '@/lib/services/payment'
+import { withSerializableRetry } from '@/lib/utils/transaction-retry'
 import { z } from 'zod'
 import bcrypt from 'bcryptjs'
 import { bookingRateLimit, publicBookingIpRateLimit, checkRateLimitStrict } from '@/lib/ratelimit'
@@ -255,79 +256,94 @@ export async function POST(req: NextRequest) {
       const travelMins  = providerBuffer?.enableTravelTime ? (providerBuffer.travelTimeMinutes ?? 0) : 0
       const txGapMinutes = Math.max(bufferMins, travelMins)
 
-      booking = await prisma.$transaction(async (tx) => {
-        // Buffer-aware conflict re-check inside the transaction.
-        // Fetch bookings whose endTime + buffer > newStart AND startTime < newEnd,
-        // then verify the buffer tail actually reaches the new slot in app code.
-        const candidatesInTx = await tx.booking.findMany({
-          where: {
-            providerId: data.providerId,
-            status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
-            AND: [
-              { endTime:   { gt: new Date(startTime.getTime() - txGapMinutes * 60_000) } },
-              { startTime: { lt: endTime } },
-            ],
-          },
-          select: { id: true, startTime: true, endTime: true },
-        })
-
-        for (const b of candidatesInTx) {
-          if (!b.startTime || !b.endTime) continue
-          const bufferedEnd = new Date(b.endTime.getTime() + txGapMinutes * 60_000)
-          if (startTime < bufferedEnd && endTime > b.startTime) {
-            throw Object.assign(new Error('SLOT_UNAVAILABLE'), { code: 'SLOT_UNAVAILABLE' })
-          }
-        }
-
-        const newBooking = await tx.booking.create({
-          data: {
-            providerId: data.providerId,
-            customerId: client.id,
-            bookingType: 'LESSON',
-            status: 'PENDING',
-            startTime,
-            endTime,
-            pickupAddress: data.pickupAddress,
-            price: bookingPrice,
-            platformFee: commission.platformFee,
-            providerPayout: commission.providerPayout,
-            // GP-5.3: Booking.commissionRate is Decimal(5,4) — a FRACTION (0.15 = 15%).
-            // calculateCommission returns the whole percent (15); divide by 100.
-            // Without this the raw 15 overflows the column (max 9.9999).
-            commissionRate: commission.commissionRate.div(100),
-            isFirstBooking: commission.isFirstBooking,
-            notes: pickupUnvalidated
-              ? [data.notes, '[Pickup address could not be verified — instructor to confirm]'].filter(Boolean).join(' ')
-              : data.notes,
-            createdBy: 'customer',
-            originalStartTime: startTime,
-            travelTimeMinutes: travelTime,
-          } as any,
-        })
-
-        if (idempotencyKey) {
-          await (tx as any).bookingIdempotencyKey.upsert({
-            where: { key: idempotencyKey },
-            update: {},
-            create: {
-              key: idempotencyKey,
-              email: data.customerEmail,
-              bookingId: newBooking.id,
-              response: {
-                success: true,
-                booking: newBooking,
-                redirectTo: `/booking/${newBooking.id}/payment`,
-              },
+      booking = await withSerializableRetry(
+        () => prisma.$transaction(async (tx) => {
+          // Buffer-aware symmetric conflict re-check inside a SERIALIZABLE transaction.
+          // SERIALIZABLE isolation + withSerializableRetry means two concurrent
+          // requests cannot both read a clean slate and both insert — one will get
+          // P2034 and retry, finding the other's booking on retry.
+          //
+          // Symmetric gap: conflict if gap between new slot and ANY existing booking
+          // is less than txGapMinutes in either direction.
+          const candidatesInTx = await tx.booking.findMany({
+            where: {
+              providerId: data.providerId,
+              status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
+              AND: [
+                { endTime:   { gt: new Date(startTime.getTime() - txGapMinutes * 60_000) } },
+                { startTime: { lt: new Date(endTime.getTime()   + txGapMinutes * 60_000) } },
+              ],
             },
+            select: { id: true, startTime: true, endTime: true },
           })
-        }
 
-        return newBooking
-      })
+          for (const b of candidatesInTx) {
+            if (!b.startTime || !b.endTime) continue
+            const bufferedEnd   = new Date(b.endTime.getTime()   + txGapMinutes * 60_000)
+            const bufferedStart = new Date(b.startTime.getTime() - txGapMinutes * 60_000)
+            if (startTime < bufferedEnd && endTime > bufferedStart) {
+              throw Object.assign(new Error('SLOT_UNAVAILABLE'), { code: 'SLOT_UNAVAILABLE' })
+            }
+          }
+
+          const newBooking = await tx.booking.create({
+            data: {
+              providerId: data.providerId,
+              customerId: client.id,
+              bookingType: 'LESSON',
+              status: 'PENDING',
+              startTime,
+              endTime,
+              pickupAddress: data.pickupAddress,
+              price: bookingPrice,
+              platformFee: commission.platformFee,
+              providerPayout: commission.providerPayout,
+              // GP-5.3: Booking.commissionRate is Decimal(5,4) — a FRACTION (0.15 = 15%).
+              // calculateCommission returns the whole percent (15); divide by 100.
+              // Without this the raw 15 overflows the column (max 9.9999).
+              commissionRate: commission.commissionRate.div(100),
+              isFirstBooking: commission.isFirstBooking,
+              notes: pickupUnvalidated
+                ? [data.notes, '[Pickup address could not be verified — instructor to confirm]'].filter(Boolean).join(' ')
+                : data.notes,
+              createdBy: 'customer',
+              originalStartTime: startTime,
+              travelTimeMinutes: travelTime,
+            } as any,
+          })
+
+          if (idempotencyKey) {
+            await (tx as any).bookingIdempotencyKey.upsert({
+              where: { key: idempotencyKey },
+              update: {},
+              create: {
+                key: idempotencyKey,
+                email: data.customerEmail,
+                bookingId: newBooking.id,
+                response: {
+                  success: true,
+                  booking: newBooking,
+                  redirectTo: `/booking/${newBooking.id}/payment`,
+                },
+              },
+            })
+          }
+
+          return newBooking
+        }, { isolationLevel: 'Serializable' }),
+        { operationName: 'public-booking-create' },
+      )
     } catch (err: any) {
       if (err?.code === 'SLOT_UNAVAILABLE') {
         return NextResponse.json({
           error: 'This time slot is no longer available. Please select a different time.',
+          code: 'SLOT_UNAVAILABLE',
+        }, { status: 409 })
+      }
+      // withSerializableRetry exhausted P2034 — concurrent request won the slot
+      if (err?.code === 'P2034') {
+        return NextResponse.json({
+          error: 'This time slot was claimed by another booking. Please select a different time.',
           code: 'SLOT_UNAVAILABLE',
         }, { status: 409 })
       }
