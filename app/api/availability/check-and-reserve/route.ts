@@ -27,7 +27,13 @@ const reserveSlotSchema = z.object({
 async function parseInstructorDateTime(providerId: string, date: string, time: string, durationMinutes: number) {
   const instructor = await prisma.provider.findUnique({
     where: { id: providerId },
-    select: { timezone: true, state: true },
+    select: {
+      timezone: true,
+      state: true,
+      bookingBufferMinutes: true,
+      enableTravelTime: true,
+      travelTimeMinutes: true,
+    },
   });
 
   const instructorTimezone = instructor
@@ -38,14 +44,15 @@ async function parseInstructorDateTime(providerId: string, date: string, time: s
 
   const startDateTime = localDateTimeToUTC(date, time, instructorTimezone);
   const endDateTime = new Date(startDateTime.getTime() + durationMinutes * 60 * 1000);
-  return { startDateTime, endDateTime };
+
+  // Compute effective gap so callers can expand conflict windows
+  const bufferMins  = instructor?.bookingBufferMinutes ?? 0;
+  const travelMins  = instructor?.enableTravelTime ? (instructor.travelTimeMinutes ?? 0) : 0;
+  const effectiveGapMinutes = Math.max(bufferMins, travelMins);
+
+  return { startDateTime, endDateTime, effectiveGapMinutes };
 }
 
-/**
- * Check if slot is available:
- * 1. No active database reservations by other sessions
- * 2. No overlapping confirmed/pending bookings
- */
 async function isSlotAvailable(
   providerId: string,
   date: string,
@@ -53,14 +60,11 @@ async function isSlotAvailable(
   duration: number,
   sessionId: string
 ): Promise<{ available: boolean; reason?: string }> {
-  const { startDateTime, endDateTime } = await parseInstructorDateTime(providerId, date, time, duration);
+  const { startDateTime, endDateTime, effectiveGapMinutes } = await parseInstructorDateTime(providerId, date, time, duration);
 
   const now = new Date();
 
   // PAY-H-04 Layer 1: Delete expired rows that overlap the target interval.
-  // Scoped to (providerId, expiredAt, overlapping range) so the all-rows
-  // GiST exclusion constraint does not fire on logically-expired rows.
-  // The broader provider-scoped cleanup that follows handles the rest.
   await prisma.slotReservation.deleteMany({
     where: {
       providerId,
@@ -80,14 +84,14 @@ async function isSlotAvailable(
     },
   });
 
-  // Check if another session has an active reservation overlapping this slot
-  // CRITICAL: Use range overlap logic — other.startTime < thisEnd AND other.endTime > thisStart
+  // Check if another session has an active reservation overlapping this slot.
+  // SlotReservation holds represent the exact slot interval — no buffer expansion
+  // needed here (the client's hold is for the slot they intend to book).
   const existingReservation = await prisma.slotReservation.findFirst({
     where: {
       providerId,
       sessionId: { not: sessionId },
       expiresAt: { gt: now },
-      // Range overlap: reservation.startTime < thisEndDateTime AND reservation.endTime > thisStartDateTime
       AND: [
         { startTime: { lt: endDateTime } },
         { endTime: { gt: startDateTime } }
@@ -99,41 +103,54 @@ async function isSlotAvailable(
     return { available: false, reason: 'Slot is temporarily reserved by another user' };
   }
 
-  // Check for overlapping confirmed/pending bookings
-  const overlappingBookings = await prisma.booking.count({
+  // Check for bookings that conflict with the requested slot, including the
+  // provider's configured buffer gap.
+  //
+  // Expansion logic:
+  //   - An existing booking at [existingStart, existingEnd) blocks any new slot
+  //     that starts before existingEnd + effectiveGapMinutes (buffer tail).
+  //   - A new slot at [startDateTime, endDateTime) also must not end less than
+  //     effectiveGapMinutes before an existing booking starts (buffer head):
+  //     i.e. newEnd + effectiveGapMinutes > existingStart.
+  //
+  // Using a single query: expand the existing booking's footprint by the gap
+  // and check whether the new slot overlaps the expanded range.
+  //   bufferedEnd = existingEnd + gap
+  //   newSlot conflicts if: newStart < bufferedEnd AND newEnd > existingStart - 0
+  //   (The leading edge is not expanded — the gap applies AFTER a booking, not before,
+  //    because it represents travel/prep time needed after the previous booking ends.)
+  //
+  // For the head: a new slot at 9:30 with a 15-min buffer means no booking can
+  // start until 10:30+15=10:45 — but that is enforced when the *next* booking
+  // runs this check. This check only guards the gap AFTER existing bookings.
+  const conflictWindowStart = startDateTime;
+  // A new slot [start, end) is blocked if any existing booking's buffered end > newStart
+  // AND existing booking start < newEnd.
+  // Equivalently: does any booking whose bufferedEnd > newStart AND bookingStart < newEnd exist?
+  // We can't compute bufferedEnd in a Prisma where clause directly, so we query a wider window
+  // and filter: fetch bookings whose endTime > (newStart - gap) AND startTime < newEnd,
+  // then verify bufferedEnd > newStart in application code.
+  const candidateBookings = await prisma.booking.findMany({
     where: {
       providerId,
-      status: {
-        in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED']
-      },
-      OR: [
-        {
-          // Booking starts during this slot
-          AND: [
-            { startTime: { gte: startDateTime } },
-            { startTime: { lt: endDateTime } }
-          ]
-        },
-        {
-          // Booking ends during this slot
-          AND: [
-            { endTime: { gt: startDateTime } },
-            { endTime: { lte: endDateTime } }
-          ]
-        },
-        {
-          // Booking completely encompasses this slot
-          AND: [
-            { startTime: { lte: startDateTime } },
-            { endTime: { gte: endDateTime } }
-          ]
-        }
-      ]
-    }
+      status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
+      AND: [
+        // Booking ends after (newStart - gap) — could have buffer tail reaching into new slot
+        { endTime: { gt: new Date(startDateTime.getTime() - effectiveGapMinutes * 60_000) } },
+        // Booking starts before newEnd
+        { startTime: { lt: endDateTime } },
+      ],
+    },
+    select: { startTime: true, endTime: true },
   });
 
-  if (overlappingBookings > 0) {
-    return { available: false, reason: 'Slot is already booked' };
+  for (const booking of candidateBookings) {
+    if (!booking.startTime || !booking.endTime) continue;
+    const bufferedEnd = new Date(booking.endTime.getTime() + effectiveGapMinutes * 60_000);
+    // New slot conflicts if it starts before the existing booking's buffered tail ends
+    if (startDateTime < bufferedEnd && endDateTime > booking.startTime) {
+      return { available: false, reason: 'Slot falls within the required buffer gap after an existing booking' };
+    }
   }
 
   return { available: true };
