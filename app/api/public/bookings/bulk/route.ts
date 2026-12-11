@@ -1297,11 +1297,14 @@ export async function POST(req: NextRequest) {
 
     // Invalidate availability cache for this instructor+date so the next availability
     // query reflects the newly created booking immediately.
+    // Use instructor-local date — not UTC slice — to match the cache key format.
     if (booking.startTime) {
-      invalidateAvailabilityCache(
-        resolvedInstructorId,
-        (booking.startTime as Date).toISOString().slice(0, 10)
-      );
+      const { getLocalDateKey } = await import('@/lib/utils/timezone')
+      const bookingLocalDate = getLocalDateKey(
+        booking.startTime as Date,
+        resolveTimezone((instructor as any)?.timezone) || timezoneFromState((instructor as any)?.state ?? '')
+      )
+      invalidateAvailabilityCache(resolvedInstructorId, bookingLocalDate)
     }
 
     // PDA test booking (when includeTestPackage) is created inside the booking

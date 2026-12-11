@@ -715,10 +715,11 @@ export async function POST(req: NextRequest) {
     // query reflects the newly created booking immediately.
     try {
       if (booking.startTime) {
-        invalidateAvailabilityCache(
-          providerId,
-          booking.startTime.toISOString().slice(0, 10)
-        )
+        // Invalidate using the instructor-local date, not UTC slice.
+        // A Perth booking at 23:00 UTC is the next local calendar day.
+        const { getLocalDateKey } = await import('@/lib/utils/timezone')
+        const localInvalidateDate = getLocalDateKey(booking.startTime, instructorTimezone)
+        invalidateAvailabilityCache(providerId, localInvalidateDate)
       }
     } catch (cacheErr) {
       logger.error('Availability cache invalidation failed (non-critical)', {
