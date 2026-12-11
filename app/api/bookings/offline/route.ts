@@ -5,6 +5,8 @@ import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
 import { requireActiveSubscription } from '@/lib/middleware/subscriptionValidation';
 import { localDateTimeToUTC, timezoneFromState, resolveTimezone, DEFAULT_TIMEZONE } from '@/lib/utils/timezone';
+import { withSerializableRetry } from '@/lib/utils/transaction-retry';
+import { checkBufferConflict } from '@/lib/booking/checkBufferConflict';
 
 export const dynamic = 'force-dynamic';
 
@@ -31,7 +33,11 @@ export async function POST(req: NextRequest) {
     // PRO+ gate
     const instructor = await prisma.provider.findUnique({
       where: { id: session!.user!.providerId },
-      select: { subscriptionTier: true, hourlyRate: true, approvalStatus: true, isActive: true, timezone: true, state: true },
+      select: {
+        subscriptionTier: true, hourlyRate: true, approvalStatus: true, isActive: true,
+        timezone: true, state: true,
+        bookingBufferMinutes: true, enableTravelTime: true, travelTimeMinutes: true,
+      },
     });
     if (!instructor) return NextResponse.json({ error: 'Instructor not found' }, { status: 404 });
 
@@ -117,19 +123,18 @@ export async function POST(req: NextRequest) {
     // Atomic: conflict check + booking creation inside a single transaction (prevents TOCTOU race)
     let booking: any
     try {
-      booking = await prisma.$transaction(async (tx) => {
-        const conflict = await tx.booking.findFirst({
-          where: {
-            providerId: session!.user!.providerId ,
-            status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
-            OR: [
-              { startTime: { lte: startTime }, endTime: { gt: startTime } },
-              { startTime: { lt: endTime }, endTime: { gte: endTime } },
-              { startTime: { gte: startTime }, endTime: { lte: endTime } },
-            ],
-          },
-          select: { id: true, source: true } as any,
-        });
+      const offlineGapMinutes = Math.max(
+        instructor.bookingBufferMinutes ?? 0,
+        instructor.enableTravelTime ? (instructor.travelTimeMinutes ?? 0) : 0,
+      )
+      booking = await withSerializableRetry(
+        () => prisma.$transaction(async (tx) => {
+        const conflict = await checkBufferConflict(tx, {
+          providerId:          session!.user!.providerId,
+          startTime,
+          endTime,
+          effectiveGapMinutes: offlineGapMinutes,
+        })
 
         if (conflict) throw new Error(`SLOT_CONFLICT:${conflict.id}`)
 
@@ -159,14 +164,21 @@ export async function POST(req: NextRequest) {
             customerEmail: data.customerEmail ?? null,
           } as any,
         });
-      });
+        }, { isolationLevel: 'Serializable' }),
+        { operationName: 'offline-booking-create' },
+      )
     } catch (txErr) {
       const msg = (txErr as Error).message
       if (msg?.startsWith('SLOT_CONFLICT:')) {
         const id = msg.split(':')[1]
         return NextResponse.json({
-          error: 'This time slot conflicts with an existing booking',
+          error: 'This time slot conflicts with an existing booking or buffer gap',
           conflictingBookingId: id,
+        }, { status: 409 });
+      }
+      if ((txErr as any)?.code === 'P2034') {
+        return NextResponse.json({
+          error: 'This time slot was claimed by another booking. Please try again.',
         }, { status: 409 });
       }
       throw txErr

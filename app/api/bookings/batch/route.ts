@@ -14,6 +14,8 @@ import { checkSubscriptionAccess } from '@/lib/middleware/subscriptionValidation
 import { DEFAULT_TIMEZONE, resolveTimezone, timezoneFromState } from '@/lib/utils/timezone'
 import { getProviderBookingsSender } from '@/lib/email/senders'
 import { checkProviderEligible } from '@/lib/booking/checkProviderEligible'
+import { withSerializableRetry } from '@/lib/utils/transaction-retry'
+import { checkBufferConflict } from '@/lib/booking/checkBufferConflict'
 import { z } from 'zod'
 
 export const dynamic = 'force-dynamic'
@@ -490,10 +492,23 @@ async function createPendingBooking(ctx: {
 
   let pendingBooking
   try {
-    pendingBooking = await prisma.$transaction(async (tx) => {
-      const slotConflict = await tx.booking.findFirst({
-        where: slotOverlapWhere(providerId, startTime, endTime),
-        select: { id: true },
+    pendingBooking = await withSerializableRetry(
+      () => prisma.$transaction(async (tx) => {
+      // Provider buffer settings read inside the transaction so the gap rule
+      // is applied atomically for every batch item.
+      const gapProv = await tx.provider.findUnique({
+        where: { id: providerId },
+        select: { bookingBufferMinutes: true, enableTravelTime: true, travelTimeMinutes: true },
+      })
+      const batchGapMinutes = Math.max(
+        gapProv?.bookingBufferMinutes ?? 0,
+        gapProv?.enableTravelTime ? (gapProv.travelTimeMinutes ?? 0) : 0,
+      )
+      const slotConflict = await checkBufferConflict(tx, {
+        providerId,
+        startTime,
+        endTime,
+        effectiveGapMinutes: batchGapMinutes,
       })
       if (slotConflict) throw new Error('SLOT_TAKEN')
 
@@ -528,10 +543,15 @@ async function createPendingBooking(ctx: {
           originalStartTime: startTime,
         } as any,
       })
-    })
+    }, { isolationLevel: 'Serializable' }),
+      { operationName: 'batch-pending-booking' },
+    )
   } catch (txError) {
     if (txError instanceof Error && txError.message === 'SLOT_TAKEN') {
       return fail(index, bookingData.customerId, 'Time slot already booked by another request', 409)
+    }
+    if ((txError as any)?.code === 'P2034') {
+      return fail(index, bookingData.customerId, 'Time slot was claimed by a concurrent booking', 409)
     }
     throw txError
   }
@@ -644,10 +664,23 @@ async function createConfirmedBooking(ctx: {
   let isFirstBooking = false
 
   try {
-    booking = await prisma.$transaction(async (tx) => {
-      const slotConflict = await tx.booking.findFirst({
-        where: slotOverlapWhere(providerId, startTime, endTime),
-        select: { id: true },
+    booking = await withSerializableRetry(
+      () => prisma.$transaction(async (tx) => {
+      // Provider buffer settings read inside the transaction so the gap rule
+      // is applied atomically for every batch item.
+      const gapProv = await tx.provider.findUnique({
+        where: { id: providerId },
+        select: { bookingBufferMinutes: true, enableTravelTime: true, travelTimeMinutes: true },
+      })
+      const batchGapMinutes = Math.max(
+        gapProv?.bookingBufferMinutes ?? 0,
+        gapProv?.enableTravelTime ? (gapProv.travelTimeMinutes ?? 0) : 0,
+      )
+      const slotConflict = await checkBufferConflict(tx, {
+        providerId,
+        startTime,
+        endTime,
+        effectiveGapMinutes: batchGapMinutes,
       })
       if (slotConflict) throw new Error('SLOT_TAKEN')
 
@@ -747,10 +780,15 @@ async function createConfirmedBooking(ctx: {
       })
 
       return newBooking
-    })
+    }, { isolationLevel: 'Serializable' }),
+      { operationName: 'batch-confirmed-booking' },
+    )
   } catch (txError) {
     if (txError instanceof Error && txError.message === 'SLOT_TAKEN') {
       return fail(index, bookingData.customerId, 'Time slot already booked by another request', 409)
+    }
+    if ((txError as any)?.code === 'P2034') {
+      return fail(index, bookingData.customerId, 'Time slot was claimed by a concurrent booking', 409)
     }
     if (txError instanceof Error && txError.message === 'INSUFFICIENT_BALANCE') {
       return fail(index, bookingData.customerId, 'Insufficient wallet balance', 400)

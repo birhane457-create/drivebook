@@ -14,6 +14,7 @@ import crypto from 'crypto';
 import { invalidateAvailabilityCache } from '@/lib/services/availability';
 import { validateBookingSubmission } from '@/lib/booking/validateBookingSubmission';
 import { withSerializableRetry } from '@/lib/utils/transaction-retry';
+import { checkBufferConflict } from '@/lib/booking/checkBufferConflict';
 import { resolveTimezone, timezoneFromState, localDateTimeToUTC } from '@/lib/utils/timezone';
 
 // P0-2 FIX: Define constant here (was missing Ã¢â‚¬â€ caused key.length > undefined to always be false)
@@ -1039,24 +1040,14 @@ export async function POST(req: NextRequest) {
         () => prisma.$transaction(async (tx) => {
         if (startTime && endTime) {
           // Buffer-aware symmetric conflict re-check inside a SERIALIZABLE transaction.
-          const bulkCandidates = await tx.booking.findMany({
-            where: {
-              providerId: resolvedInstructorId,
-              status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
-              AND: [
-                { endTime:   { gt: new Date(startTime.getTime() - bulkGapMinutes * 60_000) } },
-                { startTime: { lt: new Date(endTime.getTime()   + bulkGapMinutes * 60_000) } },
-              ],
-            },
-            select: { id: true, startTime: true, endTime: true },
+          const bulkConflict = await checkBufferConflict(tx, {
+            providerId:          resolvedInstructorId,
+            startTime,
+            endTime,
+            effectiveGapMinutes: bulkGapMinutes,
           })
-          for (const b of bulkCandidates) {
-            if (!b.startTime || !b.endTime) continue
-            const bufferedEnd   = new Date(b.endTime.getTime()   + bulkGapMinutes * 60_000)
-            const bufferedStart = new Date(b.startTime.getTime() - bulkGapMinutes * 60_000)
-            if (startTime < bufferedEnd && endTime > bufferedStart) {
-              throw new Error('SLOT_TAKEN')
-            }
+          if (bulkConflict) {
+            throw new Error('SLOT_TAKEN')
           }
 
           // PAY-H-04 Layer 1: Delete expired rows overlapping this interval before
@@ -1083,12 +1074,10 @@ export async function POST(req: NextRequest) {
             where: {
               providerId: resolvedInstructorId,
               expiresAt: { gt: now },
-              // Exclude the user's own reservation — expiry is a hold-release mechanism,
-              // not a booking eligibility gate. The slot may still be free.
               ...(callerSessionId ? { NOT: { sessionId: callerSessionId } } : {}),
               AND: [
-                { startTime: { lt: endTime } },
-                { endTime:   { gt: startTime } },
+                { startTime: { lt: new Date(endTime.getTime()   + bulkGapMinutes * 60_000) } },
+                { endTime:   { gt: new Date(startTime.getTime() - bulkGapMinutes * 60_000) } },
               ],
             },
           });

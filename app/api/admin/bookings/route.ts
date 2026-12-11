@@ -11,6 +11,7 @@ import { validateStateTransition } from '@/lib/services/booking-state-machine';
 import { checkProviderEligible } from '@/lib/booking/checkProviderEligible';
 import { computeWalletBalanceDecimal } from '@/lib/services/wallet-booking';
 import { withSerializableRetry } from '@/lib/utils/transaction-retry';
+import { checkBufferConflict } from '@/lib/booking/checkBufferConflict';
 import { recordBookingPayment } from '@/lib/services/ledger-operations';
 import { Prisma } from '@prisma/client';
 
@@ -262,18 +263,22 @@ export async function POST(req: NextRequest) {
     // conflict check, booking create, wallet debit, and audit all atomic.
     const booking = await withSerializableRetry(
       () => prisma.$transaction(async (tx) => {
-        // BV-11-B: slot conflict check inside the transaction (TOCTOU-safe)
-        const slotConflict = await tx.booking.findFirst({
-          where: {
-            providerId,
-            status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
-            OR: [
-              { startTime: { lte: newStart }, endTime: { gt: newStart } },
-              { startTime: { lt: newEnd }, endTime: { gte: newEnd } },
-              { startTime: { gte: newStart }, endTime: { lte: newEnd } },
-            ],
-          },
-          select: { id: true },
+        // BV-11-B: buffer-aware slot conflict check inside the transaction (TOCTOU-safe).
+        // Admin bookings occupy real instructor time — the provider's configured
+        // buffer gap applies exactly as it does for client-initiated bookings.
+        const adminGapProv = await tx.provider.findUnique({
+          where: { id: providerId },
+          select: { bookingBufferMinutes: true, enableTravelTime: true, travelTimeMinutes: true },
+        });
+        const adminGapMinutes = Math.max(
+          adminGapProv?.bookingBufferMinutes ?? 0,
+          adminGapProv?.enableTravelTime ? (adminGapProv.travelTimeMinutes ?? 0) : 0,
+        );
+        const slotConflict = await checkBufferConflict(tx, {
+          providerId,
+          startTime: newStart,
+          endTime: newEnd,
+          effectiveGapMinutes: adminGapMinutes,
         });
         if (slotConflict) {
           throw Object.assign(new Error('SLOT_CONFLICT'), {

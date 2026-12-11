@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { localDateTimeToUTC, resolveTimezone, timezoneFromState, DEFAULT_TIMEZONE } from '@/lib/utils/timezone';
+import { checkBufferConflict } from '@/lib/booking/checkBufferConflict';
 import { z } from 'zod';
 
 export const dynamic = 'force-dynamic';
@@ -84,17 +85,19 @@ async function isSlotAvailable(
     },
   });
 
-  // Check if another session has an active reservation overlapping this slot.
-  // SlotReservation holds represent the exact slot interval — no buffer expansion
-  // needed here (the client's hold is for the slot they intend to book).
+  // Check if another session has an active reservation within the buffer
+  // clearance of this slot. The window is widened symmetrically by the
+  // provider's gap so two customers cannot hold slots that sit closer than
+  // the required buffer (e.g. 09:00–10:00 and 10:10–11:10 with a 15-min
+  // buffer — both holds cannot coexist).
   const existingReservation = await prisma.slotReservation.findFirst({
     where: {
       providerId,
       sessionId: { not: sessionId },
       expiresAt: { gt: now },
       AND: [
-        { startTime: { lt: endDateTime } },
-        { endTime: { gt: startDateTime } }
+        { startTime: { lt: new Date(endDateTime.getTime()   + effectiveGapMinutes * 60_000) } },
+        { endTime:   { gt: new Date(startDateTime.getTime() - effectiveGapMinutes * 60_000) } },
       ]
     }
   });
@@ -103,37 +106,17 @@ async function isSlotAvailable(
     return { available: false, reason: 'Slot is temporarily reserved by another user' };
   }
 
-  // Symmetric buffer-aware booking conflict check.
-  //
-  // A conflict exists when the gap between the proposed slot and any existing
-  // booking is less than effectiveGapMinutes in either direction:
-  //
-  //   gap_after_existing  = newStart - existingEnd    (existing is BEFORE new)
-  //   gap_before_existing = existingStart - newEnd    (existing is AFTER new)
-  //
-  // Conflict condition: gap_after < gap OR gap_before < gap
-  //   ⟺ newStart < existingEnd + gap  AND  newEnd > existingStart - gap
-  //
-  // DB query fetches the widened candidate window; app code verifies the exact gap.
-  const candidateBookings = await prisma.booking.findMany({
-    where: {
-      providerId,
-      status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
-      AND: [
-        { endTime:   { gt: new Date(startDateTime.getTime() - effectiveGapMinutes * 60_000) } },
-        { startTime: { lt: new Date(endDateTime.getTime()   + effectiveGapMinutes * 60_000) } },
-      ],
-    },
-    select: { startTime: true, endTime: true },
-  });
+  // Buffer-aware booking conflict check — shared helper keeps the symmetric
+  // gap rule identical to every booking-writer route.
+  const bookingConflict = await checkBufferConflict(prisma, {
+    providerId,
+    startTime:           startDateTime,
+    endTime:             endDateTime,
+    effectiveGapMinutes,
+  })
 
-  for (const booking of candidateBookings) {
-    if (!booking.startTime || !booking.endTime) continue;
-    const bufferedEnd   = new Date(booking.endTime.getTime()   + effectiveGapMinutes * 60_000);
-    const bufferedStart = new Date(booking.startTime.getTime() - effectiveGapMinutes * 60_000);
-    if (startDateTime < bufferedEnd && endDateTime > bufferedStart) {
-      return { available: false, reason: 'Slot falls within the required buffer gap around an existing booking' };
-    }
+  if (bookingConflict) {
+    return { available: false, reason: 'Slot falls within the required buffer gap around an existing booking' };
   }
 
   return { available: true };

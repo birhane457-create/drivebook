@@ -7,6 +7,7 @@ import { googleCalendarService } from '@/lib/services/googleCalendar'
 import { calculateTravelTimeToNextBooking } from '@/lib/services/travelTime'
 import { paymentService } from '@/lib/services/payment'
 import { withSerializableRetry } from '@/lib/utils/transaction-retry'
+import { checkBufferConflict } from '@/lib/booking/checkBufferConflict'
 import { z } from 'zod'
 import bcrypt from 'bcryptjs'
 import { bookingRateLimit, publicBookingIpRateLimit, checkRateLimitStrict } from '@/lib/ratelimit'
@@ -265,25 +266,15 @@ export async function POST(req: NextRequest) {
           //
           // Symmetric gap: conflict if gap between new slot and ANY existing booking
           // is less than txGapMinutes in either direction.
-          const candidatesInTx = await tx.booking.findMany({
-            where: {
-              providerId: data.providerId,
-              status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
-              AND: [
-                { endTime:   { gt: new Date(startTime.getTime() - txGapMinutes * 60_000) } },
-                { startTime: { lt: new Date(endTime.getTime()   + txGapMinutes * 60_000) } },
-              ],
-            },
-            select: { id: true, startTime: true, endTime: true },
+          const candidatesInTx = await checkBufferConflict(tx, {
+            providerId:          data.providerId,
+            startTime,
+            endTime,
+            effectiveGapMinutes: txGapMinutes,
           })
 
-          for (const b of candidatesInTx) {
-            if (!b.startTime || !b.endTime) continue
-            const bufferedEnd   = new Date(b.endTime.getTime()   + txGapMinutes * 60_000)
-            const bufferedStart = new Date(b.startTime.getTime() - txGapMinutes * 60_000)
-            if (startTime < bufferedEnd && endTime > bufferedStart) {
-              throw Object.assign(new Error('SLOT_UNAVAILABLE'), { code: 'SLOT_UNAVAILABLE' })
-            }
+          if (candidatesInTx) {
+            throw Object.assign(new Error('SLOT_UNAVAILABLE'), { code: 'SLOT_UNAVAILABLE' })
           }
 
           const newBooking = await tx.booking.create({

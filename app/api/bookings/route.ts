@@ -26,6 +26,14 @@ import { getProviderBookingsSender } from '@/lib/email/senders'
 import { DEFAULT_TIMEZONE, resolveTimezone, timezoneFromState } from '@/lib/utils/timezone'
 import type { Prisma } from '@prisma/client'
 import { withSerializableRetry } from '@/lib/utils/transaction-retry'
+import { checkBufferConflict } from '@/lib/booking/checkBufferConflict'
+
+// Helper: provider effective gap (prep buffer vs travel time — max of the two)
+function effectiveGapOf(p: { bookingBufferMinutes?: number | null; enableTravelTime?: boolean | null; travelTimeMinutes?: number | null } | null | undefined): number {
+  const buf = p?.bookingBufferMinutes ?? 0
+  const tra = p?.enableTravelTime ? (p.travelTimeMinutes ?? 0) : 0
+  return Math.max(buf, tra)
+}
 
 // Helper: safely convert Prisma Decimal to JS number
 const toNumber = (val: any): number => {
@@ -295,6 +303,9 @@ export async function POST(req: NextRequest) {
         hourlyRate: true,
         timezone: true,
         state: true,
+        bookingBufferMinutes: true,
+        enableTravelTime: true,
+        travelTimeMinutes: true,
         user: { select: { email: true } },
       },
     })
@@ -367,18 +378,12 @@ export async function POST(req: NextRequest) {
       try {
         pendingBooking = await withSerializableRetry(
           () => prisma.$transaction(async (tx) => {
-          // Authoritative slot conflict check (lte/gt covers all overlap cases)
-          const slotConflict = await tx.booking.findFirst({
-            where: {
-              providerId: providerId,
-              status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
-              OR: [
-                { startTime: { lte: newStart }, endTime: { gt: newStart } },
-                { startTime: { lt: newEnd }, endTime: { gte: newEnd } },
-                { startTime: { gte: newStart }, endTime: { lte: newEnd } },
-              ],
-            },
-            select: { id: true },
+          // Authoritative buffer-aware slot conflict check (symmetric gap rule)
+          const slotConflict = await checkBufferConflict(tx, {
+            providerId:          providerId,
+            startTime:           newStart,
+            endTime:             newEnd,
+            effectiveGapMinutes: effectiveGapOf(instructor),
           })
           if (slotConflict) throw new Error('SLOT_CONFLICT')
 
@@ -584,18 +589,12 @@ export async function POST(req: NextRequest) {
         const txBalance = toNumber(balanceAgg._sum.amount) - toNumber(debitAgg._sum.amount)
         if (txBalance < lessonPrice) throw new Error('INSUFFICIENT_BALANCE')
 
-        // -- Definitive slot conflict check inside transaction (prevents TOCTOU race) --
-        const slotConflict = await tx.booking.findFirst({
-          where: {
-            providerId: providerId,
-            status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
-            OR: [
-              { startTime: { lte: newStart }, endTime: { gt: newStart } },
-              { startTime: { lt: newEnd }, endTime: { gte: newEnd } },
-              { startTime: { gte: newStart }, endTime: { lte: newEnd } },
-            ],
-          },
-          select: { id: true },
+        // -- Definitive buffer-aware slot conflict check inside transaction --
+        const slotConflict = await checkBufferConflict(tx, {
+          providerId:          providerId,
+          startTime:           newStart,
+          endTime:             newEnd,
+          effectiveGapMinutes: effectiveGapOf(instructor),
         })
         if (slotConflict) throw new Error('SLOT_TAKEN')
 

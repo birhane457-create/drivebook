@@ -27,6 +27,7 @@
 import { Prisma, PrismaClient } from '@prisma/client'
 import { createHash } from 'crypto'
 import { withSerializableRetry } from '@/lib/utils/transaction-retry'
+import { checkBufferConflict } from '@/lib/booking/checkBufferConflict'
 import { formatLocalTime, getLocalDateKey, localDateTimeToUTC, resolveTimezone } from '@/lib/utils/timezone'
 import { z } from 'zod'
 
@@ -353,6 +354,22 @@ export async function executeWalletBookingTransaction(
             )
           }
 
+          // ── Provider buffer gaps for all items (read once inside the tx) ──
+          const uniqueProviderIds = Array.from(new Set(items.map(i => i.providerId)))
+          const gapProvRows = await tx.provider.findMany({
+            where: { id: { in: uniqueProviderIds } },
+            select: { id: true, bookingBufferMinutes: true, enableTravelTime: true, travelTimeMinutes: true },
+          })
+          const gapByProvider = new Map(
+            gapProvRows.map((p: any) => [
+              p.id,
+              Math.max(
+                p.bookingBufferMinutes ?? 0,
+                p.enableTravelTime ? (p.travelTimeMinutes ?? 0) : 0,
+              ),
+            ]),
+          )
+
           // ── Create bookings ───────────────────────────────────────────────
           const created: WalletBookingCreated[] = []
           const createdPda: WalletPdaBookingCreated[] = []
@@ -360,6 +377,7 @@ export async function executeWalletBookingTransaction(
           for (let i = 0; i < items.length; i++) {
             const item = items[i]
             const commission = commissions[i]
+            const itemGapMinutes = gapByProvider.get(item.providerId) ?? 0
 
             // CP-05 FIX: convert submitted local time using instructor timezone
             const startTime = localDateTimeToUTC(item.date, item.time, item.timezone)
@@ -372,18 +390,14 @@ export async function executeWalletBookingTransaction(
               )
             }
 
-            // Slot conflict check inside transaction (TOCTOU-safe)
-            const conflict = await tx.booking.findFirst({
-              where: {
-                providerId: item.providerId,
-                status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
-                OR: [
-                  { startTime: { lte: startTime }, endTime: { gt: startTime } },
-                  { startTime: { lt: endTime }, endTime: { gte: endTime } },
-                  { startTime: { gte: startTime }, endTime: { lte: endTime } },
-                ],
-              },
-              select: { id: true },
+            // Buffer-aware slot conflict check inside transaction (TOCTOU-safe).
+            // Symmetric gap rule: keep at least itemGapMinutes clearance from
+            // every existing booking on both sides.
+            const conflict = await checkBufferConflict(tx, {
+              providerId:          item.providerId,
+              startTime,
+              endTime,
+              effectiveGapMinutes: itemGapMinutes,
             })
             if (conflict) {
               throw new Error(
@@ -393,15 +407,15 @@ export async function executeWalletBookingTransaction(
 
             // Active SlotReservation check — prevents taking a slot another
             // customer is currently holding (10-min hold from public bulk).
-            // The public bulk route creates these holds; the wallet path must
-            // honour them to prevent the two channels from double-booking.
+            // Widened symmetrically by the provider's buffer gap so a hold that
+            // sits within the required clearance of this booking is also rejected.
             const reservationConflict = await tx.slotReservation.findFirst({
               where: {
                 providerId: item.providerId,
                 expiresAt: { gt: nowInner },
                 AND: [
-                  { startTime: { lt: endTime } },
-                  { endTime: { gt: startTime } },
+                  { startTime: { lt: new Date(endTime.getTime()   + itemGapMinutes * 60_000) } },
+                  { endTime:   { gt: new Date(startTime.getTime() - itemGapMinutes * 60_000) } },
                 ],
               },
               select: { id: true, sessionId: true },
