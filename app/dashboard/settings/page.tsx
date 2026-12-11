@@ -715,74 +715,121 @@ export default function SettingsPage() {
                     )}
                   </div>
 
-                  {/* Buffer Time */}
+                  {/* Gap Between Bookings — 3-mode selector */}
                   <div>
-                    <label className="block text-sm font-medium mb-3">Buffer Between Bookings</label>
-                    <div className="flex flex-col sm:flex-row gap-3">
-                      {[10, 15, 20].map((minutes) => (
-                        <label key={minutes} className="flex items-center gap-2 cursor-pointer">
+                    <label className="block text-sm font-medium mb-1">Gap Between Bookings</label>
+                    <p className="text-xs text-muted-foreground mb-3">
+                      Controls how soon the next booking can start after the previous one ends.
+                    </p>
+
+                    {/* Mode cards */}
+                    <div className="grid sm:grid-cols-3 gap-3 mb-4">
+                      {/* Mode 1 — No gap */}
+                      <label className={`cursor-pointer rounded-xl border p-3 transition-colors ${
+                        !formData.enableTravelTime && formData.bookingBufferMinutes === 0
+                          ? 'border-primary bg-primary/5'
+                          : 'border-border hover:border-border/80'
+                      }`}>
+                        <input type="radio" className="sr-only" name="gapMode"
+                          checked={!formData.enableTravelTime && formData.bookingBufferMinutes === 0}
+                          onChange={() => setFormData(prev => ({
+                            ...prev,
+                            bookingBufferMinutes: 0,
+                            enableTravelTime: false,
+                          }))}
+                        />
+                        <p className="text-sm font-semibold text-foreground">No gap</p>
+                        <p className="text-xs text-muted-foreground mt-0.5">Back-to-back bookings. Best for fixed-location services (clinic, studio, salon).</p>
+                      </label>
+
+                      {/* Mode 2 — Fixed break */}
+                      <label className={`cursor-pointer rounded-xl border p-3 transition-colors ${
+                        !formData.enableTravelTime && formData.bookingBufferMinutes > 0
+                          ? 'border-primary bg-primary/5'
+                          : 'border-border hover:border-border/80'
+                      }`}>
+                        <input type="radio" className="sr-only" name="gapMode"
+                          checked={!formData.enableTravelTime && formData.bookingBufferMinutes > 0}
+                          onChange={() => setFormData(prev => ({
+                            ...prev,
+                            bookingBufferMinutes: prev.bookingBufferMinutes > 0 ? prev.bookingBufferMinutes : 15,
+                            enableTravelTime: false,
+                          }))}
+                        />
+                        <p className="text-sm font-semibold text-foreground">Fixed break</p>
+                        <p className="text-xs text-muted-foreground mt-0.5">Set prep or rest time between every booking.</p>
+                      </label>
+
+                      {/* Mode 3 — Travel + prep */}
+                      <label className={`cursor-pointer rounded-xl border p-3 transition-colors ${
+                        formData.enableTravelTime
+                          ? 'border-primary bg-primary/5'
+                          : 'border-border hover:border-border/80'
+                      }`}>
+                        <input type="radio" className="sr-only" name="gapMode"
+                          checked={formData.enableTravelTime}
+                          onChange={() => setFormData(prev => ({
+                            ...prev,
+                            bookingBufferMinutes: prev.bookingBufferMinutes > 0 ? prev.bookingBufferMinutes : 10,
+                            enableTravelTime: true,
+                          }))}
+                        />
+                        <p className="text-sm font-semibold text-foreground">Travel + prep</p>
+                        <p className="text-xs text-muted-foreground mt-0.5">Fixed prep time, plus travel time to the next location. For mobile services.</p>
+                      </label>
+                    </div>
+
+                    {/* Fixed break — minute input */}
+                    {!formData.enableTravelTime && formData.bookingBufferMinutes > 0 && (
+                      <div className="flex items-center gap-3 mb-3">
+                        <label className="text-sm text-muted-foreground w-28 shrink-0">Break length</label>
+                        <input
+                          type="number"
+                          value={formData.bookingBufferMinutes}
+                          onChange={(e) => setFormData(prev => ({
+                            ...prev,
+                            bookingBufferMinutes: Math.max(5, Math.min(60, parseInt(e.target.value) || 15)),
+                          }))}
+                          min="5" max="60" step="5"
+                          className="w-20 px-3 py-1.5 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-primary/50 text-sm"
+                        />
+                        <span className="text-sm text-muted-foreground">minutes</span>
+                      </div>
+                    )}
+
+                    {/* Travel + prep — both inputs */}
+                    {formData.enableTravelTime && (
+                      <div className="space-y-2 mb-3 pl-1">
+                        <div className="flex items-center gap-3">
+                          <label className="text-sm text-muted-foreground w-28 shrink-0">Prep time</label>
                           <input
-                            type="radio"
-                            name="bookingBuffer"
-                            value={minutes}
-                            checked={formData.bookingBufferMinutes === minutes}
+                            type="number"
+                            value={formData.bookingBufferMinutes}
                             onChange={(e) => setFormData(prev => ({
                               ...prev,
-                              bookingBufferMinutes: parseInt(e.target.value)
+                              bookingBufferMinutes: Math.max(0, Math.min(60, parseInt(e.target.value) || 0)),
                             }))}
-                            className="w-4 h-4 text-primary focus:ring-2 focus:ring-primary/50"
+                            min="0" max="60" step="5"
+                            className="w-20 px-3 py-1.5 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-primary/50 text-sm"
                           />
-                          <span className="text-sm">{minutes} minutes</span>
-                        </label>
-                      ))}
-                    </div>
-                    <p className="text-xs text-muted-foreground mt-2">
-                      Time for rest, paperwork, and preparation between {customersLowercase} (always applied)
-                    </p>
-                  </div>
-
-                  {/* Travel Time */}
-                  <div>
-                    <label className="flex items-center gap-2 cursor-pointer mb-3">
-                      <input
-                        type="checkbox"
-                        checked={formData.enableTravelTime}
-                        onChange={(e) => setFormData(prev => ({
-                          ...prev,
-                          enableTravelTime: e.target.checked
-                        }))}
-                        className="w-4 h-4 text-primary rounded focus:ring-2 focus:ring-primary/50"
-                      />
-                      <span className="text-sm font-medium">Add travel time between bookings</span>
-                    </label>
-                    
-                    {formData.enableTravelTime && (
-                      <div className="ml-6 space-y-2">
+                          <span className="text-sm text-muted-foreground">minutes</span>
+                        </div>
                         <div className="flex items-center gap-3">
-                          <label className="text-sm">Travel time (minutes):</label>
+                          <label className="text-sm text-muted-foreground w-28 shrink-0">Travel time</label>
                           <input
                             type="number"
                             value={formData.travelTimeMinutes}
                             onChange={(e) => setFormData(prev => ({
                               ...prev,
-                              travelTimeMinutes: parseInt(e.target.value) || 10
+                              travelTimeMinutes: Math.max(5, Math.min(90, parseInt(e.target.value) || 15)),
                             }))}
-                            min="5"
-                            max="60"
-                            className="w-20 px-3 py-2 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-primary/50"
+                            min="5" max="90" step="5"
+                            className="w-20 px-3 py-1.5 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-primary/50 text-sm"
                           />
-                          <span className="text-sm text-foreground">minutes</span>
+                          <span className="text-sm text-muted-foreground">minutes</span>
                         </div>
-                        <p className="text-xs text-muted-foreground">
-                          Additional time on top of buffer for traveling to next {customer.toLowerCase()}'s location
-                        </p>
+                        <p className="text-xs text-muted-foreground">Total gap = prep + travel time</p>
                       </div>
-                    )}
-                    
-                    {!formData.enableTravelTime && (
-                      <p className="text-xs text-muted-foreground ml-6">
-                        Only buffer time will be applied between bookings
-                      </p>
                     )}
                   </div>
 
@@ -790,24 +837,24 @@ export default function SettingsPage() {
                   <div className="bg-background border border-border rounded-lg p-4">
                     <h4 className="text-sm font-semibold text-foreground mb-2">📅 Schedule Example:</h4>
                     <div className="text-xs text-muted-foreground space-y-1">
-                      <p>
-                        <strong>{isDriving ? 'Lesson' : 'Booking'}:</strong> 1 hour (9:00-10:00)
-                      </p>
-                      <p>
-                        <strong>Buffer:</strong> {formData.bookingBufferMinutes} minutes (10:00-10:{formData.bookingBufferMinutes.toString().padStart(2, '0')})
-                      </p>
+                      <p><strong>{isDriving ? 'Lesson' : 'Booking'}:</strong> 1 hour (9:00–10:00)</p>
+                      {formData.bookingBufferMinutes > 0 && (
+                        <p><strong>Prep break:</strong> {formData.bookingBufferMinutes} min (10:00–10:{formData.bookingBufferMinutes.toString().padStart(2, '0')})</p>
+                      )}
                       {formData.enableTravelTime && (
-                        <p>
-                          <strong>Travel:</strong> {formData.travelTimeMinutes} minutes (10:{formData.bookingBufferMinutes.toString().padStart(2, '0')}-10:{(formData.bookingBufferMinutes + formData.travelTimeMinutes).toString().padStart(2, '0')})
-                        </p>
+                        <p><strong>Travel:</strong> {formData.travelTimeMinutes} min (10:{formData.bookingBufferMinutes.toString().padStart(2, '0')}–10:{(formData.bookingBufferMinutes + formData.travelTimeMinutes).toString().padStart(2, '0')})</p>
                       )}
                       <p className="pt-2 border-t border-border mt-2">
-                        <strong>Total blocked:</strong> {60 + formData.bookingBufferMinutes + (formData.enableTravelTime ? formData.travelTimeMinutes : 0)} minutes
-                      </p>
-                      <p>
-                        <strong>Next available:</strong> {formData.enableTravelTime 
-                          ? `10:${(formData.bookingBufferMinutes + formData.travelTimeMinutes).toString().padStart(2, '0')}`
-                          : `10:${formData.bookingBufferMinutes.toString().padStart(2, '0')}`
+                        {formData.bookingBufferMinutes === 0 && !formData.enableTravelTime
+                          ? <><strong>No gap</strong> — next booking can start at 10:00</>
+                          : <><strong>Next available:</strong> {
+                              (() => {
+                                const total = formData.bookingBufferMinutes + (formData.enableTravelTime ? formData.travelTimeMinutes : 0)
+                                const h = Math.floor(10 + total / 60)
+                                const m = total % 60
+                                return `${h}:${m.toString().padStart(2, '0')}`
+                              })()
+                            }</>
                         }
                       </p>
                     </div>

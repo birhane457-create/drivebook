@@ -35,9 +35,9 @@ const settingsSchema = z.object({
   insuranceNumber: z.string().optional().nullable(),
   // New booking slot configuration fields
   allowedDurations: z.array(z.number().min(30).max(180)).min(1).optional(),
-  bookingBufferMinutes: z.number().min(10).max(20).optional(),
+  bookingBufferMinutes: z.number().min(0).max(60).optional(),
   enableTravelTime: z.boolean().optional(),
-  travelTimeMinutes: z.number().min(5).max(60).optional(),
+  travelTimeMinutes: z.number().min(5).max(90).optional(),
   // PDA configs - handled separately, ignored here
   pdaConfigs: z.array(z.any()).optional(),
   // FIX #14: Self-service booking pause toggle

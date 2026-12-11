@@ -269,11 +269,12 @@ export class AvailabilityService {
     }
 
     // 6. Generate all possible slots.
-    // Step size = max(15, effectiveGapMinutes) so the grid is never coarser than
-    // the buffer. With a 15min buffer the step is 15min → 10:15 surfaces correctly.
-    // With a 30min buffer the step is 30min (no finer granularity needed).
-    // Minimum 15min avoids offering 5-min slots which would be noise.
-    const stepMinutes = Math.max(15, effectiveGapMinutes)
+    // Step size respects the buffer setting:
+    //   - No gap (buffer=0, no travel): 15-min grid — back-to-back but still usable
+    //   - Fixed break: max(15, buffer) — grid matches the buffer interval
+    //   - Travel + prep: max(15, buffer + travel) — same logic
+    // The minimum of 15 stops sub-15-minute slots flooding the picker.
+    const stepMinutes = effectiveGapMinutes === 0 ? 15 : Math.max(15, effectiveGapMinutes)
 
     const availableSlots: Date[] = []
 
