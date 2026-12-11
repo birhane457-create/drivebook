@@ -22,15 +22,20 @@
  *
  * Tests:
  *   RB-01  Barrier race: A and B both read first, then both try to insert
- *          → exactly one succeeds, P2034 observed on the loser
- *   RB-02  Same race with submission order reversed
+ *          → exactly one succeeds; loser is P2034 (proves SSI, not app-level conflict)
+ *   RB-02  Same race with submission order reversed; loser is P2034
  *   RB-03  Zero buffer — adjacent holds are both allowed (boundary check)
- *   RB-04  Existing booking in the gap — reservation rejected (booking-vs-hold)
+ *   RB-04  Existing booking in the gap — reservation rejected with BUFFER_CONFLICT
+ *   RB-05  Route source assertion: helper called inside the transaction, in order
+ *   RB-06  Live HTTP sequential test: route enforces gap end-to-end
  */
 
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest'
 import { PrismaClient }                                           from '@prisma/client'
 import { addMinutes }                                             from 'date-fns'
+import { readFileSync }                                           from 'fs'
+import { resolve }                                               from 'path'
+import request                                                    from 'supertest'
 import { withSerializableRetry }                                  from '@/lib/utils/transaction-retry'
 import { checkReservationConflict }                               from '@/lib/booking/checkReservationConflict'
 
@@ -43,8 +48,11 @@ const prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } })
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 
-const TEST_PREFIX = 'res_buf_barrier'
-const BASE_DATE   = new Date('2027-04-10T01:00:00.000Z')  // 09:00 AWST
+const TEST_PREFIX     = 'res_buf_barrier'
+const BASE_DATE       = new Date('2027-04-10T01:00:00.000Z')  // 09:00 AWST
+const TEST_SERVER_URL = process.env.TEST_SERVER_URL || 'http://127.0.0.1:3001'
+const ROUTE_PATH      = resolve(__dirname, '../../app/api/availability/check-and-reserve/route.ts')
+const ROUTE_DATE      = '2027-07-25'
 
 let testProviderId: string
 
@@ -92,15 +100,18 @@ function makeBarrier(n: number) {
 
 // ── Production reservation attempt (uses exported helper) ─────────────────────
 
+type AttemptResult =
+  | { outcome: 'created' }
+  | { outcome: 'rejected'; reason: 'P2034' | 'RESERVATION_CONFLICT' | 'BUFFER_CONFLICT' | 'other'; message: string }
+
 async function attemptReservation(
   start:      Date,
   end:        Date,
   sessionId:  string,
   gapMinutes: number,
   barrier?:   ReturnType<typeof makeBarrier>,
-  maxRetries = 0,  // 0 = expose P2034 immediately (barrier race tests)
-                   // default 2 = allow retry (zero-buffer back-to-back)
-): Promise<'created' | 'rejected'> {
+  maxRetries = 0,
+): Promise<AttemptResult> {
   const expiresAt = addMinutes(new Date(), 10)
   let firstAttempt = true
 
@@ -109,7 +120,7 @@ async function attemptReservation(
       () => prisma.$transaction(async (tx) => {
         const now = new Date()
 
-        // Run the PRODUCTION check — same function as the route
+        // Run the PRODUCTION check (same function the route delegates to).
         await checkReservationConflict(tx, {
           providerId:          testProviderId,
           sessionId,
@@ -119,16 +130,11 @@ async function attemptReservation(
           now,
         })
 
-        // Barrier: on the FIRST attempt only, signal that this transaction
-        // has completed its availability reads, then wait until every racing
-        // transaction has also completed its reads — guaranteeing both
-        // transactions see the empty schedule before either inserts.
+        // Barrier: signal after reads, wait before insert.
+        // Fail closed: reject (not resolve) if peer never signals.
         if (barrier && firstAttempt) {
           firstAttempt = false
           barrier.signal()
-          // Fail closed: if the peer transaction never reaches the barrier,
-          // reject immediately so the test fails rather than silently
-          // degenerating into a sequential test without barrier guarantee.
           await Promise.race([
             barrier.wait(),
             new Promise<never>((_, reject) =>
@@ -142,197 +148,164 @@ async function attemptReservation(
           ])
         }
 
-        // The insert — this is what the race attacks.
         await tx.slotReservation.create({
           data: { providerId: testProviderId, sessionId, startTime: start, endTime: end, expiresAt },
         })
       }, { isolationLevel: 'Serializable' }),
-      {
-        operationName: `res-barrier-${sessionId}`,
-        // maxRetries=0 so the loser immediately surfaces as P2034 for barrier
-        // tests (gap violations must not be retried into success).
-        // For zero-buffer back-to-back: maxRetries=2 lets SSI false-positives
-        // resolve without wrongly counting them as logical conflicts.
-        maxRetries,
-      },
+      { operationName: `res-barrier-${sessionId}`, maxRetries },
     )
-    return 'created'
+    return { outcome: 'created' }
   } catch (err: any) {
-    if (err?.code === 'RESERVATION_CONFLICT' ||
-        err?.code === 'BUFFER_CONFLICT'      ||
-        err?.code === 'P2034') {
-      return 'rejected'
-    }
-    throw err
+    if (err?.code === 'P2034')                return { outcome: 'rejected', reason: 'P2034',                message: err.message ?? '' }
+    if (err?.code === 'RESERVATION_CONFLICT') return { outcome: 'rejected', reason: 'RESERVATION_CONFLICT', message: err.message ?? '' }
+    if (err?.code === 'BUFFER_CONFLICT')      return { outcome: 'rejected', reason: 'BUFFER_CONFLICT',      message: err.message ?? '' }
+    return { outcome: 'rejected', reason: 'other', message: err?.message ?? String(err) }
   }
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
+// ── Barrier race tests ────────────────────────────────────────────────────────
 
 describe('Barrier-synchronised reservation buffer race', () => {
 
-  it('RB-01 — barrier race: both read first, then both insert; exactly one succeeds', async () => {
+  it('RB-01 — barrier race: both read first, then both insert; loser is P2034', async () => {
     const barrier = makeBarrier(2)
 
     const [rA, rB] = await Promise.all([
-      attemptReservation(
-        BASE_DATE, addMinutes(BASE_DATE, 60),
-        'RB01-sessA', 15, barrier,
-      ),
-      attemptReservation(
-        addMinutes(BASE_DATE, 70), addMinutes(BASE_DATE, 130),
-        'RB01-sessB', 15, barrier,
-      ),
+      attemptReservation(BASE_DATE,                      addMinutes(BASE_DATE, 60),  'RB01-sessA', 15, barrier),
+      attemptReservation(addMinutes(BASE_DATE, 70), addMinutes(BASE_DATE, 130), 'RB01-sessB', 15, barrier),
     ])
 
-    // Exactly one wins; the other is rejected.
-    expect([rA, rB].filter(r => r === 'created')).toHaveLength(1)
-    expect([rA, rB].filter(r => r === 'rejected')).toHaveLength(1)
+    const winner = [rA, rB].find(r => r.outcome === 'created')
+    const loser  = [rA, rB].find(r => r.outcome === 'rejected')
 
-    // Only one reservation row exists in the database.
-    const rows = await prisma.slotReservation.findMany({
-      where: { providerId: testProviderId },
-    })
+    expect(winner).toBeDefined()
+    expect(loser).toBeDefined()
+    // The loser MUST be P2034 — proving PostgreSQL's SSI detected the
+    // concurrent write conflict. An application-level RESERVATION_CONFLICT
+    // could only fire if the reads were NOT simultaneous (sequential race).
+    expect(loser!.reason).toBe('P2034')
+
+    const rows = await prisma.slotReservation.findMany({ where: { providerId: testProviderId } })
     expect(rows).toHaveLength(1)
   })
 
-  it('RB-02 — same race with submission order reversed; exactly one succeeds', async () => {
+  it('RB-02 — submission order reversed; loser is still P2034', async () => {
     const barrier = makeBarrier(2)
 
     const [rB, rA] = await Promise.all([
-      attemptReservation(
-        addMinutes(BASE_DATE, 70), addMinutes(BASE_DATE, 130),
-        'RB02-sessB', 15, barrier,
-      ),
-      attemptReservation(
-        BASE_DATE, addMinutes(BASE_DATE, 60),
-        'RB02-sessA', 15, barrier,
-      ),
+      attemptReservation(addMinutes(BASE_DATE, 70), addMinutes(BASE_DATE, 130), 'RB02-sessB', 15, barrier),
+      attemptReservation(BASE_DATE,                      addMinutes(BASE_DATE, 60),  'RB02-sessA', 15, barrier),
     ])
 
-    expect([rA, rB].filter(r => r === 'created')).toHaveLength(1)
-    expect([rA, rB].filter(r => r === 'rejected')).toHaveLength(1)
+    const winner = [rA, rB].find(r => r.outcome === 'created')
+    const loser  = [rA, rB].find(r => r.outcome === 'rejected')
 
-    const rows = await prisma.slotReservation.findMany({
-      where: { providerId: testProviderId },
-    })
+    expect(winner).toBeDefined()
+    expect(loser).toBeDefined()
+    expect(loser!.reason).toBe('P2034')
+
+    const rows = await prisma.slotReservation.findMany({ where: { providerId: testProviderId } })
     expect(rows).toHaveLength(1)
   })
 
-  it('RB-03 — zero buffer allows both adjacent holds (back-to-back boundary)', async () => {
-    // A: 09:00–10:00   B: 10:00–11:00   gap=0   both must succeed.
-    // We do NOT use the barrier here (no forced race) because zero-buffer
-    // adjacent holds are always logically compatible — if P2034 fires
-    // from SSI (a table-level read-set conflict, not a logical one), the
-    // retry resolves it. maxRetries uses the default (2) so both succeed.
+  it('RB-03 — zero buffer allows both adjacent holds (SSI false-positive resolved by retry)', async () => {
+    // A: 09:00–10:00   B: 10:00–11:00   gap=0 — both must succeed.
+    // No barrier: adjacent non-conflicting holds may trigger SSI at the
+    // table-page level; maxRetries=2 lets the retry resolve without
+    // treating the SSI false-positive as a logical conflict.
     const [rA, rB] = await Promise.all([
-      attemptReservation(
-        BASE_DATE, addMinutes(BASE_DATE, 60),
-        'RB03-sessA', 0,
-        undefined, 2,  // allow retry — SSI false-positive for non-conflicting slots
-      ),
-      attemptReservation(
-        addMinutes(BASE_DATE, 60), addMinutes(BASE_DATE, 120),
-        'RB03-sessB', 0,
-        undefined, 2,
-      ),
+      attemptReservation(BASE_DATE,                     addMinutes(BASE_DATE, 60),  'RB03-sessA', 0, undefined, 2),
+      attemptReservation(addMinutes(BASE_DATE, 60), addMinutes(BASE_DATE, 120), 'RB03-sessB', 0, undefined, 2),
     ])
 
-    expect(rA).toBe('created')
-    expect(rB).toBe('created')
+    expect(rA.outcome).toBe('created')
+    expect(rB.outcome).toBe('created')
 
-    const rows = await prisma.slotReservation.findMany({
-      where: { providerId: testProviderId },
-    })
+    const rows = await prisma.slotReservation.findMany({ where: { providerId: testProviderId } })
     expect(rows).toHaveLength(2)
   })
 
-  it('RB-04 — existing booking in the gap blocks the reservation (booking-vs-hold check)', async () => {
-    // Seed a confirmed booking at 09:00–10:00
+  it('RB-04 — existing booking in the gap blocks reservation with BUFFER_CONFLICT', async () => {
     await prisma.booking.create({
       data: {
-        providerId:     testProviderId,
-        status:         'CONFIRMED',
-        startTime:      BASE_DATE,
-        endTime:        addMinutes(BASE_DATE, 60),
-        duration:       60,
-        price:          60,
-        commissionRate: 0.12,
-        providerPayout: 52.80,
-        customerName:   'Existing',
+        providerId: testProviderId, status: 'CONFIRMED',
+        startTime: BASE_DATE, endTime: addMinutes(BASE_DATE, 60),
+        duration: 60, price: 60, commissionRate: 0.12, providerPayout: 52.80,
+        customerName: 'Existing',
       } as any,
     })
 
-    // A hold at 10:10–11:10 (gap = 10 min < 15 min buffer) must be rejected.
+    // A hold at 10:10 (gap 10 min < 15 min buffer) — must be rejected
     const result = await attemptReservation(
-      addMinutes(BASE_DATE, 70), addMinutes(BASE_DATE, 130),
-      'RB04-sess', 15,
+      addMinutes(BASE_DATE, 70), addMinutes(BASE_DATE, 130), 'RB04-sess', 15,
     )
-    expect(result).toBe('rejected')
 
-    const rows = await prisma.slotReservation.findMany({
-      where: { providerId: testProviderId },
-    })
+    expect(result.outcome).toBe('rejected')
+    // This is a logical conflict, not a race — the error code confirms it.
+    expect((result as any).reason).toBe('BUFFER_CONFLICT')
+
+    const rows = await prisma.slotReservation.findMany({ where: { providerId: testProviderId } })
     expect(rows).toHaveLength(0)
   })
 
 })
 
-// ── RB-05/06: Route-level wiring regression ───────────────────────────────
-//
-// The barrier tests (RB-01..04) call the production helper directly and prove
-// the concurrency invariant. These tests additionally verify that the actual
-// HTTP route is wired to that helper.
-//
-// Two complementary approaches:
-//   RB-05  Source-level assertion: the route file imports checkReservationConflict
-//          and calls it inside a withSerializableRetry-wrapped transaction.
-//          If the route is refactored to bypass the helper, this test fails.
-//
-//   RB-06  Live HTTP sequential near-gap test against the running dev server
-//          (mirror of B7 from payh04b) — proves the route actually enforces
-//          the gap rule end-to-end.
-
-import { readFileSync } from 'fs'
-import { resolve }      from 'path'
-import request          from 'supertest'
-
-const TEST_SERVER_URL = process.env.TEST_SERVER_URL || 'http://127.0.0.1:3001'
-const ROUTE_PATH = resolve(__dirname, '../../app/api/availability/check-and-reserve/route.ts')
-const ROUTE_DATE = '2027-07-25'
+// ── Route-wiring verification ─────────────────────────────────────────────────
 
 describe('RB-05/06: Route-level wiring verification', () => {
 
-  it('RB-05 — route source imports and calls checkReservationConflict inside a serializable transaction', () => {
+  it('RB-05 — route source: helper is called inside the transaction, in structural order', () => {
     const src = readFileSync(ROUTE_PATH, 'utf8')
 
-    // The helper must be imported
+    // 1. The helper must be imported from the canonical module.
     expect(src).toMatch(/from ['"].*checkReservationConflict['"]/)
 
-    // The insert must be inside a withSerializableRetry call
+    // 2. The retry wrapper and Serializable isolation must be present.
     expect(src).toMatch(/withSerializableRetry/)
-
-    // The transaction must use Serializable isolation
     expect(src).toMatch(/isolationLevel.*Serializable|Serializable.*isolationLevel/)
 
-    // The helper must be called inside the transaction body
-    expect(src).toMatch(/checkReservationConflict\s*\(/)
+    // 3. Structural order: the conflict check must be called AFTER
+    //    withSerializableRetry opens the transaction, and BEFORE the insert.
+    //
+    //    The route uses a thin wrapper (assertSlotReservable) that delegates
+    //    to checkReservationConflict. We verify:
+    //      a. The wrapper itself calls checkReservationConflict (delegation check).
+    //      b. `await assertSlotReservable(` appears after `withSerializableRetry(`
+    //         in the source (order-within-transaction check).
+    //      c. `slotReservation.create(` appears after `await assertSlotReservable(`.
+    //
+    //    This proves the conflict check and insert are inside the same transaction.
+
+    // (a) Wrapper delegates to the production helper
+    expect(src).toMatch(/return checkReservationConflict\s*\(/)
+
+    // (b–c) Call-site ordering
+    const withRetryPos    = src.indexOf('withSerializableRetry(')
+    const conflictCallPos = src.indexOf('await assertSlotReservable(')
+    const insertPos       = src.indexOf('slotReservation.create(')
+
+    expect(withRetryPos).toBeGreaterThan(-1)
+    expect(conflictCallPos).toBeGreaterThan(-1)
+    expect(insertPos).toBeGreaterThan(-1)
+
+    // withSerializableRetry opens before the conflict check call
+    expect(withRetryPos).toBeLessThan(conflictCallPos)
+    // Conflict check call appears before the insert
+    expect(conflictCallPos).toBeLessThan(insertPos)
   })
 
-  it('RB-06 — route enforces buffer gap: sequential holds 10 min apart are blocked (HTTP)', async () => {
-    // Uses a fresh provider created for this single assertion so it doesn't
-    // collide with the in-process tests above.
+  it('RB-06 — live HTTP: route enforces buffer gap; server must share test database', async () => {
+    // Create a provider via the test Prisma client. If the HTTP server uses a
+    // DIFFERENT database, it cannot see this provider and check-and-reserve
+    // will return 500 (not found) on the first request. Any 500 response from
+    // resA therefore serves as an implicit same-database assertion.
     const rUser = await prisma.user.create({
       data: { email: `rb06_${Date.now()}@test.invalid`, password: 'x', role: 'INSTRUCTOR' },
     })
     const rProv = await (prisma.provider.create as any)({
       data: {
-        userId:               rUser.id,
-        name:                 'RB06 Route Provider',
-        phone:                '0400000002',
-        hourlyRate:           60,
-        bookingBufferMinutes: 15,
-        enableTravelTime:     false,
+        userId: rUser.id, name: 'RB06 Route Provider', phone: '0400000002',
+        hourlyRate: 60, bookingBufferMinutes: 15, enableTravelTime: false,
       },
     })
 
@@ -340,13 +313,23 @@ describe('RB-05/06: Route-level wiring verification', () => {
       const sessA = `rb06_sessA_${Date.now()}`
       const sessB = `rb06_sessB_${Date.now()}`
 
-      // A: 09:00–10:00 — must succeed
+      // First hold: 09:00–10:00 — must succeed (200).
+      // A 500 here means the server is not connected to TEST_DATABASE_URL.
       const resA = await request(TEST_SERVER_URL)
         .post('/api/availability/check-and-reserve')
         .send({ providerId: rProv.id, date: ROUTE_DATE, time: '09:00', duration: 60, sessionId: sessA })
+
+      // Guard: if the server returned 500, it cannot see the test provider.
+      if (resA.status === 500) {
+        throw new Error(
+          `RB-06: HTTP server returned 500 — it is likely NOT connected to TEST_DATABASE_URL (${TEST_DB_URL.replace(/:[^@]*@/, ':***@')}). ` +
+          `Start the dev server with the same DATABASE_URL as TEST_DATABASE_URL.`
+        )
+      }
+
       expect(resA.status).toBe(200)
 
-      // B: 10:10–11:10, gap = 10 min < 15-min buffer — must be blocked
+      // Second hold: 10:10–11:10 (gap 10 min < 15 min buffer) — must be blocked (409).
       const resB = await request(TEST_SERVER_URL)
         .post('/api/availability/check-and-reserve')
         .send({ providerId: rProv.id, date: ROUTE_DATE, time: '10:10', duration: 60, sessionId: sessB })
