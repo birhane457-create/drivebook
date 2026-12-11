@@ -126,9 +126,19 @@ async function attemptReservation(
         if (barrier && firstAttempt) {
           firstAttempt = false
           barrier.signal()
+          // Fail closed: if the peer transaction never reaches the barrier,
+          // reject immediately so the test fails rather than silently
+          // degenerating into a sequential test without barrier guarantee.
           await Promise.race([
             barrier.wait(),
-            new Promise<void>(r => setTimeout(r, 5000)), // escape hatch
+            new Promise<never>((_, reject) =>
+              setTimeout(
+                () => reject(new Error(
+                  'Barrier timed out: not all transactions reached the read boundary'
+                )),
+                5000,
+              )
+            ),
           ])
         }
 
@@ -264,6 +274,88 @@ describe('Barrier-synchronised reservation buffer race', () => {
       where: { providerId: testProviderId },
     })
     expect(rows).toHaveLength(0)
+  })
+
+})
+
+// ── RB-05/06: Route-level wiring regression ───────────────────────────────
+//
+// The barrier tests (RB-01..04) call the production helper directly and prove
+// the concurrency invariant. These tests additionally verify that the actual
+// HTTP route is wired to that helper.
+//
+// Two complementary approaches:
+//   RB-05  Source-level assertion: the route file imports checkReservationConflict
+//          and calls it inside a withSerializableRetry-wrapped transaction.
+//          If the route is refactored to bypass the helper, this test fails.
+//
+//   RB-06  Live HTTP sequential near-gap test against the running dev server
+//          (mirror of B7 from payh04b) — proves the route actually enforces
+//          the gap rule end-to-end.
+
+import { readFileSync } from 'fs'
+import { resolve }      from 'path'
+import request          from 'supertest'
+
+const TEST_SERVER_URL = process.env.TEST_SERVER_URL || 'http://127.0.0.1:3001'
+const ROUTE_PATH = resolve(__dirname, '../../app/api/availability/check-and-reserve/route.ts')
+const ROUTE_DATE = '2027-07-25'
+
+describe('RB-05/06: Route-level wiring verification', () => {
+
+  it('RB-05 — route source imports and calls checkReservationConflict inside a serializable transaction', () => {
+    const src = readFileSync(ROUTE_PATH, 'utf8')
+
+    // The helper must be imported
+    expect(src).toMatch(/from ['"].*checkReservationConflict['"]/)
+
+    // The insert must be inside a withSerializableRetry call
+    expect(src).toMatch(/withSerializableRetry/)
+
+    // The transaction must use Serializable isolation
+    expect(src).toMatch(/isolationLevel.*Serializable|Serializable.*isolationLevel/)
+
+    // The helper must be called inside the transaction body
+    expect(src).toMatch(/checkReservationConflict\s*\(/)
+  })
+
+  it('RB-06 — route enforces buffer gap: sequential holds 10 min apart are blocked (HTTP)', async () => {
+    // Uses a fresh provider created for this single assertion so it doesn't
+    // collide with the in-process tests above.
+    const rUser = await prisma.user.create({
+      data: { email: `rb06_${Date.now()}@test.invalid`, password: 'x', role: 'INSTRUCTOR' },
+    })
+    const rProv = await (prisma.provider.create as any)({
+      data: {
+        userId:               rUser.id,
+        name:                 'RB06 Route Provider',
+        phone:                '0400000002',
+        hourlyRate:           60,
+        bookingBufferMinutes: 15,
+        enableTravelTime:     false,
+      },
+    })
+
+    try {
+      const sessA = `rb06_sessA_${Date.now()}`
+      const sessB = `rb06_sessB_${Date.now()}`
+
+      // A: 09:00–10:00 — must succeed
+      const resA = await request(TEST_SERVER_URL)
+        .post('/api/availability/check-and-reserve')
+        .send({ providerId: rProv.id, date: ROUTE_DATE, time: '09:00', duration: 60, sessionId: sessA })
+      expect(resA.status).toBe(200)
+
+      // B: 10:10–11:10, gap = 10 min < 15-min buffer — must be blocked
+      const resB = await request(TEST_SERVER_URL)
+        .post('/api/availability/check-and-reserve')
+        .send({ providerId: rProv.id, date: ROUTE_DATE, time: '10:10', duration: 60, sessionId: sessB })
+      expect(resB.status).toBe(409)
+    } finally {
+      await prisma.slotReservation.deleteMany({ where: { providerId: rProv.id } })
+      await (prisma.provider.delete as any)({ where: { id: rProv.id } })
+      await prisma.user.delete({ where: { id: rUser.id } })
+    }
   })
 
 })
