@@ -268,80 +268,119 @@ export class AvailabilityService {
       // Non-fatal
     }
 
-    // 6. Generate slots anchored to working-hours start.
+    // 6. Gap-aware slot generation.
     //
-    // Grid model:
-    //   step = lessonDurationMinutes + effectiveGapMinutes
+    // Algorithm:
+    //   1. Build free intervals = working-hours window minus all blocked ranges
+    //      (existing bookings + their buffer tails, availability exceptions)
+    //   2. Within each free interval, generate candidate starts at:
+    //        freeStart, freeStart + step, freeStart + 2*step ...
+    //      where step = lessonDurationMinutes + effectiveGapMinutes
+    //   3. Offer a candidate only if candidateStart + duration + buffer ≤ freeEnd
     //
-    // The buffer is baked into the step, not added separately.
-    // This means: 60-min lesson + 15-min buffer → step = 75min
-    //   9:00, 10:15, 11:30, 12:45, 2:00, 3:15, 4:30... (cut at working end)
-    //
-    // Benefits vs step=duration only:
-    //   - No slot is ever blocked solely because of its own preceding buffer
-    //   - On an empty day the grid is exactly what the instructor expects
-    //   - The 45-minute "dead zone" after each booking is gone
-    //
-    // The conflict check still runs per-slot to handle arbitrary bookings
-    // (offline bookings, manually created ones) that land off the grid.
-    // If a grid point is blocked by such a booking, it is simply hidden.
+    // This correctly surfaces slots in gaps left by mixed-duration bookings.
+    // e.g. 30-min booking at 9:00 (buffer tail 9:45) leaves 9:45–17:00 free.
+    // A 60-min request with 15-min buffer gets 9:45, 11:00, 12:15... — the
+    // 9:45 slot is offered even though it doesn't align with the 9:00 anchor.
     //
     // Zero buffer: step = lessonDurationMinutes (back-to-back bookings).
     const stepMinutes = lessonDurationMinutes + effectiveGapMinutes
 
+    // Build a unified list of blocked intervals (sorted by start)
+    // Each blocked interval already includes the buffer tail.
+    interface Interval { start: Date; end: Date }
+
+    const blockedIntervals: Interval[] = []
+
+    // Existing bookings + their buffer tails
+    bookings.forEach(booking => {
+      if (!booking.startTime || !booking.endTime) return
+      blockedIntervals.push({
+        start: booking.startTime,
+        end:   addMinutes(booking.endTime, effectiveGapMinutes),
+      })
+    })
+
+    // Availability exceptions (no buffer tail — they block an exact window)
+    exceptions.forEach(exception => {
+      const exStart = parseTimeUTC(exception.startTime, dateStr, instructorTz)
+      const exEnd   = parseTimeUTC(exception.endTime,   dateStr, instructorTz)
+      blockedIntervals.push({ start: exStart, end: exEnd })
+    })
+
+    // Extension-provided blocks (PDA tests etc.) — buffer tail applied
+    // We already have additionalSlotBlocker for per-slot checking below,
+    // but for free-interval construction we reuse the prefetched PDA data.
+    const pdaTests = (extensionCtxData.__drivingPDATests ?? []) as Array<{ startTime: Date; duration: number }>
+    pdaTests.forEach((pda: any) => {
+      const pdaStart = new Date(pda.startTime)
+      const pdaEnd   = addMinutes(pdaStart, pda.duration)
+      blockedIntervals.push({
+        start: pdaStart,
+        end:   addMinutes(pdaEnd, effectiveGapMinutes),
+      })
+    })
+
+    blockedIntervals.sort((a, b) => a.start.getTime() - b.start.getTime())
+
     const availableSlots: Date[] = []
 
     for (const slot of daySlots) {
-      const slotStart = parseTimeUTC(slot.start, dateStr, instructorTz)
-      const slotEnd   = parseTimeUTC(slot.end,   dateStr, instructorTz)
+      const workStart = parseTimeUTC(slot.start, dateStr, instructorTz)
+      const workEnd   = parseTimeUTC(slot.end,   dateStr, instructorTz)
 
-      let currentTime = slotStart
+      // Compute free intervals within this working-hours slot
+      const freeIntervals: Interval[] = []
+      let cursor = workStart
 
-      while (currentTime < slotEnd) {
-        const slotEndTime = addMinutes(currentTime, lessonDurationMinutes)
+      for (const blocked of blockedIntervals) {
+        // Only consider blocks that overlap this working slot
+        if (blocked.end <= workStart) continue
+        if (blocked.start >= workEnd) break
 
-        // The lesson itself must fit within working hours
-        if (slotEndTime > slotEnd) break
+        const blockStart = blocked.start < workStart ? workStart : blocked.start
+        const blockEnd   = blocked.end   > workEnd   ? workEnd   : blocked.end
 
-        // The buffer tail must also fit within working hours.
-        // A 3:15 lesson ending at 4:15 with 15-min buffer = 4:30 — must be ≤ work end.
-        const bufferedSlotEnd = addMinutes(slotEndTime, effectiveGapMinutes)
-        if (bufferedSlotEnd > slotEnd) break
-
-        // Never offer slots that have already elapsed today
-        if (currentTime.getTime() <= Date.now()) {
-          currentTime = addMinutes(currentTime, stepMinutes)
-          continue
+        if (cursor < blockStart) {
+          freeIntervals.push({ start: cursor, end: blockStart })
         }
+        if (blockEnd > cursor) cursor = blockEnd
+      }
 
-        // Check conflict with existing bookings (+ buffer).
-        // This handles arbitrary-time bookings that fall outside the grid.
-        const hasBookingConflict = bookings.some(booking => {
-          if (!booking.startTime || !booking.endTime) return false
-          const bufferedEnd = addMinutes(booking.endTime, effectiveGapMinutes)
-          return this.hasTimeConflict(currentTime, slotEndTime, booking.startTime, bufferedEnd)
-        })
+      // Remaining time after last block
+      if (cursor < workEnd) {
+        freeIntervals.push({ start: cursor, end: workEnd })
+      }
 
-        // Check conflict via domain extension hook (e.g. PDA tests for driving)
-        const hasExtensionConflict = additionalSlotBlocker
-          ? additionalSlotBlocker(
-              { start: currentTime, end: slotEndTime },
-              { providerId: providerId, date, durationMinutes: lessonDurationMinutes, ...extensionCtxData } as any
-            )
-          : false
+      // Generate candidate slots within each free interval
+      for (const free of freeIntervals) {
+        let candidateStart = free.start
 
-        // Check conflict with availability exceptions
-        const hasExceptionConflict = exceptions.some(exception => {
-          const exceptionStart = parseTimeUTC(exception.startTime, dateStr, instructorTz)
-          const exceptionEnd   = parseTimeUTC(exception.endTime,   dateStr, instructorTz)
-          return this.hasTimeConflict(currentTime, slotEndTime, exceptionStart, exceptionEnd)
-        })
+        while (true) {
+          const candidateEnd    = addMinutes(candidateStart, lessonDurationMinutes)
+          const candidateBuffed = addMinutes(candidateEnd,   effectiveGapMinutes)
 
-        if (!hasBookingConflict && !hasExtensionConflict && !hasExceptionConflict) {
-          availableSlots.push(new Date(currentTime))
+          // Both the lesson and its buffer tail must fit in the free interval
+          if (candidateEnd > free.end) break
+          if (candidateBuffed > free.end) break
+
+          // Skip elapsed slots (past lessons on today)
+          if (candidateStart.getTime() > Date.now()) {
+            // Extension hook check — per-slot, handles domain-specific rules
+            const hasExtensionConflict = additionalSlotBlocker
+              ? additionalSlotBlocker(
+                  { start: candidateStart, end: candidateEnd },
+                  { providerId, date, durationMinutes: lessonDurationMinutes, ...extensionCtxData } as any
+                )
+              : false
+
+            if (!hasExtensionConflict) {
+              availableSlots.push(new Date(candidateStart))
+            }
+          }
+
+          candidateStart = addMinutes(candidateStart, stepMinutes)
         }
-
-        currentTime = addMinutes(currentTime, stepMinutes)
       }
     }
 
