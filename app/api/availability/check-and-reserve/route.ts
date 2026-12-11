@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { localDateTimeToUTC, resolveTimezone, timezoneFromState, DEFAULT_TIMEZONE } from '@/lib/utils/timezone';
 import { checkBufferConflict } from '@/lib/booking/checkBufferConflict';
+import { withSerializableRetry } from '@/lib/utils/transaction-retry';
 import { z } from 'zod';
 
 export const dynamic = 'force-dynamic';
@@ -54,19 +55,27 @@ async function parseInstructorDateTime(providerId: string, date: string, time: s
   return { startDateTime, endDateTime, effectiveGapMinutes };
 }
 
-async function isSlotAvailable(
+/**
+ * In-transaction availability checks for a reservation attempt.
+ * Runs entirely on the provided transaction client so the subsequent
+ * reservation insert is atomic with these reads under SERIALIZABLE isolation.
+ *
+ * Checks (symmetric gap rule against BOTH active holds and bookings):
+ *   1. No other session's active reservation within the buffer clearance.
+ *   2. No existing booking within the buffer clearance (shared helper).
+ */
+async function assertSlotReservable(
+  tx: any,
   providerId: string,
-  date: string,
-  time: string,
-  duration: number,
-  sessionId: string
-): Promise<{ available: boolean; reason?: string }> {
-  const { startDateTime, endDateTime, effectiveGapMinutes } = await parseInstructorDateTime(providerId, date, time, duration);
-
-  const now = new Date();
-
-  // PAY-H-04 Layer 1: Delete expired rows that overlap the target interval.
-  await prisma.slotReservation.deleteMany({
+  sessionId: string,
+  startDateTime: Date,
+  endDateTime: Date,
+  effectiveGapMinutes: number,
+  now: Date,
+): Promise<void> {
+  // PAY-H-04 Layer 1: delete expired rows that overlap the target interval,
+  // scoped so the GiST constraint cannot fire on logically-expired holds.
+  await tx.slotReservation.deleteMany({
     where: {
       providerId,
       expiresAt: { lt: now },
@@ -77,20 +86,9 @@ async function isSlotAvailable(
     },
   });
 
-  // Also clean up other expired reservations for this provider (general hygiene)
-  await prisma.slotReservation.deleteMany({
-    where: {
-      providerId,
-      expiresAt: { lt: now },
-    },
-  });
-
-  // Check if another session has an active reservation within the buffer
-  // clearance of this slot. The window is widened symmetrically by the
-  // provider's gap so two customers cannot hold slots that sit closer than
-  // the required buffer (e.g. 09:00–10:00 and 10:10–11:10 with a 15-min
-  // buffer — both holds cannot coexist).
-  const existingReservation = await prisma.slotReservation.findFirst({
+  // Reservation-vs-reservation, widened symmetrically by the provider's gap:
+  // two holds closer together than the required buffer cannot coexist.
+  const existingReservation = await tx.slotReservation.findFirst({
     where: {
       providerId,
       sessionId: { not: sessionId },
@@ -98,90 +96,105 @@ async function isSlotAvailable(
       AND: [
         { startTime: { lt: new Date(endDateTime.getTime()   + effectiveGapMinutes * 60_000) } },
         { endTime:   { gt: new Date(startDateTime.getTime() - effectiveGapMinutes * 60_000) } },
-      ]
-    }
+      ],
+    },
+    select: { id: true },
   });
 
   if (existingReservation) {
-    return { available: false, reason: 'Slot is temporarily reserved by another user' };
+    const err = new Error('Slot is temporarily reserved by another user');
+    (err as any).code = 'RESERVATION_CONFLICT';
+    throw err;
   }
 
-  // Buffer-aware booking conflict check — shared helper keeps the symmetric
-  // gap rule identical to every booking-writer route.
-  const bookingConflict = await checkBufferConflict(prisma, {
+  // Booking-vs-hold buffer clearance — the production symmetric rule.
+  const bookingConflict = await checkBufferConflict(tx, {
     providerId,
     startTime:           startDateTime,
     endTime:             endDateTime,
     effectiveGapMinutes,
-  })
+  });
 
   if (bookingConflict) {
-    return { available: false, reason: 'Slot falls within the required buffer gap around an existing booking' };
+    const err = new Error('Slot falls within the required buffer gap around an existing booking');
+    (err as any).code = 'BUFFER_CONFLICT';
+    throw err;
   }
-
-  return { available: true };
 }
 
 /**
  * POST - Reserve a slot temporarily (10 minutes)
- * Saves to database instead of in-memory Map
- * Benefits: survives restarts, works in distributed systems, enables monitoring
+ *
+ * Concurrency contract:
+ *   The availability checks and the reservation insert run inside ONE
+ *   SERIALIZABLE transaction wrapped in withSerializableRetry. Two
+ *   simultaneous reservation attempts for slots closer together than the
+ *   provider's buffer cannot both pass: the transaction that commits second
+ *   is aborted with P2034 and retried; on retry it observes the winner's
+ *   hold and is rejected with 409. The GiST exclusion constraint remains
+ *   the exact-overlap backstop (23P01 → 409).
  */
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const data = reserveSlotSchema.parse(body);
 
-    // Check if slot is available
-    const availability = await isSlotAvailable(
-      data.providerId,
-      data.date,
-      data.time,
-      data.duration,
-      data.sessionId
-    );
-
-    if (!availability.available) {
-      return NextResponse.json({
-        success: false,
-        available: false,
-        reason: availability.reason
-      }, { status: 409 }); // 409 Conflict
-    }
-
-    // Reserve the slot in database (10 minutes)
-    const { startDateTime, endDateTime } = await parseInstructorDateTime(
+    const { startDateTime, endDateTime, effectiveGapMinutes } = await parseInstructorDateTime(
       data.providerId,
       data.date,
       data.time,
       data.duration
     );
 
+    const now = new Date();
     const expiresAt = new Date();
     expiresAt.setMinutes(expiresAt.getMinutes() + 10);
 
-    let reservation;
+    // General hygiene cleanup stays outside the reservation transaction —
+    // it is idempotent maintenance and does not gate availability.
+    await prisma.slotReservation.deleteMany({
+      where: { providerId: data.providerId, expiresAt: { lt: now } },
+    });
+
+    let reservation: any;
     try {
-      reservation = await prisma.slotReservation.create({
-        data: {
-          providerId: data.providerId,
-          startTime: startDateTime,
-          endTime: endDateTime,
-          sessionId: data.sessionId,
-          expiresAt
-        }
-      });
-    } catch (createError: any) {
+      reservation = await withSerializableRetry(
+        () => prisma.$transaction(async (tx) => {
+          await assertSlotReservable(
+            tx,
+            data.providerId,
+            data.sessionId,
+            startDateTime,
+            endDateTime,
+            effectiveGapMinutes,
+            now,
+          )
+
+          return tx.slotReservation.create({
+            data: {
+              providerId: data.providerId,
+              startTime: startDateTime,
+              endTime: endDateTime,
+              sessionId: data.sessionId,
+              expiresAt,
+            },
+          })
+        }, { isolationLevel: 'Serializable' }),
+        { operationName: 'check-and-reserve' },
+      )
+    } catch (txError: any) {
+      // Lost the race after retry exhaustion — the other hold won.
+      if (txError?.code === 'P2034') {
+        return NextResponse.json({
+          success: false,
+          available: false,
+          reason: 'Slot is temporarily reserved by another user',
+        }, { status: 409 });
+      }
       // PAY-H-04 Layer 3: GiST exclusion constraint fired (PostgreSQL 23P01).
-      // This catches races that slipped through the application overlap check —
-      // the constraint is the final concurrency invariant.
-      // Note: exclusion constraint violations surface as PrismaClientUnknownRequestError
-      // (not P2002). We match on the PostgreSQL error code 23P01 and/or the constraint
-      // name in the message, which is more robust than checking constructor name
-      // (which can be minified in production bundles).
       if (
-        createError.message?.includes('23P01') ||
-        createError.message?.includes('SlotReservation_no_overlap')
+        txError?.message?.includes('23P01') ||
+        txError?.message?.includes('SlotReservation_no_overlap')
       ) {
         return NextResponse.json({
           success: false,
@@ -189,7 +202,15 @@ export async function POST(req: NextRequest) {
           reason: 'Slot is temporarily reserved by another user',
         }, { status: 409 });
       }
-      throw createError;
+      // Gap-rule rejections surfaced by the in-transaction checks.
+      if (txError?.code === 'RESERVATION_CONFLICT' || txError?.code === 'BUFFER_CONFLICT') {
+        return NextResponse.json({
+          success: false,
+          available: false,
+          reason: txError.message,
+        }, { status: 409 });
+      }
+      throw txError;
     }
 
     return NextResponse.json({
