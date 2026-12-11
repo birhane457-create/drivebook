@@ -268,13 +268,25 @@ export class AvailabilityService {
       // Non-fatal
     }
 
-    // 6. Generate all possible slots.
-    // Step size respects the buffer setting:
-    //   - No gap (buffer=0, no travel): 15-min grid — back-to-back but still usable
-    //   - Fixed break: max(15, buffer) — grid matches the buffer interval
-    //   - Travel + prep: max(15, buffer + travel) — same logic
-    // The minimum of 15 stops sub-15-minute slots flooding the picker.
-    const stepMinutes = effectiveGapMinutes === 0 ? 15 : Math.max(15, effectiveGapMinutes)
+    // 6. Generate slots anchored to working-hours start, stepping by lesson duration.
+    //
+    // Grid model:
+    //   - Step = lessonDurationMinutes (the natural block size for this service)
+    //   - Anchor = working-hours slot start (e.g. 9:00)
+    //   - Buffer applied to CONFLICT CHECK only, not to the grid step
+    //
+    // This means a 2-hour service generates 9:00, 11:00, 13:00, 15:00 — not
+    // 9:00, 9:15, 9:30… which would flood the picker and create fragments.
+    // If a grid point is blocked by an existing booking + buffer, it is simply
+    // skipped (hidden). The next grid point is offered instead.
+    //
+    // Buffer/gap controls the MINIMUM clearance between bookings.
+    // It does not shrink or shift the grid step.
+    //
+    // Exception: if effectiveGapMinutes > lessonDurationMinutes (e.g. a 30-min
+    // lesson with a 45-min travel buffer), the step becomes the gap instead —
+    // otherwise consecutive grid points would all be blocked anyway.
+    const stepMinutes = Math.max(lessonDurationMinutes, effectiveGapMinutes > lessonDurationMinutes ? effectiveGapMinutes : lessonDurationMinutes)
 
     const availableSlots: Date[] = []
 
