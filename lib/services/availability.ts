@@ -268,25 +268,26 @@ export class AvailabilityService {
       // Non-fatal
     }
 
-    // 6. Generate slots anchored to working-hours start, stepping by lesson duration.
+    // 6. Generate slots anchored to working-hours start.
     //
     // Grid model:
-    //   - Step = lessonDurationMinutes (the natural block size for this service)
-    //   - Anchor = working-hours slot start (e.g. 9:00)
-    //   - Buffer applied to CONFLICT CHECK only, not to the grid step
+    //   step = lessonDurationMinutes + effectiveGapMinutes
     //
-    // This means a 2-hour service generates 9:00, 11:00, 13:00, 15:00 — not
-    // 9:00, 9:15, 9:30… which would flood the picker and create fragments.
-    // If a grid point is blocked by an existing booking + buffer, it is simply
-    // skipped (hidden). The next grid point is offered instead.
+    // The buffer is baked into the step, not added separately.
+    // This means: 60-min lesson + 15-min buffer → step = 75min
+    //   9:00, 10:15, 11:30, 12:45, 2:00, 3:15, 4:30... (cut at working end)
     //
-    // Buffer/gap controls the MINIMUM clearance between bookings.
-    // It does not shrink or shift the grid step.
+    // Benefits vs step=duration only:
+    //   - No slot is ever blocked solely because of its own preceding buffer
+    //   - On an empty day the grid is exactly what the instructor expects
+    //   - The 45-minute "dead zone" after each booking is gone
     //
-    // Exception: if effectiveGapMinutes > lessonDurationMinutes (e.g. a 30-min
-    // lesson with a 45-min travel buffer), the step becomes the gap instead —
-    // otherwise consecutive grid points would all be blocked anyway.
-    const stepMinutes = Math.max(lessonDurationMinutes, effectiveGapMinutes > lessonDurationMinutes ? effectiveGapMinutes : lessonDurationMinutes)
+    // The conflict check still runs per-slot to handle arbitrary bookings
+    // (offline bookings, manually created ones) that land off the grid.
+    // If a grid point is blocked by such a booking, it is simply hidden.
+    //
+    // Zero buffer: step = lessonDurationMinutes (back-to-back bookings).
+    const stepMinutes = lessonDurationMinutes + effectiveGapMinutes
 
     const availableSlots: Date[] = []
 
@@ -303,9 +304,7 @@ export class AvailabilityService {
         if (slotEndTime > slotEnd) break
 
         // The buffer tail must also fit within working hours.
-        // A 4:00–5:00 lesson with a 15-min travel buffer commits the
-        // instructor until 5:15 — past their 5:00 finish. Hide it.
-        // Since the grid steps forward, all subsequent points also fail → break.
+        // A 3:15 lesson ending at 4:15 with 15-min buffer = 4:30 — must be ≤ work end.
         const bufferedSlotEnd = addMinutes(slotEndTime, effectiveGapMinutes)
         if (bufferedSlotEnd > slotEnd) break
 
@@ -315,7 +314,8 @@ export class AvailabilityService {
           continue
         }
 
-        // Check conflict with regular bookings (+ gap buffer)
+        // Check conflict with existing bookings (+ buffer).
+        // This handles arbitrary-time bookings that fall outside the grid.
         const hasBookingConflict = bookings.some(booking => {
           if (!booking.startTime || !booking.endTime) return false
           const bufferedEnd = addMinutes(booking.endTime, effectiveGapMinutes)
