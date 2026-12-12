@@ -1917,3 +1917,39 @@ Add to the gates from Section 15 and 15A:
 - Stripe confirms "Stripe handles pricing" is compatible with PLATFORM destination charges
 - International card exposure for SaaS providers assessed before fixing the 3.6% rate
 - Rate confirmed or adjusted before the provider agreement is published
+
+
+---
+
+## Section 15C — Corrections to Sections 15A and 15B (Dec 2026)
+
+The following corrections supersede specific statements in Sections 15A and 15B.
+
+### Correction 1 — Stripe "handles pricing" does not mean free marketplace processing
+
+Section 15B stated "Stripe handles pricing" avoids processing costs for marketplace payments. This is incorrect.
+
+**Correction:** Under destination charges (PLATFORM mode), Stripe debits processing fees from the DriveBook platform account regardless of which Connect pricing arrangement is selected. Neither "Stripe handles pricing" nor "You handle pricing" changes who pays processing fees for PLATFORM destination charges. The benefit of "Stripe handles pricing" is specifically: (a) no A$2/month/active-account fee, (b) no 0.25%+$0.25/payout fee, and (c) compatibility with `fees_collector: "stripe"` for Stage 2 DIRECT. The exact DIRECT configuration still requires Stripe's written confirmation.
+
+### Correction 2 — Retain 3.6% as provisional; do not raise to 4.2–4.5%
+
+Section 15B recommended raising the rate to 4.2–4.5% to cover international cards.
+
+**Correction:** Retain 3.6% as a **provisional** uniform SaaS platform transaction fee. Do not increase it based on international card estimates alone. International card exposure for SaaS providers (tradies, tutors, local service providers) depends on actual client mix — most SaaS clients will be domestic. Currency conversion adds ~2% and other payment methods have different costs; a broad rate increase for rare card types is not warranted without real transaction data. Review and adjust based on actual transaction data once SaaS is operating.
+
+The 3.6% fee must be a **provider-side contractual fee** deducted from settlement, not an additional customer card surcharge. Australian card-network surcharge rules took effect 1 October 2026 (RBA).
+
+### Correction 3 — Implementation status
+
+Payment implementation work is closed as **blocked pending external confirmations**, not as production-approved. The following may proceed without Stripe's response:
+
+| Work | Blocked on Stripe? |
+|---|---|
+| Dashboard UX polish | No — proceed now |
+| Marketplace PLATFORM production testing | No — proceed now |
+| SaaS 0% commission code (behind feature flag) | No — can be developed |
+| SaaS transaction fee code (behind feature flag) | No — can be developed |
+| Activate SaaS fee for real providers | Yes — cost + legal review required |
+| Connect pricing configuration on new account | Yes — Stripe confirmation required |
+| SaaS DIRECT implementation and activation | Yes |
+| Migrate existing Express accounts | Yes |
