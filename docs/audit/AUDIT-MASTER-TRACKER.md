@@ -2082,11 +2082,20 @@ Covers: SaaS gating (S1–S4), marketplace preservation (M1–M2), financial int
 
 Source-level re-audit of application code. Supersedes the planning-only entries in earlier Section 15/15A/15B where they conflict; retains their Stripe/legal gates. No code was modified during this audit.
 
-### 15.0 — Dominant finding: SaaS payment mode is self-deadlocked
+### 15.0 — Dominant finding: SaaS payment mode is self-deadlocked — RESOLVED (Phase A)
 
-`lib/registration/derive-registration-fields.ts` sets `paymentMode = 'DIRECT'` for every SAAS account. Every guarded route treats DIRECT as an error state: `assertPlatformPaymentMode()` throws at booking creation, and the quote-accept, create-intent, and bulk-booking routes return 503 `PAYMENT_MODE_NOT_IMPLEMENTED`. Consequence: a genuine SaaS provider can neither create platform bookings nor complete quote checkout today. The interim model requires `paymentMode = 'PLATFORM'` for SAAS until DIRECT is live.
+`lib/registration/derive-registration-fields.ts` previously set `paymentMode = 'DIRECT'` for every SAAS account. Every guarded route treated DIRECT as an error state: `assertPlatformPaymentMode()` throws at booking creation, and the quote-accept, create-intent, and bulk-booking routes returned 503 `PAYMENT_MODE_NOT_IMPLEMENTED`. Consequence: a genuine SaaS provider could neither create platform bookings nor complete quote checkout.
 
-**Classification: OPEN — CRITICAL.** Fix is Phase A below.
+**Phase A fix (commit `ee2172793`, 2026-12-12):**
+- `derive-registration-fields.ts` now derives `paymentMode = 'PLATFORM'` for SAAS
+- `lib/services/saas-gate.ts` created: fail-closed `saasPaymentsBlocked()` checks `PlatformSettings.saasPaymentsEnabled` (default `false`); also blocks explicitly-set DIRECT accounts as defence-in-depth
+- Migration `20261212000000_add_saas_payments_flag`: adds `saasPaymentsEnabled BOOLEAN DEFAULT false` to PlatformSettings
+- 12 booking/payment creation routes gated (all use `{ status: 503 }` for consistency)
+- 37 regression tests in `phase-a-saas-gate.test.ts` — all pass, exit 0
+- Existing DIRECT 503 guards on 3 routes and `assertPlatformPaymentMode()` remain in force
+- `reg-phase2-architecture.test.ts` BC-2, BC-3, PG-5 updated to assert SAAS → PLATFORM
+
+**Classification: CLOSED — Phase A complete.** Phase B is next gate.
 
 ### 15.1 — Commission calculation inventory (re-verified at HEAD)
 
@@ -2275,7 +2284,7 @@ Live activation of the SaaS interim transaction fee remains BLOCKED pending actu
 
 | Order | Phase | Gate to enter | Release gate satisfied when |
 |---|---|---|---|
-| 1 | A — registration derives PLATFORM; DIRECT inventory + preflight + flip; interim activation flag OFF | none | New SAAS registrations are PLATFORM; inventory SQL run and archived; every listed DIRECT provider migrated or escalated; explicitly-set DIRECT still 503s all guards |
+| 1 | A — registration derives PLATFORM; DIRECT inventory + preflight + flip; interim activation flag OFF | none | **✅ COMPLETE (commit `ee2172793`, 2026-12-12)** New SAAS registrations are PLATFORM; `saas-gate.ts` with activation flag DEFAULT OFF; all 12 booking/payment routes gated (503); explicitly-set DIRECT still 503s; 37/37 tests pass |
 | 2 | B — commissionRate fraction unification incl. `payment.ts`/reschedule writers; DB guard `>1` preflight | A | All writers emit fractions; guard query returns zero rows on prod snapshot copy; wallet-funded booking-service creation succeeds with correct locked economics |
 | 3 | C — `getEffectiveCommissionRate` SaaS=0 across the full caller set; snapshot lock | B | Marketplace row-hash parity across every creation path; SAAS rows carry 0/price/0 economics; historical rows untouched |
 | 4 | F — shared refund/cancellation corrections (gate for any new SaaS card payments) | B | Marketplace refund fixtures produce corrected amounts; non-refund marketplace commission/payout outputs byte-identical; card refunds never paired with wallet credits; provider deductions ≤ payout share; sequential partial refunds distinct |

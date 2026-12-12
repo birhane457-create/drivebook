@@ -474,7 +474,11 @@ export async function computePricing(
   // Use Decimal for penny-perfect pricing calculations
   const priceDec = toDecimal(price)
   const platformFeeDec = roundAmount(calculatePercentage(priceDec, platformFeeRate), 2)
-  const providerPayoutDec = roundAmount(subtractAmounts(priceDec, platformFeeDec), 2)
+  // Phase B fix: providerPayout is derived from the tier COMMISSION rate, not the platform fee
+  // surcharge. The platform fee (3.6%) is what the student pays on top; the commission (10-15%)
+  // is what DriveBook deducts from the provider's settlement amount.
+  const commissionFeeDec = roundAmount(calculatePercentage(priceDec, commissionPct), 2)
+  const providerPayoutDec = roundAmount(subtractAmounts(priceDec, commissionFeeDec), 2)
   
   const platformFee = toNumber(platformFeeDec)
   const providerPayout = toNumber(providerPayoutDec)
@@ -483,7 +487,11 @@ export async function computePricing(
     price,
     platformFee,
     providerPayout,
-    commissionRate: commissionPct,
+    // Phase B fix: Booking.commissionRate is DECIMAL(5,4) — store a FRACTION (0.15), not a
+    // percent (15). Writing the percent overflows the column (max 9.9999) and causes the booking
+    // transaction to fail entirely. All other booking creation paths already store fractions;
+    // this was the only divergent path.
+    commissionRate: commissionPct / 100,
     isFirstBooking: firstBookingCount === 0,
   }
 }
