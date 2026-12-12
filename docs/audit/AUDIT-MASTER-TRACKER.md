@@ -1645,3 +1645,62 @@ Test evidence: `reservation-buffer-barrier.test.ts` (6/6), `buffer-concurrency.t
 WLA-002 remains OPEN. The 6 Stripe confirmation items (AU platform eligibility; both pricing arrangements coexisting; full Dashboard access; Express account migration; existing provider account connection; revenue-share eligibility) must be resolved before Phase 1 code work begins.
 
 **Current status of DIRECT implementation:** `NOT STARTED`. All guards are intentional and correct. PLATFORM payment flow is unaffected.
+
+
+---
+
+## Section 14 — Provider Experience: SaaS vs Marketplace UI Audit (Dec 2026)
+
+**Audit scope:** What MARKETPLACE and SaaS providers see in the provider dashboard — navigation, subscription page, earnings, analytics, payout settings.  
+**Base commit inspected:** `81a0ecd30`  
+**Status:** Findings recorded. Investigation of SaaS commission calculation required before UI fixes (item 1 of work sequence).
+
+### 14.1 — Findings
+
+| ID | Area | Finding | Risk | Status |
+|---|---|---|---|---|
+| PX-01 | Subscription page | Commission rate widget (`{commissionRate}%`, worked deduction example, "Platform keeps this per booking") shown to SaaS providers with no businessModel gate. SaaS providers pay subscription, not per-booking commission. | MEDIUM | OPEN — fix pending SaaS commission calculation verification |
+| PX-02 | Earnings page footer | Static text "Commission deducted before payout — varies by subscription tier" and "Payouts processed automatically every Tuesday" shown to all providers. These statements are MARKETPLACE-specific. | LOW | OPEN — wording fix only; financial figures unchanged |
+| PX-03 | Direct-payments notice gate | Banner in `app/dashboard/earnings/page.tsx` gated on `isPremium` (subscriptionTier check) instead of `paymentModel === 'saas'`. Auth code does NOT put subscriptionTier in JWT — the check `(session?.user as any)?.subscriptionTier` likely returns undefined. Banner is probably never shown. | HIGH | OPEN — gate is broken and must be fixed |
+| PX-04 | Analytics page | "Platform Commission" label and deduction amount shown unconditionally. No businessModel gate. | MEDIUM | OPEN — fix pending SaaS commission calculation verification |
+| PX-05 | Payout settings | Stripe Connect onboarding describes "automatic payouts every Tuesday" — MARKETPLACE payout language. SaaS DIRECT model (future) means provider receives direct; no DriveBook weekly payout. | LOW | OPEN — do not change until Stripe written response received (Phase 0 blocks this) |
+| PX-06 | Subscription page — `subscriptionTier` in session | Reviewer noted auth code adds `businessType` and `paymentModel` to JWT but NOT `subscriptionTier`. `earnings/page.tsx` reads `(session?.user as any)?.subscriptionTier` — this is likely undefined at runtime. If so, `isPremium` is always false. Needs runtime verification. | HIGH | OPEN — verify before PX-03 fix |
+| PX-07 | SaaS commission calculation — actual financial calculation | Current SaaS providers use PLATFORM payment mode. Commission IS deducted at booking creation (`getCommissionRate()` applies to all providers regardless of businessModel). Whether a SaaS provider's bookings actually incur commission in the DB must be verified before changing any earnings display. | CRITICAL | OPEN — investigation required FIRST |
+
+### 14.2 — What is correctly differentiated today
+
+| Nav item | Marketplace | SaaS | Correctly gated? |
+|---|---|---|---|
+| Quotes | ❌ | ✅ | ✅ Yes (`!isMarketplace`) |
+| Payout Wallet | ✅ | ❌ | ✅ Yes (`isMarketplace`) |
+| Marketing Flyer / Cards | ✅ (driving) | ❌ | ✅ Yes (`isDriving`) |
+| Packages / PDA / Student Progress | ✅ (driving) | ❌ | ✅ Yes (`isDriving`) |
+| SaaS commercial agreement banner | ❌ | ✅ (if PENDING) | ✅ Yes (`paymentModel === 'saas'`) |
+
+### 14.3 — Work sequence (blocked on PX-07 for items 2 and 4)
+
+1. **[NOW] Verify PX-07:** Trace actual commission calculation for SaaS providers. Check whether `commissionRate` is stored non-zero on SaaS bookings in DB. This is the gate for all financial display changes.
+2. **[After PX-07 verified] Fix PX-01:** Remove/replace commission widget on subscription page for SaaS providers.
+3. **[Immediate — no financial risk] Fix PX-03:** Correct direct-payments notice gate to `paymentModel === 'saas'` (not `isPremium`). Also fix PX-06 (verify subscriptionTier in session).
+4. **[After PX-07 verified] Fix PX-04:** Add businessModel-aware labels to analytics page.
+5. **[After PX-07 verified] Fix PX-02:** Update earnings page footer wording.
+6. **[After Stripe Phase 0] Fix PX-05:** Separate SaaS payout onboarding from marketplace payout. BLOCKED on Stripe written response.
+
+### 14.4 — Important constraint
+
+Do not change financial display amounts for SaaS providers until PX-07 is verified. If SaaS bookings currently incur real commission in the DB (they may, since PLATFORM route applies commission regardless of businessModel), showing zero or hiding the deduction would be financially inaccurate. Only wording/framing can be changed before PX-07 is complete.
+
+
+### 14.5 — PX-07 investigation result (SaaS commission calculation)
+
+**Finding: SaaS providers currently pay the same tier-based commission as marketplace providers.**
+
+`getCommissionRate()` in `lib/services/platform-pricing.ts` takes only `subscriptionTier` — no `businessModel` parameter exists. `PaymentService.calculateCommission()` selects only `provider.subscriptionTier`, never `businessModel`. Every booking creation path (public single, public bulk, instructor-side) stores `commissionRate = tier_rate / 100` on the booking row regardless of whether the provider is MARKETPLACE or SAAS.
+
+**Consequence for UI fixes:**
+- Commission figures shown in earnings and analytics are **accurate** — they reflect real DB values
+- Do NOT zero out or hide commission amounts for SaaS providers
+- The issue is **framing only**: the words "platform fee deducted from payout" are marketplace-specific; the numbers themselves are correct
+- Changing the actual commission charged to SaaS providers requires a product decision, not a code fix
+
+**Product question open (not a code task):** Should SaaS providers on PLATFORM mode pay the same commission rate as marketplace providers? This determines whether `getCommissionRate()` needs a `businessModel` parameter in future. Record for product owner decision before any earnings UI change.
