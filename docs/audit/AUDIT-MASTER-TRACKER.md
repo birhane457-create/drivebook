@@ -1795,3 +1795,72 @@ GROUP BY p.id, p.name, p."businessModel", p."subscriptionTier";
 6. Add tests: both business models × all creation paths × historical booking preservation
 7. Run production query to verify no existing SaaS bookings are affected
 8. Update analytics display paths (UI only, no financial change)
+
+
+---
+
+## Section 15A — SaaS Interim Platform Transaction Fee — Commercial Structure (Dec 2026)
+
+**Decision:** SaaS providers on interim PLATFORM payment mode pay a **Temporary SaaS Platform Transaction Fee** deducted from provider settlement (not added to customer checkout price). This is structurally distinct from marketplace commission.
+
+### 15A.1 — Financial structure confirmed
+
+| Item | Marketplace | SaaS (interim PLATFORM) |
+|---|---|---|
+| Marketplace commission | Tiered 10–15% | **0%** |
+| Interim platform transaction fee | N/A | Proposed 3.6% (unverified — see 15A.2) |
+| Stripe processing cost | Actual Stripe cost | Actual Stripe cost |
+| Customer sees | Booking price + 3.6% surcharge | **Booking price only** (no customer surcharge) |
+| Provider receives | Booking price − commission − Stripe | Booking price − transaction fee |
+| DriveBook retains | Commission (after Stripe costs covered by surcharge) | Transaction fee − Stripe processing costs |
+| Subscription | BASIC/PRO/STUDIO/PREMIUM plans | PREMIUM only |
+
+**Key distinction:** The 3.6% fee for SaaS is deducted from the **provider's payout**, not added to the customer-facing checkout. Customers pay the agreed booking price only. This is essential under Australian Consumer Law / RBA card surcharge rules (prohibition effective 1 October 2026).
+
+### 15A.2 — Unverified rate and outstanding confirmations required
+
+**The 3.6% rate is NOT confirmed as cost-covering.** Before fixing it in the provider agreement:
+
+1. **Stripe pricing arrangement** — Confirm whether DriveBook's platform account uses:
+   - "Stripe handles pricing" (no platform account/payout fees from Stripe) — if so, 3.6% likely covers domestic cards
+   - "You handle pricing" (A$2/month/active account + 0.25% + A$0.25/payout from Stripe) — if so, 3.6% may not cover all costs at low transaction values
+
+2. **International card exposure** — Stripe AU domestic: 1.70% + A$0.30. International: 3.5% + A$0.30. On a $70 international card transaction, Stripe costs $2.75 — leaving only $0.77 margin from a 3.6% fee ($2.52). On a $50 international transaction, Stripe costs $2.05 — the 3.6% fee ($1.80) would be **loss-making**.
+
+3. **Legal and GST review** — Required before launch:
+   - Is the fee correctly structured as a provider-side contractual fee (not a customer card surcharge)?
+   - GST treatment of the platform transaction fee
+   - Required disclosure in the provider agreement
+   - Australian Consumer Law compliance
+
+4. **Refund, cancellation, dispute treatment** — Must be explicitly defined in the agreement before implementation:
+   - If a booking is refunded to the customer, is the platform transaction fee returned to the provider?
+   - If a chargeback occurs, who bears the Stripe chargeback fee?
+
+### 15A.3 — Implementation gate (additional conditions beyond Section 15)
+
+**Do not implement the transaction fee until:**
+1. Stripe pricing arrangement confirmed (which model applies to DriveBook's platform account)
+2. Transaction cost analysis completed across domestic + international card mix
+3. Rate confirmed as sustainable (or adjusted accordingly)
+4. Australian accountant/lawyer review completed
+5. Provider agreement updated with fee disclosure, calculation method, and refund/dispute treatment
+
+### 15A.4 — Code architecture (design only — not approved for implementation yet)
+
+The `Booking.commissionRate` and `Booking.platformFee` fields currently serve dual purpose. For the SaaS separation:
+
+**Option A — Reuse existing fields with new semantics:**
+- `Booking.commissionRate = 0` for SaaS (marketplace commission removed)
+- `Booking.platformFee` = transaction fee amount in dollars (same field, different meaning)
+- Risk: existing code that reads `platformFee` as a marketplace commission may display it incorrectly
+
+**Option B — Add a new field `saasTransactionFee` to Booking:**
+- `Booking.commissionRate = 0`, `Booking.platformFee = 0` for SaaS (clean zero)
+- `Booking.saasTransactionFee = booking.price * saasTransactionFeeRate` (new field)
+- Risk: requires DB migration; more schema changes
+- Benefit: clean separation — no ambiguity in existing financial reports
+
+**Recommended: Option B.** The `platformFee` field has existing financial report and payout integrations that assume marketplace semantics. Adding a new explicit field avoids silent semantic changes to existing code and makes the SaaS fee auditable separately.
+
+This design decision also requires product owner and legal sign-off before implementation.
