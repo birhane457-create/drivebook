@@ -317,7 +317,7 @@ export default function EarningsPage() {
           </Link>
         </div>
 
-        {/* SaaS interim notice — payments processed via DriveBook PLATFORM while DIRECT is pending */}
+        {/* SaaS account notice */}
         {isSaas && (
           <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 flex items-start gap-3">
             <div className="w-8 h-8 rounded-lg bg-amber-500/10 flex items-center justify-center shrink-0 mt-0.5">
@@ -326,10 +326,10 @@ export default function EarningsPage() {
               </svg>
             </div>
             <div className="flex-1">
-              <p className="text-sm font-semibold text-amber-600">SaaS payments — using DriveBook payment infrastructure</p>
+              <p className="text-sm font-semibold text-amber-600">SaaS account — payment arrangement being finalised</p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Your bookings are currently processed through DriveBook&apos;s payment system while your direct payment arrangement is being set up.
-                A temporary platform transaction fee applies. All booking, scheduling and CRM features are fully available.
+                Your account uses DriveBook&apos;s payment infrastructure while your SaaS payment arrangement is being configured.
+                All booking, scheduling and CRM features are fully available. Contact support for questions about your payment fees.
               </p>
             </div>
           </div>
@@ -353,11 +353,7 @@ export default function EarningsPage() {
             <ul className="text-xs text-muted-foreground space-y-0.5">
               <li>· Recorded when bookings are completed and checked out</li>
               <li>· Payouts processed automatically every Tuesday (AWST)</li>
-              {isSaas ? (
-                <li>· A temporary platform transaction fee applies — no marketplace commission</li>
-              ) : (
-                <li>· Commission deducted before payout — varies by subscription tier</li>
-              )}
+              <li>· Platform fees deducted before payout — varies by subscription tier</li>
               <li>· For package hours not yet scheduled, see <Link href="/dashboard/packages" className="text-primary hover:text-primary/80 no-underline">Packages</Link></li>
             </ul>
           </div>
