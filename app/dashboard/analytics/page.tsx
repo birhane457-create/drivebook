@@ -37,6 +37,7 @@ export default function AnalyticsPage() {
   const [period, setPeriod]       = useState<Period>('month')
   const [loading, setLoading]     = useState(true)
   const [error, setError]         = useState<string | null>(null)
+  const [isSaas, setIsSaas]       = useState(false)
 
   useEffect(() => { fetchAnalytics() }, [period])
 
@@ -44,9 +45,15 @@ export default function AnalyticsPage() {
     setLoading(true)
     setError(null)
     try {
-      const res = await fetch(`/api/analytics?period=${period}`)
+      // Fetch analytics and session in parallel — session provides paymentModel
+      const [res, sess] = await Promise.all([
+        fetch(`/api/analytics?period=${period}`),
+        fetch('/api/auth/session').then(r => r.ok ? r.json() : null).catch(() => null),
+      ])
       if (!res.ok) throw new Error('Failed to load analytics')
       setAnalytics(await res.json())
+      // paymentModel is in the JWT (unlike subscriptionTier) — 'saas' for SaaS providers
+      if (sess?.user?.paymentModel === 'saas') setIsSaas(true)
     } catch {
       setError('Failed to load analytics')
     } finally {
@@ -68,7 +75,7 @@ export default function AnalyticsPage() {
       value: `$${Number(analytics?.netEarnings ?? 0).toFixed(2)}`,
       icon: <DollarSign className="w-4 h-4" />,
       color: 'text-emerald-400',
-      sub: 'after platform fees',
+      sub: isSaas ? 'after booking commission' : 'after platform fees',
       trendUp: null,
     },
     {
@@ -204,12 +211,14 @@ export default function AnalyticsPage() {
                 {
                   label: 'Gross Revenue',
                   value: `$${Number(analytics?.grossRevenue ?? 0).toFixed(2)}`,
-                  sub: 'before platform fees',
+                  sub: isSaas ? undefined : 'before platform fees',
                 },
                 {
-                  label: 'Platform Commission',
+                  label: isSaas ? 'Current Booking Commission' : 'Platform Commission',
                   value: `-$${Number(analytics?.commission ?? 0).toFixed(2)}`,
-                  sub: `${analytics?.commissionRate ?? 0}% per booking`,
+                  sub: isSaas
+                    ? `${analytics?.commissionRate ?? 0}% per booking — SaaS payment arrangement being finalised; rate applies until formally changed`
+                    : `${analytics?.commissionRate ?? 0}% per booking`,
                   valueClass: 'text-muted-foreground',
                 },
                 {
