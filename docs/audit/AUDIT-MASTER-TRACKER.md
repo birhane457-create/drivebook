@@ -2025,3 +2025,29 @@ The subscription page must NOT be changed to show SaaS providers "0% commission"
 Covers: SaaS gating (S1–S4), marketplace preservation (M1–M2), financial integrity (F1–F5), no-calculation-change (N1–N2).
 
 **PX-01 status: CLOSED.** PX-04 (analytics) is next; PX-05 (payout settings UX for existing PLATFORM arrangement) may proceed for the current arrangement — only DIRECT framing waits for Stripe.
+
+
+### 14C — PX-04 fix evidence (Dec 2026)
+
+**Change:** `app/dashboard/analytics/page.tsx` — presentation-only model-aware labels. The page now fetches the session alongside analytics and derives `isSaas` from `paymentModel === 'saas'` (in JWT — unlike `subscriptionTier`).
+
+| Element | Marketplace | SaaS |
+|---|---|---|
+| Gross Revenue | Unchanged, sub: "before platform fees" | Unchanged amount, sub omitted |
+| Commission row label | "Platform Commission" | "Current Booking Commission" |
+| Commission row sub-label | "X% per booking" | "X% per booking — SaaS payment arrangement being finalised; rate applies until formally changed" |
+| Net Earnings KPI sub | "after platform fees" | "after booking commission" |
+| Gross/Commission/Net amounts | Unchanged | **Identical values** — same analytics API fields |
+| Charts, KPIs, completion-rate, ratings | Unchanged | Unchanged |
+
+**Financial integrity preserved (test-verified):**
+- Analytics API route untouched — still computes via `getCommissionRate(tier)`; no `businessModel` reference in the aggregation route (X1)
+- Mobile analytics route untouched — no SaaS label logic added (X2)
+- No aggregation/arithmetic expression changed on the page (F1); avg-earnings-per-booking remains the only derived metric
+- No 0%-commission or transaction-fee claims anywhere (F2)
+- Amounts rendered directly from `analytics.grossRevenue/commission/netEarnings` fields (F3)
+- Reconciliation invariant: page never recomputes net from gross−commission — values come from the API, so totals reconcile with earnings/booking records by construction (F4)
+
+**Tests:** `__tests__/unit/px-04-analytics-model.test.ts` — 13/13 PASS, plus PX-01 regression 13/13 PASS in the same run (26/26 total).
+
+**PX-04 status: CLOSED.** Remaining in UX sequence: PX-05 (payout settings framing for the current PLATFORM arrangement only — no DIRECT framing until Stripe confirms).
