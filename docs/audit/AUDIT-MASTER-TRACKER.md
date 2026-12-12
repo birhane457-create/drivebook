@@ -2074,3 +2074,141 @@ Covers: SaaS gating (S1–S4), marketplace preservation (M1–M2), financial int
 **Tests:** `__tests__/unit/px-05-payout-page-model.test.ts` — 14/14 PASS; combined regression run with PX-01 and PX-04 suites: 40/40 PASS.
 
 **PX-05 status: CLOSED.** Section 14 provider experience findings are now all closed (PX-01 through PX-06). Visual polish (contrast, readability, mobile responsiveness) remains as general UX backlog, not a tracked finding.
+
+
+---
+
+## Section 15 (Authoritative) — SaaS Financial Model Audit (Dec 2026, HEAD 0e46593a4)
+
+Source-level re-audit of application code. Supersedes the planning-only entries in earlier Section 15/15A/15B where they conflict; retains their Stripe/legal gates. No code was modified during this audit.
+
+### 15.0 — Dominant finding: SaaS payment mode is self-deadlocked
+
+`lib/registration/derive-registration-fields.ts` sets `paymentMode = 'DIRECT'` for every SAAS account. Every guarded route treats DIRECT as an error state: `assertPlatformPaymentMode()` throws at booking creation, and the quote-accept, create-intent, and bulk-booking routes return 503 `PAYMENT_MODE_NOT_IMPLEMENTED`. Consequence: a genuine SaaS provider can neither create platform bookings nor complete quote checkout today. The interim model requires `paymentMode = 'PLATFORM'` for SAAS until DIRECT is live.
+
+**Classification: OPEN — CRITICAL.** Fix is Phase A below.
+
+### 15.1 — Commission calculation inventory (re-verified at HEAD)
+
+`getCommissionRate(tier)` has no businessModel awareness. Write-path callers found at HEAD (superset of the earlier audit — two paths are new):
+
+| Caller | Role | SaaS 0% change needed |
+|---|---|---|
+| `app/api/bookings/route.ts` | single booking lock | YES |
+| `app/api/bookings/batch/route.ts` | batch lock | YES |
+| `app/api/bookings/mobile/route.ts` | mobile lock | YES |
+| `app/api/bookings/combined/route.ts` | **NEW — combined lesson+package lock** | YES |
+| `app/api/public/bookings/bulk/route.ts` | public bulk/package lock | YES |
+| `app/api/payments/create-intent/route.ts` | PI-time re-read | YES |
+| `app/api/client/confirm-package-booking/route.ts` | package child lock (H-02) | YES |
+| `app/api/admin/bookings/route.ts` | admin lock | YES |
+| `app/api/bookings/[id]/check-out/route.ts` | missing-Transaction backfill fallback | YES (guarded) |
+| `lib/services/booking-service.ts` `computePricing()` | inline tier switch, wallet-funded path | YES |
+| `lib/services/payment.ts` `calculateCommission()` | commission service | YES |
+| `lib/services/stripe.ts` `createPaymentIntent()` | omitted-rate fallback re-fetch | YES |
+
+Display-only callers (no financial write): analytics route, analytics/mobile route, instructor packages route, subscription page. Offline bookings already hardcode `commissionRate: 0` (VERIFIED).
+
+### 15.2 — Representation defect: commissionRate unit inconsistency
+
+- API booking routes store `Booking.commissionRate` and `Transaction.commissionRate` as a **fraction** (`pct / 100`; GP-5.3 — column is Decimal(5,4), max 9.9999).
+- `computePricing()` returns `commissionRate: commissionPct` (**percent**, e.g. 15) and `createBooking()` writes that value into the same Decimal(5,4) columns — an overflow-risk write that also poisons every consumer that assumes a fraction.
+- Earnings routes (`app/api/instructor/earnings/route.ts`, `this-week/route.ts`) consume the stored rate as a fraction (`price × (1 - rate)`). When the fallback fires on a booking-service-created row holding 15, payout computes as `price × (1 − 15)` — a large negative number. The `?? 0.15` and `price × 0.85` literals only apply on null.
+
+**Classification: OPEN — HIGH.** Phase B.
+
+Secondary divergence on the same path: `computePricing()` sets `platformFeeRate = platformFeePercentage ?? commissionPct` and derives `providerPayout = price − 3.6%`, so wallet-funded bookings created via booking-service deduct the **3.6% platform fee** into `providerPayout` and record `ledgerFee = price − payout` as the "commission share" — economically different from every API route, which deducts the tier commission into `providerPayout`. Two meanings of `providerPayout` depending on creation path. **OPEN — HIGH** (Phase B/C).
+
+### 15.3 — Quote-based checkout across business categories
+
+- Template commission matrix: driving = marketplace, `commissionPercent: 15`, capability on (latent — unreachable today because driving config is `paymentModel: 'marketplace'` and quote checkout throws for non-saas configs); beauty / tax / generic trades (plumber, electrician via `createGenericTradeConfig()`) = saas, `commissionPercent: 0`, commission capability off. `lib/presets/driving/config.ts` duplicates the driving values.
+- `saas-payment.ts` derives `application_fee_amount` solely from `businessConfig.commissionPercent`; `lib/core/business-config.ts` assembles `commissionPercent = capabilities.commission ? Number(settings?.commissionRate ?? 15) : 0` — a **`?? 15` silent default** that would charge a 15% application fee if commission capability is ever enabled without an explicit BusinessSettings rate. The fee is attached without `transfer_data.destination`, so it is bookkeeping on a platform-owned charge, not a Connect split, and its income is invisible to revenue reporting.
+- Route/service contract break: `app/api/instructor/quotes/[bookingId]/submit/route.ts` posts `{ lineItems, totalAmount, depositAmount, notes, validityDays }`, while `submitQuote()` destructures `{ amount, description, validUntil, … }`. The `amount <= 0` / `validUntil <= new Date()` guards pass on `undefined` and the `quote.create` then fails Prisma required-field validation. **OPEN — HIGH** (Phase E).
+- Financial snapshot gap: job requests are created with `price/platformFee/providerPayout/commissionRate = 0`; `submitQuote()` writes `price = amount`, `providerPayout = amount`, leaves `platformFee/commissionRate` at 0; `handleCheckoutComplete()` writes only `Quote.status='PAID'` + `Booking.status='CONFIRMED'` — no `isPaid/paidAt/paymentIntentId`, no Transaction row, no FinancialLedger/LedgerEntry for the collected amount or the application fee. **OPEN — HIGH** (Phase E).
+- Reconciliation mishandles SaaS quote payments: Check 1 flags every SaaS checkout PI as a missing payment (CONFIRMED bookings outside the PENDING_PAYMENT auto-confirm window, no `PAYMENT_COLLECTED` ledger); Check 4 never sees them (`isPaid` never set). **OPEN** (Phase E).
+- Earnings display: paid SaaS quote bookings surface only as scheduled gross at full amount with no Transaction backing; absent from completed/pending platform earnings and from admin revenue (`app/api/admin/revenue/route.ts` aggregates Transaction columns only). **OPEN** (Phase E).
+
+### 15.4 — Payment capture, payout, Stripe/platform fee handling
+
+- Payout service: `buildPayout()` sums locked `Transaction.providerPayout`; never calls `getCommissionRate`; GP-6.4 adjustment locking verified. **VERIFIED.**
+- Webhook booking-payment path reads sealed booking fields (price/providerPayout/commissionRate); package PACKAGE_FEE rows carry `commissionRate: 0` correctly. **VERIFIED.**
+- Subscription activation (checkout.session.completed / customer.subscription.*) writes `Provider.subscriptionTier` from Stripe metadata tier regardless of businessModel — no SaaS normalization. Folded into 15.6.
+- `apply-rate-changes` cron updates PlatformSettings only; existing bookings keep locked rates. **VERIFIED.**
+
+### 15.5 — Refunds, cancellations, disputes
+
+- `calculatePartialPackageRefund()`: package branch is locked-field based and capped by `maxStripeRefund = totalPaid − packageFee`. **VERIFIED (packages).** Non-package branch returns full `booking.price` uncapped against the amount actually charged (deposit-only PIs, wallet-funded lessons, quote bookings). **OPEN — HIGH** (Phase F).
+- `cancelBooking()`: issues **no Stripe refund**, credits the client wallet the full refund amount for `source === 'platform'`, cancels open Transactions, records refunds from stored fields — and contains **no paymentMode guard** (unlike `approveCancellation()`, which calls `assertPlatformPaymentMode()`). SaaS quote bookings default `source: 'platform'`, so cancelling one credits wallet full value on a card-paid charge while the platform retains the application fee: the WLA-005 double-recovery asymmetry, now grounded in source. **OPEN — HIGH** (Phase F).
+- `approveCancellation()`: CAS gate, deterministic Stripe idempotency key, mandatory wallet DEBIT (WAL-04), atomic REFUND_ISSUED ledger, partial-failure stamping. Weaknesses: `overrideAmount` bypasses recalculation and is never re-capped against `packageTotalPaid`/the Stripe charge; the constant `approve-cancel-${bookingId}` key makes a second, legitimate partial refund on the same booking impossible through this path. **OPEN — MEDIUM** (Phase F).
+- Admin transaction refund route (`app/api/admin/transactions/[transactionId]/refund/route.ts`): RBAC + `maxRefundAmount`, CAS COMPLETED→REFUNDING, amount ≤ transaction amount, Stripe refund with constant `admin-refund-${transactionId}` key, atomic REFUND transaction + REFUND_ISSUED ledger, splits from stored Transaction fields. Defects: (1) `recordFullRefund` **credits the client wallet on top of the Stripe card refund** — the opposite wallet direction from `approveCancellation()`'s WAL-04 debit (client double-recovery); (2) `deductFromInstructor` debits the provider the **full refund amount** rather than the payout share, including the platform-fee portion; (3) **no paymentMode/assert guard** — would refund a DIRECT-mode provider's transaction; (4) constant idempotency key blocks sequential distinct partial refunds. **OPEN — HIGH** (Phase F).
+- Disputes: full lifecycle present — `charge.dispute.created/updated/closed` handlers; StripeDispute upsert; `DISPUTE_OPENED` ledger at-risk entry; `Provider.payoutHold` freeze/release; `DISPUTE_WON` clears liability and releases hold; `DISPUTE_LOST` records amount + Stripe fee outflow and creates a recovery ADJUSTMENT against the provider's future payouts when the booking was already paid out; out-of-band `charge.refunded` sync uses cumulative-delta accounting against REFUND_* ledger entries inside a SERIALIZABLE transaction. **VERIFIED (core lifecycle).** Residual gaps: no Booking status transition on dispute, no provider-facing dispute notification (ops alert only). **OPEN — LOW.**
+
+### 15.6 — Subscription enforcement (SaaS PREMIUM-only)
+
+- Registration always creates a BASIC trial (`createOrReuseTrialSubscription` hardcodes `tier: 'BASIC'`) for every business model; SaaS PREMIUM-only exists only as dashboard UI copy (PX-01).
+- Both server checkout paths (`app/api/instructor/subscription/route.ts`, `app/api/subscriptions/checkout/route.ts`) validate tier against the marketplace whitelist only; businessModel/paymentMode never read. A SaaS provider can start marketplace-priced BASIC/PRO/STUDIO/PREMIUM checkout; the fallback path can write `Provider.subscriptionTier` with no Stripe binding.
+- One shared catalogue: `SUBSCRIPTION_PLANS` + `STRIPE_PRICE_IDS` have no SaaS SKU and no higher-priced SaaS Premium; `SAAS_PREMIUM` exists only as a steering proposal.
+- Webhook activation writes the metadata tier regardless of businessModel (no SaaS normalization or rejection of non-PREMIUM for SaaS).
+
+**Classification: OPEN — enforcement absent at every layer.** (Phase G; live pricing additionally BLOCKED BY STRIPE for new price objects.)
+
+### 15.7 — Earnings / analytics / reconciliation / reporting
+
+- Percent/decimal fallback hazard and `0.85` literals: confirmed in both earnings routes and reconciliation Check 4 (`providerPayout ?? price × 0.85`), plus a second hazard — **zero (not null) payout rows** (quote-path rows before `submitQuote`) backfill as `platformFee = full price`, recording the entire booking value as platform commission. **OPEN — HIGH** (Phases B/E).
+- Admin revenue: aggregates stored Transaction columns only; no recommission. **VERIFIED** — with the SaaS-invisibility consequence recorded under 15.3.
+- Historical booking protection: payouts, ledger reads, refund records, and rate-change cron all consume locked per-booking fields; no retroactive recalculation path exists. **VERIFIED**, with the reconciliation backfill caveats above.
+
+### 15.8 — businessModel / paymentMode financial touchpoints
+
+`businessModel` currently affects financial behaviour in exactly zero calculation paths (commission, pricing, payouts, refunds, ledger). Its only runtime effects are UI gating (nav Quotes/Payout Wallet, PX banners) and session `paymentModel` derivation. `paymentMode` affects behaviour only as the DIRECT guard set (503 routes + `assertPlatformPaymentMode`) — which, per 15.0, currently deadlocks SaaS rather than enabling anything. Both facts are the core gap this audit's implementation sequence closes.
+
+### 15.9 — Affected-field / API / job / UI inventory
+
+- **DB fields:** `Booking.commissionRate` (representation unification), `Booking.platformFee` (semantics per path), `Booking.providerPayout`, new `Booking.saasTransactionFee` (Phase D), `Provider.paymentMode` (Phase A interim value), `Provider.businessModel` (passes into rate resolution), `PlatformSettings.saasTransactionFeePercent` (Phase D), `Transaction.commissionRate/platformFee/providerPayout`, `Quote.amount/depositAmount/totalAmount`, `StripeDispute`, `Provider.payoutHold`.
+- **APIs:** every 15.1 caller; `saas-payment.ts` checkout + completion; quote submit/accept routes; admin transaction refund route; earnings + this-week; analytics (web/mobile); admin revenue; subscription checkout routes; register route.
+- **Jobs:** `reconcile-stripe` (Checks 1/4/5), `weekly-payouts` (no change — locked sums), `apply-rate-changes` (no change).
+- **UI:** subscription page (already SaaS-aware), earnings/analytics labels (done), payout settings banner (done), quote-submit form ↔ service contract (Phase E).
+
+### 15.10 — Implementation sequence (gated; nothing implemented in this audit)
+
+| Phase | Scope | Gate |
+|---|---|---|
+| A | SAAS registration derives `paymentMode='PLATFORM'` interim; DIRECT derivation moves behind the server-side activation gate; guards retained for explicitly-set DIRECT | None — safe, reversible; unblocks SaaS platform + quote checkout |
+| B | Unify `commissionRate` to fraction everywhere incl. `computePricing()`; audit existing percent-valued rows; fix earnings/reconciliation fallback math (`(1 − rate)` on fraction; drop negative-payout hazard; null vs zero payout handling) | A |
+| C | `getEffectiveCommissionRate(tier, businessModel)` → 0 for SAAS; wire every 15.1 write path incl. combined route, `computePricing`, check-out backfill, create-intent/stripe.ts fallbacks; snapshot lock on booking | B |
+| D | SaaS interim transaction fee behind feature flag: `PlatformSettings.saasTransactionFeePercent` + `Booking.saasTransactionFee`; deducted from `providerPayout` for SAAS only while flag on; fee terminates when DIRECT activates for that provider | C for code; **activation BLOCKED BY LEGAL/ACCOUNTING** (rate fixation, GST/ACL) and cost data |
+| E | Quote financial completeness: submit-route/service contract fix; `handleCheckoutComplete()` writes booking snapshot (isPaid/paidAt/paymentIntentId/platformFee=application fee/providerPayout=commission-net amount/commissionRate=0 for SaaS) + Transaction + PAYMENT_COLLECTED ledger; reconciliation recognizes `saas_booking` PIs; earnings/admin revenue include SaaS transactions; remove `?? 15` template default (fail to 0) | A–C |
+| F | Refund/correction package: cap non-package refund base at amount actually charged; `cancelBooking()` card-refund path + paymentMode guard (replace unconditional wallet credit); admin refund route — wallet DEBIT not credit, provider deduction capped to payout share, paymentMode guard, per-refund idempotency keys enabling sequential partials; `approveCancellation()` override cap | C |
+| G | Subscription enforcement: server-side SaaS→PREMIUM-only validation in both checkout routes + registration trial tier for SAAS + webhook activation normalization; SaaS Premium Stripe price objects | Code none; **live pricing BLOCKED BY STRIPE** |
+| H | Residual LOW items: dispute-time Booking status transition + provider dispute notification | After F |
+
+**Marketplace invariants for every phase:** commission rates, payout cadence, wallet/package flows, offline handling, dispute handling, and historical bookings remain byte-identical; every change is additive or SaaS-conditional.
+
+### 15.11 — Required regression tests (per phase)
+
+- **A:** SAAS provider platform-booking create succeeds; SAAS quote accept returns checkout URL (no 503); MARKETPLACE paths byte-identical; explicitly-set DIRECT still 503s all three guarded routes and still trips `assertPlatformPaymentMode`.
+- **B:** `computePricing()` stores fraction 0.15; every API route stores fraction; earnings fallback on fraction row yields `price × 0.85`; percent-legacy row (if any survive) flagged by migration check, never silently consumed; zero-payout quote row no longer backfills as 100% platform fee.
+- **C:** For each 15.1 path × both models: marketplace commission/payout/platformFee unchanged vs pre-change snapshot; SAAS new bookings get `commissionRate=0`, `providerPayout=price`, aligned Transaction rows; historical rows untouched (row-hash comparison).
+- **D (flag off):** output parity with C. **D (flag on, test env only):** SAAS booking stores `saasTransactionFee = price × rate`, `providerPayout = price − fee`, `platformFee=0`, `commissionRate=0`; marketplace rows carry no fee field; flag-off after flag-on produces no residual fee on new rows.
+- **E:** paid SaaS quote → Transaction + PAYMENT_COLLECTED ledger + booking snapshot fields set; earnings include it; admin revenue includes it; reconcile-stripe Check 1 resolves `saas_booking` PI without flagging; quote submit happy-path passes service contract; `?? 15` default absent — unconfigured commission yields fee 0.
+- **F:** non-package refund base ≤ amount actually charged (deposit/wallet/quote fixtures); admin refund: wallet DEBIT accompanies card refund, provider deduction ≤ stored providerPayout, DIRECT-mode transaction refund → 503, two sequential partial refunds produce two distinct Stripe refund IDs; `cancelBooking()` on a card-paid booking issues Stripe refund (or documented policy path) and never credits wallet on top.
+- **G:** SaaS checkout request for BASIC/PRO/STUDIO → 403 with PREMIUM-only message; marketplace checkout for all four tiers unchanged; webhook activation for SaaS provider normalizes/rejects non-PREMIUM.
+
+### 15.12 — Classification summary
+
+| Area | Status |
+|---|---|
+| Payout service locked-sum behaviour | VERIFIED |
+| Webhook booking-payment sealed-field behaviour | VERIFIED |
+| Historical booking protection (payouts/ledger/rate-change) | VERIFIED |
+| Offline bookings commission handling | VERIFIED |
+| Dispute lifecycle (open/update/close, hold, recovery adjustment, refund sync) | VERIFIED (residual LOW items OPEN) |
+| Admin revenue aggregation basis | VERIFIED |
+| SaaS payment-mode deadlock (registration → DIRECT) | OPEN — CRITICAL (Phase A) |
+| commissionRate unit inconsistency + fallback math | OPEN — HIGH (Phase B) |
+| SaaS 0% commission not implemented; caller set incl. combined route | OPEN (Phase C) |
+| Quote checkout financial completeness + route contract break + `?? 15` default | OPEN — HIGH (Phase E) |
+| Refund/cancellation defects (wallet credit asymmetry, admin refund route, caps, idempotency keys) | OPEN — HIGH (Phase F) |
+| SaaS PREMIUM-only subscription enforcement | OPEN (Phase G) |
+| SaaS interim transaction fee activation/rate | BLOCKED BY LEGAL / ACCOUNTING REVIEW |
+| DIRECT configuration, pricing arrangement, Express migration, live SaaS pricing | BLOCKED BY STRIPE |
