@@ -82,8 +82,18 @@ export default function PayoutSettingsPage() {
   const [connectingStripe, setConnectingStripe] = useState(false);
   const [checkingStatus, setCheckingStatus] = useState(false);
   const [stripeStatus, setStripeStatus] = useState<StripeAccountStatus | null>(null);
+  const [isSaas, setIsSaas] = useState(false);
   const abnDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchParams = useSearchParams();
+
+  // Resolve business model once — SaaS providers see an explanatory banner.
+  // paymentModel is in the JWT ('saas' for SaaS providers).
+  useEffect(() => {
+    fetch('/api/auth/session')
+      .then(r => (r.ok ? r.json() : null))
+      .then(sess => { if (sess?.user?.paymentModel === 'saas') setIsSaas(true); })
+      .catch(() => {});
+  }, []);
 
   // Handle Stripe Connect return
   useEffect(() => {
@@ -348,6 +358,21 @@ export default function PayoutSettingsPage() {
         </div>
       )}
 
+      {isSaas && (
+        <div className="mb-6 flex items-start gap-3 p-4 rounded-xl border border-amber-500/30 bg-amber-500/5">
+          <Info className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
+          <div>
+            <p className="text-sm font-semibold text-amber-600">SaaS payment arrangement — interim setup</p>
+            <p className="text-xs text-muted-foreground mt-1">
+              Customer payments for your bookings are currently processed through DriveBook&apos;s payment infrastructure,
+              and your earnings are paid out to this connected Stripe account under the existing payout arrangement.
+              This setup is temporary — a direct payment arrangement for SaaS accounts is not yet available and will
+              be announced when it goes live. Your Stripe onboarding and account status below apply exactly as shown.
+            </p>
+          </div>
+        </div>
+      )}
+
       <form onSubmit={handleSave} className="space-y-6">
 
         {/* Payout Method */}
@@ -395,7 +420,11 @@ export default function PayoutSettingsPage() {
                           <CheckCircle className="h-5 w-5 text-emerald-400 flex-shrink-0 mt-0.5" />
                           <div>
                             <p className="text-sm font-semibold text-emerald-400">Stripe account ready — automatic payouts active</p>
-                            <p className="text-xs text-emerald-400 mt-1">Your earnings are paid automatically every Tuesday at 2:00 AM. Lessons must be completed at least 48 hours before the payout run.</p>
+                            <p className="text-xs text-emerald-400 mt-1">
+                              {isSaas
+                                ? 'Earnings from bookings processed through DriveBook are paid to this account automatically every Tuesday at 2:00 AM (Perth time). Lessons must be completed at least 48 hours before the payout run.'
+                                : 'Your earnings are paid automatically every Tuesday at 2:00 AM. Lessons must be completed at least 48 hours before the payout run.'}
+                            </p>
                             <p className="text-xs text-green-500 mt-1 font-mono">Account: {s.stripeAccountId.slice(0, 20)}…</p>
                           </div>
                         </div>
