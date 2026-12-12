@@ -8,7 +8,7 @@
 **v11 status:** v11's technical analysis (webhook specs, ledger separation, DirectSettlementEntry, refund lifecycle, dispute handling) remains useful research. The fee model itself (2.5% vs subscription-only vs provider choice) is unresolved and under research.  
 **Document authored:** 2026-11-06 (v11 corrections committed `07f17cd4`; research direction added this revision)  
 
-**Product-owner direction:** Investigate three payment model options before committing. Use Option A (SaaS subscription only) as the initial baseline. Do not commit to the 2.5% fee model. Do not commit to subscription-only as the final choice. Research whether both models can coexist. Separate the SaaS subscription decision from the payment-processing decision.
+**Product-owner direction:** **Option A (SaaS subscription only, `fees_collector: "stripe"`) is the confirmed preferred model for the initial pilot.** DriveBook hands off payment processing, refunds, chargebacks and disputes to the provider. DriveBook does not collect marketplace commission on SaaS bookings. DriveBook bills the provider separately for SaaS subscription. Providers must have full Stripe Dashboard access to handle disputes — Express Dashboard does not support self-service dispute handling. Phase 0 (Stripe written confirmation) must complete before Phase 1 code work begins.
 
 **Sources inspected (code):**  
 - `lib/services/stripe.ts` — `createConnectAccount()`: `type: 'express'`, `country: 'AU'`  
@@ -44,29 +44,53 @@ The product owner has determined that the fee model should not be finalised befo
 - **Option A / Option B / Option C** = the payment-fee collection and commercial revenue models that can be layered on top of the DIRECT charge type. These determine who pays Stripe's processing fees, whether DriveBook collects an application fee, and how DriveBook earns revenue.
 - Both Option A and Option B use DIRECT charges. The difference is the fee-collector configuration and whether an application fee is charged.
 
-### Option A — SaaS subscription only (recommended initial baseline)
+### Option A — SaaS subscription only ✅ CONFIRMED PREFERRED MODEL
 
 The provider connects an existing or new Stripe account to DriveBook. The provider:
 - Receives customer payments directly into their connected Stripe account
 - Pays Stripe's normal processing fees (1.70% + A$0.30 AU domestic)
-- Manages refunds and disputes through their Stripe Dashboard
+- **Manages refunds and disputes themselves** — DriveBook hands off financial responsibility
 - Controls their own Stripe balance and payouts
 - Pays DriveBook a monthly or annual SaaS subscription
 
-**Stripe configuration to investigate:**
-- Charge type: Direct charge
-- `dashboard: "full"`
+DriveBook:
+- Provides the booking software, payment references and customer communication tools
+- Maintains booking and cancellation history
+- Notifies providers when refunds or disputes occur via webhooks
+- Bills the SaaS subscription separately
+- Does NOT collect marketplace commission on SaaS bookings
+- Does NOT take financial responsibility for settling the provider's customer payments
+
+**Stripe configuration to investigate (Phase 0 confirmation required):**
+- Charge type: Direct charge (on the connected account, using `Stripe-Account` header)
+- `dashboard: "full"` — **required** so providers can handle disputes themselves (see note below)
 - `fees_collector: "stripe"` — Stripe collects processing fees from the connected account directly
-- `losses_collector: "stripe"` — Stripe absorbs negative balances
-- `application_fee_amount`: none (DriveBook earns subscription revenue, not per-transaction fees)
+- `losses_collector: "stripe"` — Stripe absorbs negative balances (eligibility must be confirmed)
+- `application_fee_amount`: **none** — DriveBook earns subscription revenue, not per-transaction fees
+- No `transfer_data.destination` — this is direct-charge, not destination-charge architecture
 
-**Stripe Connect pricing (Stripe handles pricing):** Under the published Australian Connect pricing, the "Stripe handles pricing" model has **no additional platform account fees or payout fees** charged to DriveBook. Connected providers still pay Stripe's standard payment-processing fees (1.70% + A$0.30 AU domestic per transaction) directly to Stripe — these are the provider's own Stripe costs, not DriveBook's. DriveBook pays nothing per account or per payout. Source: [Stripe AU Connect pricing](https://stripe.com/au/connect/pricing).
+**Dashboard access requirement (critical):**
+Stripe's documentation explicitly states that Express Dashboard does not provide self-service dispute handling. If providers are expected to handle disputes themselves, they require **full Dashboard access** (Standard accounts or Accounts v2 with full Dashboard). This may mean existing Express accounts cannot be directly reused and a migration or new account creation process is required. This must be confirmed with Stripe before implementation.
 
-**Advantages:** Simpler reconciliation; no per-transaction margin calculation; no 2.5% fee to explain; less financial exposure for DriveBook; clear separation of SaaS revenue from payment revenue.
+**DriveBook's residual responsibilities even after handoff:**
+- Maintain booking records and payment references for customer support
+- Route customer support queries to the responsible provider
+- Synchronise refund/dispute status via webhooks so booking state stays accurate
+- Provide audit trail for SaaS subscription billing
 
-**Revenue share:** Under the "Stripe handles pricing" model, Stripe's published AU Connect pricing states that platforms "can qualify and earn a revenue share from Stripe." This is subject to Stripe qualification and is **not guaranteed**. DriveBook may separately investigate the revenue-share programme as an additional revenue stream alongside SaaS subscriptions, but must not assume eligibility.
+**What DriveBook cannot guarantee:**
+DriveBook hands off dispute and refund management, but Stripe's Connect agreement defines the actual legal liability allocation. Stripe's AU Connect pricing under `fees_collector: "stripe"` is described as platforms earning revenue share (subject to eligibility) with Stripe absorbing loss liability — but actual coverage must be confirmed in the written Stripe agreement. DriveBook must not promise providers or customers that it has zero legal or contractual responsibility until the agreement terms are reviewed.
 
-**Disadvantages:** DriveBook does not earn transaction-based revenue (unless revenue share is qualified); providers manage their own Stripe account. DriveBook still incurs its own payment-related costs (SaaS subscription billing, disputes on its own platform-level transactions, other platform services) — these are separate from provider lesson-payment processing, which has no additional platform account or payout fees under the published Stripe-handled pricing model.
+**Stripe Connect pricing (Stripe handles pricing):** Under the published Australian Connect pricing, the "Stripe handles pricing" model has **no additional platform account fees or payout fees** charged to DriveBook. Connected providers pay Stripe's standard processing fees (1.70% + A$0.30 AU domestic) directly. Source: [Stripe AU Connect pricing](https://stripe.com/au/connect/pricing).
+
+**Revenue share:** Under this model, Stripe's published AU Connect pricing states that platforms "can qualify and earn a revenue share from Stripe." This is subject to Stripe qualification and is not guaranteed. May be investigated separately alongside SaaS subscriptions, but must not be assumed.
+
+**Why this is simpler than Option B:**
+- No per-transaction margin calculation
+- No 2.5% fee to explain or justify to providers
+- No DriveBook payment-loss exposure on provider disputes
+- Clear clean separation: DriveBook is a software platform, not a payment intermediary
+- Reconciliation is straightforward: DriveBook only tracks SaaS billing, not lesson payments
 
 ### Option B — SaaS subscription plus DriveBook's 2.5% combined fee (described in sections 2–12)
 
@@ -116,26 +140,29 @@ The provider chooses one payment arrangement during Stripe onboarding. Plan A (i
 - [Stripe — Build a SaaS platform](https://docs.stripe.com/connect/integrate-billing-connect)
 - [Stripe — Connect configuration recommendations](https://docs.stripe.com/connect/configuration-migration-guide)
 
-### Written Stripe confirmation required
+### Written Stripe confirmation required (Phase 0 — must complete before Phase 1)
 
-The following must be confirmed **in writing** with Stripe before any fee model is accepted or DIRECT mode is activated:
+**Preferred model is confirmed: Option A** (direct charges, `fees_collector: "stripe"`, providers handle refunds/disputes, DriveBook earns SaaS subscription only). The following items must be confirmed **in writing** with Stripe before any DIRECT implementation begins:
 
-1. **Australian platform eligibility:** Confirmation that DriveBook's Australian Stripe account can use the proposed Connect configurations (Accounts v2, direct charges, both `fees_collector` values).
-2. **Both pricing arrangements coexisting:** Confirmation that one Australian Connect platform agreement can support both `fees_collector: "stripe"` (Option A) and `fees_collector: "application"` (Option B) simultaneously, with different connected accounts on each model.
-3. **Full Dashboard access:** Confirmation that `dashboard: "full"` provides connected accounts with full Stripe Dashboard access under both fee-collector configurations.
-4. **Existing Express account migration:** Confirmation of whether existing v1 Express accounts can be migrated in place to Accounts v2, or whether replacement and provider re-onboarding is required.
-5. **Existing provider Stripe account connection:** Confirmation of whether providers can connect their own existing Stripe accounts to DriveBook's platform, and what the onboarding requirements are for existing accounts.
-6. **Platform revenue-share eligibility:** Confirmation of whether DriveBook qualifies for Stripe's revenue-share programme under the "Stripe handles pricing" model, and what the terms are.
+1. **Australian platform eligibility:** Confirmation that DriveBook's Australian Stripe account can operate as a Connect platform using direct charges with `fees_collector: "stripe"` for SaaS providers.
 
-### Recommended next research step
+2. **Full Dashboard access for providers:** Confirmation that connected accounts can receive **full** Stripe Dashboard access (not Express Dashboard). Stripe explicitly warns that Express Dashboard does not support self-service dispute handling. Since providers handle their own disputes in Option A, full Dashboard access is required. If Standard accounts or Accounts v2 are needed, confirm migration path from existing Express accounts.
 
-Prepare a formal Stripe support enquiry covering the six confirmation items above. Ask for answers specific to DriveBook's Australian platform account, not generic documentation explanations.
+3. **Provider dispute responsibility confirmed:** Confirmation that under `fees_collector: "stripe"` direct charges, the connected provider — not DriveBook — is responsible for responding to and funding chargebacks and disputes on their customer payments.
 
-The most important question: Can one Australian Stripe Connect platform operate two groups of connected accounts simultaneously — one using Stripe-handled pricing (providers pay their own processing fees) and another using application-handled pricing (DriveBook pays processing fees from the application fee)?
+4. **Stripe loss liability:** Confirmation of whether Stripe absorbs negative balances (`losses_collector: "stripe"`) under the `fees_collector: "stripe"` direct-charge model for Australian accounts.
 
-Also request confirmation of the actual pricing schedule and whether full Dashboard access is available in both arrangements.
+5. **Existing Express account migration or replacement:** Confirmation of whether existing v1 Express accounts can be migrated to Accounts v2 (or converted to Standard), or whether replacement and provider re-onboarding is required. If migration is not supported, confirm the new account creation process.
 
-The next meaningful evidence should come from Stripe's written response, not another round of ADR wording changes.
+6. **Existing provider Stripe account connection:** Confirmation of whether providers can connect their own existing Stripe accounts (not created by DriveBook) to the platform, and what the onboarding requirements are.
+
+7. **Platform revenue-share eligibility (secondary):** Confirmation of whether DriveBook qualifies for Stripe's revenue-share programme under the "Stripe handles pricing" model, and what the terms are. This is not required for the MVP pilot — it is an optional additional revenue stream to investigate after launch.
+
+### Recommended next step
+
+Prepare a Stripe support enquiry specific to DriveBook's Australian platform account covering items 1–6 above. The most critical question is item 2: whether connected providers can receive full Stripe Dashboard access to handle disputes themselves, and whether this requires account migration from Express.
+
+Do not begin Phase 1 implementation until written answers to items 1–4 are received.
 
 ### Key principle: separate subscription from payment processing
 
@@ -143,14 +170,13 @@ A provider can pay DriveBook for software (SaaS subscription) while separately d
 
 A provider can pay DriveBook for software (SaaS subscription) while separately deciding how their customers' payments are processed. These do not need to be the same commercial decision. This separation is the strongest direction to investigate before the ADR is revised.
 
-### Boundaries (preserve while research is ongoing)
+### Boundaries (in force until Phase 0 completes)
 
-- Existing PLATFORM marketplace payments remain unchanged
+- Existing PLATFORM marketplace payments remain unchanged — no code changes
 - No DIRECT implementation or account migration
-- No commitment to the 2.5% fee model
-- No commitment to subscription-only payments as the final choice
-- Research both models and whether provider choice is supported
-- Make a final product-owner decision only after technical, commercial and Stripe eligibility evidence is available
+- No DIRECT activation — 503 guards remain in place
+- Option A is the confirmed preferred model — Option B research is closed
+- SaaS subscription billing remains independent of payment processing decisions
 
 ---
 
