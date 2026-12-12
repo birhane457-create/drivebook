@@ -214,6 +214,18 @@ export async function POST(request: Request) {
           );
         }
 
+        // Phase A (Section 15.A2): SaaS interim activation gate for
+        // package child bookings — provider row fully included.
+        {
+          const { saasPaymentsBlocked } = await import('@/lib/services/saas-gate')
+          if (await saasPaymentsBlocked(txBooking.provider as any)) {
+            throw Object.assign(
+              new Error('SaaS payments are not yet available for this business.'),
+              { code: 'SAAS_PAYMENTS_NOT_ENABLED' }
+            );
+          }
+        }
+
         // ── 4. H-02 FIX: Locked rate and financial calculations ──────────────
         // POLICY (2026-10-18): Use instructor's CURRENT rate at booking confirmation
         // time, NOT the original package purchase rate. This implements the approved

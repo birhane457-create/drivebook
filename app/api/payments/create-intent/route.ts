@@ -182,6 +182,15 @@ async function handleBookingPaymentIntent(bookingId: string, amount?: number, se
       }, { status: 503 });
     }
 
+    // Phase A (Section 15.A2): SaaS interim activation gate — quote/payment
+    // intents for SaaS providers stay blocked until saasPaymentsEnabled is ON.
+    {
+      const { saasPaymentsBlocked, SAAS_PAYMENTS_BLOCKED_RESPONSE } = await import('@/lib/services/saas-gate')
+      if (await saasPaymentsBlocked(booking?.provider as any)) {
+        return NextResponse.json(SAAS_PAYMENTS_BLOCKED_RESPONSE, { status: 503 });
+      }
+    }
+
     if (!booking) {
       return NextResponse.json({ error: 'Booking not found' }, { status: 404 });
     }

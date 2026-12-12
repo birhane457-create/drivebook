@@ -300,6 +300,7 @@ export async function POST(req: NextRequest) {
         subscriptionTier: true,
         syncGoogleCalendar: true,
         businessName: true,  // WLA-015 FIX: needed for white-label email sender
+        businessModel: true, // Phase A: SaaS interim activation gate input
         hourlyRate: true,
         timezone: true,
         state: true,
@@ -349,6 +350,16 @@ export async function POST(req: NextRequest) {
     const serviceAreaException = providerValidation.ok
       ? providerValidation.warnings.find(w => w.code === 'SERVICE_AREA_EXCEPTION') ?? null
       : null
+
+    // Phase A (Section 15.A2): SaaS interim activation gate — provider-created
+    // bookings for SaaS accounts stay blocked until Phases B/C pass and the
+    // flag is ON.
+    {
+      const { saasPaymentsBlocked, SAAS_PAYMENTS_BLOCKED_RESPONSE } = await import('@/lib/services/saas-gate')
+      if (await saasPaymentsBlocked(instructor as any)) {
+        return NextResponse.json(SAAS_PAYMENTS_BLOCKED_RESPONSE, { status: 503 })
+      }
+    }
 
     // -- WALLET CHECK ----------------------------------------------------------
     // Every client added via POST /api/clients now has a userId (silently

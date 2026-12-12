@@ -37,6 +37,7 @@ export async function POST(req: NextRequest) {
         subscriptionTier: true, hourlyRate: true, approvalStatus: true, isActive: true,
         timezone: true, state: true,
         bookingBufferMinutes: true, enableTravelTime: true, travelTimeMinutes: true,
+        businessModel: true, paymentMode: true,
       },
     });
     if (!instructor) return NextResponse.json({ error: 'Instructor not found' }, { status: 404 });
@@ -105,6 +106,14 @@ export async function POST(req: NextRequest) {
           error: 'This student has a DriveBook account linked to your profile. Please use a platform booking so they can pay through their wallet.',
           platformClientBlocked: true,
         }, { status: 403 });
+      }
+    }
+
+    // Phase A (Section 15.A2): SaaS interim activation gate for offline bookings.
+    {
+      const { saasPaymentsBlocked, SAAS_PAYMENTS_BLOCKED_RESPONSE } = await import('@/lib/services/saas-gate')
+      if (await saasPaymentsBlocked(instructor as any)) {
+        return NextResponse.json(SAAS_PAYMENTS_BLOCKED_RESPONSE, { status: 503 })
       }
     }
 

@@ -213,6 +213,7 @@ export async function POST(req: NextRequest) {
         hourlyRate: true,
         timezone: true,
         state: true,
+        businessModel: true, // Phase A: SaaS interim activation gate input
         user: { select: { email: true } },
       },
     })
@@ -290,6 +291,14 @@ export async function POST(req: NextRequest) {
     const clientMap = new Map<string, ClientWithUser>(
       clients.map((c: any) => [c.id, c as unknown as ClientWithUser])
     )
+
+    // Phase A (Section 15.A2): SaaS interim activation gate for batch bookings.
+    {
+      const { saasPaymentsBlocked, SAAS_PAYMENTS_BLOCKED_RESPONSE } = await import('@/lib/services/saas-gate')
+      if (await saasPaymentsBlocked(instructor as any)) {
+        return NextResponse.json(SAAS_PAYMENTS_BLOCKED_RESPONSE, { status: 503 })
+      }
+    }
 
     const commissionRatePct = await getCommissionRate(instructor.subscriptionTier ?? 'BASIC')
     const commissionRate = commissionRatePct / 100

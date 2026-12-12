@@ -677,14 +677,17 @@ describe('Backward compatibility', () => {
   it('BC-2 | Driving + SAAS still works', () => {
     const d = deriveRegistrationFields({ businessType: 'driving', businessModel: 'SAAS' })
     expect(d.businessModel).toBe('SAAS')
-    expect(d.paymentMode).toBe('DIRECT')
+    // Phase A fix: SaaS derives PLATFORM so the saas-gate can control activation,
+    // rather than DIRECT which deadlocks all SaaS bookings permanently.
+    expect(d.paymentMode).toBe('PLATFORM')
     expect(d.commercialAgreementStatus).toBe('PENDING')
   })
 
-  it('BC-3 | Non-driving omitted model → SAAS + DIRECT', () => {
+  it('BC-3 | Non-driving omitted model → SAAS + PLATFORM', () => {
     const d = deriveRegistrationFields({ businessType: 'electrician' })
     expect(d.businessModel).toBe('SAAS')
-    expect(d.paymentMode).toBe('DIRECT')
+    // Phase A fix: PLATFORM (not DIRECT) — gate blocks payment routes until saasPaymentsEnabled
+    expect(d.paymentMode).toBe('PLATFORM')
   })
 
   it('BC-4 | 503 guards unchanged', () => {
@@ -1232,15 +1235,16 @@ describe('Commercial payment-service gate — DIRECT-mode 503 guards present', (
     expect(account).toContain('directPayments: false')
   })
 
-  it('PG-5 | All SaaS providers derive paymentMode=DIRECT at registration', () => {
-    // This confirms the derivation correctly marks SaaS for the payment gate
+  it('PG-5 | All SaaS providers derive paymentMode=PLATFORM at registration (Phase A fix)', () => {
+    // Phase A: SaaS now derives PLATFORM (not DIRECT). The saas-gate
+    // (lib/services/saas-gate.ts) blocks payment routes until saasPaymentsEnabled
+    // is explicitly turned ON. DIRECT mode is no longer used for new registrations.
     for (const bt of ['driving', 'plumber', 'electrician', 'beauty', 'tax']) {
-      const model = bt === 'driving' ? 'SAAS' : undefined
       const input = bt === 'driving'
         ? { businessType: bt, businessModel: 'SAAS' as const }
         : { businessType: bt }
       const d = deriveRegistrationFields(input)
-      expect(d.paymentMode).toBe('DIRECT')
+      expect(d.paymentMode).toBe('PLATFORM')
       expect(d.businessModel).toBe('SAAS')
     }
   })
