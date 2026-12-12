@@ -215,8 +215,11 @@ function groupTransactionsByWeek(transactions: Transaction[], tz: string): Weekl
 
 export default function EarningsPage() {
   const { data: session } = useSession();
-  const subscriptionTier = (session?.user as any)?.subscriptionTier as string | undefined;
-  const isPremium = subscriptionTier === 'PREMIUM';
+  // Gate on paymentModel (in JWT) rather than subscriptionTier (not in JWT).
+  // subscriptionTier is not added to the session token, so reading it from
+  // session.user always returns undefined and isPremium is always false.
+  const paymentModel = (session?.user as any)?.paymentModel as string | undefined;
+  const isSaas = paymentModel === 'saas';
   const [earnings, setEarnings] = useState<EarningsData | null>(null);
   const [loading, setLoading] = useState(true);
   const [instructorTz, setInstructorTz] = useState(DEFAULT_TIMEZONE);
@@ -314,8 +317,8 @@ export default function EarningsPage() {
           </Link>
         </div>
 
-        {/* DIRECT payment mode — unavailable notice */}
-        {isPremium && (
+        {/* SaaS interim notice — payments processed via DriveBook PLATFORM while DIRECT is pending */}
+        {isSaas && (
           <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 flex items-start gap-3">
             <div className="w-8 h-8 rounded-lg bg-amber-500/10 flex items-center justify-center shrink-0 mt-0.5">
               <svg className="w-4 h-4 text-amber-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -323,11 +326,10 @@ export default function EarningsPage() {
               </svg>
             </div>
             <div className="flex-1">
-              <p className="text-sm font-semibold text-amber-600">Direct payments — not yet available</p>
+              <p className="text-sm font-semibold text-amber-600">SaaS payments — using DriveBook payment infrastructure</p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Your account is configured for direct payments. This feature is not yet operational.
-                You can use all non-payment features (calendar, CRM, scheduling, documents, branding).
-                Online payment booking will be available once direct payments are enabled.
+                Your bookings are currently processed through DriveBook&apos;s payment system while your direct payment arrangement is being set up.
+                A temporary platform transaction fee applies. All booking, scheduling and CRM features are fully available.
               </p>
             </div>
           </div>
@@ -351,7 +353,11 @@ export default function EarningsPage() {
             <ul className="text-xs text-muted-foreground space-y-0.5">
               <li>· Recorded when bookings are completed and checked out</li>
               <li>· Payouts processed automatically every Tuesday (AWST)</li>
-              <li>· Commission deducted before payout — varies by subscription tier</li>
+              {isSaas ? (
+                <li>· A temporary platform transaction fee applies — no marketplace commission</li>
+              ) : (
+                <li>· Commission deducted before payout — varies by subscription tier</li>
+              )}
               <li>· For package hours not yet scheduled, see <Link href="/dashboard/packages" className="text-primary hover:text-primary/80 no-underline">Packages</Link></li>
             </ul>
           </div>
