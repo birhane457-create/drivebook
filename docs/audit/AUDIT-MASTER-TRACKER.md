@@ -1996,3 +1996,32 @@ Evidence: `grep saasTransactionFee prisma/schema.prisma` → no results.
 ### PX-01 UX constraint
 
 The subscription page must NOT be changed to show SaaS providers "0% commission" until Section 15 (SaaS 0% commission implementation) is complete and verified. Until then, the subscription page must show SaaS providers their actual current commission rate, with neutral framing (not marketplace-commission marketing language). The tier-selection widget showing marketplace tiers (BASIC/PRO/STUDIO) should be hidden from SaaS providers since they are PREMIUM-only — but the financial figures currently charged must be displayed accurately.
+
+
+### 14B — PX-01 fix evidence (Dec 2026)
+
+**Change:** `app/dashboard/subscription/page.tsx` now derives `isSaas` from `Provider.businessModel === 'SAAS'` (server-side DB read, no session dependency) and branches the provider-facing view:
+
+| Element | Marketplace | SaaS |
+|---|---|---|
+| Tier-selection widget (`SubscriptionPlans`) | Rendered (unchanged) | Hidden — replaced by Premium subscription summary card |
+| Page subtitle | "Choose the plan that works best for your business" | "Your SaaS Premium subscription and billing details" |
+| Commission panel heading | "Commission Rate" | "Current booking commission" |
+| Commission panel framing | "Platform keeps this per booking" + "You keep X%" (marketing) | "Your SaaS payment arrangement is being finalised. This rate remains applicable until formally changed." (neutral) |
+| Worked example label | "Commission (X%)" | "Booking commission (X%)" |
+| Commission figure | Displayed — actual tier rate | **Displayed — same actual tier rate** (accuracy preserved) |
+| Billing history | Unchanged | Unchanged |
+| Pending rate change notice | Unchanged | Unchanged (applies to both — commission IS currently charged to SaaS) |
+| Branding entitlement section | Unchanged | Unchanged |
+
+**Financial integrity preserved:**
+- `getCommissionRate()` signature unchanged (tier only, no businessModel param — Section 15 not implemented)
+- No commission arithmetic changes — display expressions identical in both branches
+- No "0% commission", "transaction fee", or "no marketplace commission" claims anywhere on the page
+- No pricing, payment flow, or subscription config changes
+- Historical booking records untouched
+
+**Tests:** `__tests__/unit/px-01-subscription-page-model.test.ts` — 13/13 PASS (2.57s).
+Covers: SaaS gating (S1–S4), marketplace preservation (M1–M2), financial integrity (F1–F5), no-calculation-change (N1–N2).
+
+**PX-01 status: CLOSED.** PX-04 (analytics) is next; PX-05 (payout settings UX for existing PLATFORM arrangement) may proceed for the current arrangement — only DIRECT framing waits for Stripe.
