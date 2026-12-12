@@ -2051,3 +2051,26 @@ Covers: SaaS gating (S1–S4), marketplace preservation (M1–M2), financial int
 **Tests:** `__tests__/unit/px-04-analytics-model.test.ts` — 13/13 PASS, plus PX-01 regression 13/13 PASS in the same run (26/26 total).
 
 **PX-04 status: CLOSED.** Remaining in UX sequence: PX-05 (payout settings framing for the current PLATFORM arrangement only — no DIRECT framing until Stripe confirms).
+
+
+### 14D — PX-05 fix evidence (Dec 2026)
+
+**Change:** `app/dashboard/settings/payout/page.tsx` — presentation-only model-aware wording. Page fetches session once and derives `isSaas` from `paymentModel === 'saas'` (JWT-backed).
+
+| Element | Marketplace | SaaS |
+|---|---|---|
+| Interim arrangement banner | Not shown | Amber banner: payments processed through DriveBook's payment infrastructure; earnings paid out to the connected Stripe account under the existing payout arrangement; setup is temporary; DIRECT not yet available and will be announced; onboarding/status below apply exactly as shown |
+| Connected-account success text | "Your earnings are paid automatically every Tuesday at 2:00 AM…" (unchanged) | "Earnings from bookings processed through DriveBook are paid to this account automatically every Tuesday at 2:00 AM (Perth time)…" |
+| Payout method options | Unchanged (Stripe Connect / Bank Transfer / Manual) | Unchanged |
+| Save handler, ABN flow, Stripe onboarding/status | Unchanged | Unchanged |
+
+**Schedule claims verified against implementation (F4):**
+- Page: "every Tuesday at 2:00 AM" — `vercel.json` cron `weekly-payouts` runs `0 18 * * 1` (Mon 18:00 UTC = Tue 02:00 AWST) ✅
+- Page: "48 hours before the payout run" — `getPayoutBufferHours()` returns `lateCancellationWindowHours × 2` (24×2=48 default) ✅
+- SaaS wording additionally qualifies Perth time.
+
+**Scope compliance (test-verified):** no changes to Stripe account creation, onboarding, payment processing, transfers, payout schedules, or reconciliation; no DIRECT enablement or 503-guard removal; no commission/fee calculation changes; no new Stripe config or migration logic; no claim of direct customer payments into the provider's own Stripe account; no 0%-commission or transaction-fee claims.
+
+**Tests:** `__tests__/unit/px-05-payout-page-model.test.ts` — 14/14 PASS; combined regression run with PX-01 and PX-04 suites: 40/40 PASS.
+
+**PX-05 status: CLOSED.** Section 14 provider experience findings are now all closed (PX-01 through PX-06). Visual polish (contrast, readability, mobile responsiveness) remains as general UX backlog, not a tracked finding.
