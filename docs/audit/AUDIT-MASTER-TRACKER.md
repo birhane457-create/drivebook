@@ -1953,3 +1953,46 @@ Payment implementation work is closed as **blocked pending external confirmation
 | Connect pricing configuration on new account | Yes — Stripe confirmation required |
 | SaaS DIRECT implementation and activation | Yes |
 | Migrate existing Express accounts | Yes |
+
+
+---
+
+## Section 14A — PX-01 Pre-verification (Dec 2026, HEAD e0f9458be)
+
+**Verification of financial state before any UX changes to subscription or earnings pages.**
+
+### Q1: Do SaaS bookings currently calculate 0% commission?
+
+**No. Source verified at HEAD `e0f9458be`.**
+
+`getCommissionRate()` in `lib/services/platform-pricing.ts` has no `businessModel` parameter and no SAAS branch. All booking creation routes call it with only `subscriptionTier`. SaaS bookings store the full tier-based commission rate (10–15%) in `Booking.commissionRate`. No `getEffectiveCommissionRate()` or equivalent exists. The Section 15 implementation plan has not been executed — it is documented but not coded.
+
+Evidence: `grep businessModel lib/services/platform-pricing.ts` → no results.
+
+### Q2: Is the SaaS platform transaction fee implemented and active?
+
+**No. Source verified.**
+
+No `saasTransactionFee` field exists on the `Booking` model in `prisma/schema.prisma`. No code path calculates or stores such a fee. The Section 15A design decision (Option B: add new field) is documented but not implemented.
+
+Evidence: `grep saasTransactionFee prisma/schema.prisma` → no results.
+
+### Q3: Does the new earnings footer accurately describe the current calculations?
+
+**The gate fix (PX-03/PX-06) is correct.** Changing the gate from `isPremium` (broken — `subscriptionTier` not in JWT) to `isSaas` (`paymentModel` IS in JWT) is accurate.
+
+**The footer wording introduced in `e0f9458be` was premature and incorrect.** The commit text "no marketplace commission" and "temporary platform transaction fee applies" describes a financial state that does not yet exist in the code. SaaS providers are still paying the full tier commission. That wording has been reverted.
+
+### Current accurate state of SaaS earnings
+
+| Item | Current code behaviour |
+|---|---|
+| SaaS `Booking.commissionRate` | Full tier rate (10–15%) — same as marketplace |
+| SaaS `Booking.providerPayout` | `price × (1 - tier_rate)` — commission deducted |
+| SaaS platform transaction fee | Not implemented — `saasTransactionFee` field does not exist |
+| Footer text that is accurate now | "Platform fees deducted before payout — varies by subscription tier" |
+| Footer text that would be accurate after Section 15 is implemented | "Platform transaction fee applies — commission rate is 0%" |
+
+### PX-01 UX constraint
+
+The subscription page must NOT be changed to show SaaS providers "0% commission" until Section 15 (SaaS 0% commission implementation) is complete and verified. Until then, the subscription page must show SaaS providers their actual current commission rate, with neutral framing (not marketplace-commission marketing language). The tier-selection widget showing marketplace tiers (BASIC/PRO/STUDIO) should be hidden from SaaS providers since they are PREMIUM-only — but the financial figures currently charged must be displayed accurately.
