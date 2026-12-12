@@ -1704,3 +1704,94 @@ Do not change financial display amounts for SaaS providers until PX-07 is verifi
 - Changing the actual commission charged to SaaS providers requires a product decision, not a code fix
 
 **Product question open (not a code task):** Should SaaS providers on PLATFORM mode pay the same commission rate as marketplace providers? This determines whether `getCommissionRate()` needs a `businessModel` parameter in future. Record for product owner decision before any earnings UI change.
+
+
+---
+
+## Section 15 — SaaS 0% Commission Implementation Audit (Dec 2026)
+
+**Commercial decision:** MARKETPLACE providers pay existing tiered commission (15/12/11/10%). SaaS providers pay 0% booking commission — DriveBook earns SaaS subscription (PREMIUM tier) only.  
+**Status:** Pre-implementation audit complete. Implementation BLOCKED on unresolved Stripe processing fee question (see 15.1). No code changes until resolved.
+
+### 15.1 — Unresolved financial decision (required before implementation)
+
+**Who pays Stripe processing fees for SaaS bookings during the PLATFORM interim period?**
+
+Under PLATFORM mode with 0% commission:
+- Stripe charges DriveBook ~1.70% + $0.30 (AU domestic) per transaction on its platform account
+- The existing 3.6% `platformFeePercentage` surcharge is added to the customer-facing price (separate from commission)
+- At 0% commission, DriveBook would pay out the full booking price to the provider
+- DriveBook net = customer surcharge (3.6%) minus Stripe processing fee (~1.49 on a $70 booking) = positive ~$1.03
+
+**Options:**
+1. **DriveBook absorbs Stripe fees** — provider gets full price, DriveBook covers fees from the 3.6% surcharge. Sustainable at current volumes.
+2. **Provider pays Stripe fees** — the 3.6% surcharge is passed to the provider, not retained by DriveBook. Requires changing how `platformFee` is recorded and paid out.
+3. **Remove 3.6% surcharge for SaaS bookings** — customer pays exactly the provider's advertised price; DriveBook absorbs Stripe fees entirely from subscription revenue.
+
+**This must be explicitly decided by the product owner before implementation begins.** The audit below assumes Option 1 (DriveBook absorbs, provider gets full price) but this is unconfirmed.
+
+### 15.2 — Complete caller audit
+
+| File | What it does | Needs change? |
+|---|---|---|
+| `lib/services/platform-pricing.ts` `getCommissionRate()` | Returns tier rate; no businessModel awareness | **YES** — add `getEffectiveCommissionRate(tier, businessModel)` |
+| `app/api/bookings/route.ts` line 315 | Standard booking creation — locks commissionRate | **YES** — fetch businessModel; return 0 for SAAS |
+| `app/api/bookings/batch/route.ts` line 276 | Batch booking creation | **YES** |
+| `app/api/public/bookings/bulk/route.ts` line 810 | Bulk/package booking creation | **YES** |
+| `app/api/bookings/mobile/route.ts` line 196 | Mobile booking creation | **YES** |
+| `app/api/payments/create-intent/route.ts` line 316 | Stripe PaymentIntent creation — re-reads commission | **YES** — check if booking already has rate=0 before overwriting |
+| `app/api/client/confirm-package-booking/route.ts` line 248 | Package child booking confirmation | **YES** |
+| `app/api/admin/bookings/route.ts` line 227 | Admin booking creation | **YES** |
+| `lib/services/booking-service.ts` `computePricing()` line 466 | Inline tier-switch — no businessModel param | **YES** — add businessModel to signature |
+| `app/api/bookings/[id]/check-out/route.ts` line 230 | Backfill edge case — calls getCommissionRate if providerPayout null | **CONDITIONAL** — check businessModel before fallback |
+| `lib/services/saas-payment.ts` `handleCheckoutComplete()` | Does NOT write commissionRate/providerPayout to Booking (data gap) | **YES** — add `commissionRate: 0, providerPayout: amountPaid` to booking.update() |
+| `lib/templates/driving/config.ts` line 71 | `commissionPercent: 15` — used by SaaS driving quote flow | **PRODUCT DECISION** — should driving SaaS providers pay 0% via quote flow? |
+| `app/api/analytics/route.ts` line 46 | Reads live rate for display only | No financial risk; display fix needed |
+| `app/api/analytics/mobile/route.ts` line 66 | Same | Same |
+
+### 15.3 — What does NOT need to change
+
+| File | Reason |
+|---|---|
+| `lib/services/payout-service.ts` | Uses locked `Transaction.providerPayout` only — never re-reads commission rate |
+| `app/api/stripe/webhook/route.ts` | Reads locked booking fields; SaaS webhook path via saas-payment.ts already commission-free |
+| `app/api/cron/apply-rate-changes/route.ts` | Only updates PlatformSettings, never touches historical booking records |
+| `booking-service.ts calculatePartialPackageRefund()` | Commission-agnostic; refund is to student from Stripe, not from provider payout |
+| `app/api/bookings/offline/route.ts` | Already hardcodes commissionRate: 0 |
+
+### 15.4 — Historical booking protection
+
+**Payout service is safe:** `buildPayout()` sums `Transaction.providerPayout` (locked at booking time). A rate change to 0% for new SaaS bookings cannot alter payouts for existing bookings.
+
+**Reconciliation cron gap:** The `0.85` fallback for null `providerPayout` on old bookings would apply incorrect commission if a SaaS provider has old bookings without `providerPayout`. After the fix, all new SaaS bookings will have `providerPayout = price`, making this fallback irrelevant. Historical records are not retroactively changed.
+
+**Run before implementation** — verify how many existing SaaS providers have bookings with non-zero commissionRate:
+```sql
+SELECT p.id, p.name, p."businessModel", p."subscriptionTier",
+  COUNT(b.id) AS booking_count,
+  MAX(b."commissionRate") AS max_commission
+FROM "Provider" p
+JOIN "Booking" b ON b."providerId" = p.id
+WHERE p."businessModel" = 'SAAS'
+  AND b.status IN ('CONFIRMED', 'COMPLETED')
+  AND COALESCE(b."commissionRate", 0) > 0
+GROUP BY p.id, p.name, p."businessModel", p."subscriptionTier";
+```
+
+### 15.5 — Implementation gate
+
+**Do not start implementation until:**
+1. Stripe processing fee decision confirmed (15.1)
+2. `lib/templates/driving/config.ts` `commissionPercent` decision confirmed (driving SaaS via quote flow)
+3. Historical booking query run against production DB and results reviewed
+4. Product owner confirms no retroactive adjustment to historical SaaS bookings is intended
+
+**Implementation order when unblocked:**
+1. Add `getEffectiveCommissionRate(tier, businessModel)` to `platform-pricing.ts`
+2. Update all 8 booking-creation write paths to pass businessModel
+3. Update `computePricing()` in booking-service.ts
+4. Fix `saas-payment.ts handleCheckoutComplete()` data gap
+5. Fix check-out backfill edge case
+6. Add tests: both business models × all creation paths × historical booking preservation
+7. Run production query to verify no existing SaaS bookings are affected
+8. Update analytics display paths (UI only, no financial change)
