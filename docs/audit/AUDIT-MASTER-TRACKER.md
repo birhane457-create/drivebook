@@ -2212,3 +2212,76 @@ Secondary divergence on the same path: `computePricing()` sets `platformFeeRate 
 | SaaS PREMIUM-only subscription enforcement | OPEN (Phase G) |
 | SaaS interim transaction fee activation/rate | BLOCKED BY LEGAL / ACCOUNTING REVIEW |
 | DIRECT configuration, pricing arrangement, Express migration, live SaaS pricing | BLOCKED BY STRIPE |
+
+
+---
+
+## Section 15 Amendments (Dec 2026, review of HEAD 47087840d)
+
+Docs-only amendment. No source code, schema, migration, Stripe setting, or production data was changed.
+
+### 15.A1 — Amendment to finding 15.2 (commissionRate representation)
+
+**Column contract verified against migrations.** `prisma/migrations/20260901190618_float_to_decimal_migration/migration.sql` casts both `Booking.commissionRate` and `Transaction.commissionRate` to `DECIMAL(5,4)` (`USING "commissionRate"::DECIMAL(5,4)`), matching the Prisma schema (`Decimal @db.Decimal(5, 4)`). DECIMAL(5,4) permits at most 9.9999.
+
+**Precise consequence of the percent/fraction mismatch:**
+
+1. **A percent write cannot persist.** Every tier rate (15/12/11/10) exceeds 9.9999, so PostgreSQL raises a numeric field overflow on INSERT/UPDATE. The failure mode of the `computePricing()` percent representation is therefore a **failed database write at booking-creation time**, not a silently persisted invalid commission rate. Affected writers at HEAD: `createBooking()` (both the PENDING_PAYMENT `booking.create` and the CONFIRMED-path transaction that also creates the BOOKING_PAYMENT Transaction row) and any other caller persisting `computePricing().commissionRate` verbatim. Because the CONFIRMED path creates the wallet debit and the Booking/Transaction rows inside one `prisma.$transaction`, an overflow there rolls the wallet debit back with the booking — no orphan debit, but also no wallet-funded booking through this path while commission is non-zero.
+2. **Persisted invalid values are bounded.** A value only persists when it is ≤ 9.9999. Current percent-producing writers emit 10–15, all of which overflow; no current writer emits a value in the (1, 9.9999] band that would persist and later poison the earnings fallbacks (`price × (1 − rate)` going negative). The earlier phrasing "stores the percent into the column" is corrected to "attempts to store; the write fails."
+3. **Historical rows are fractions.** The pre-decimal column was DOUBLE PRECISION; the successful DECIMAL(5,4) cast during migration is itself evidence that persisted historical values were fraction-scale (a persisted 15 could not have been cast). The earnings negative-payout hazard is therefore conditional, not population-wide: it fires only for a future persisted value > 1, which the current writer set cannot produce.
+4. **Writers still requiring representation verification in Phase B** (representation unverified at this review, not asserted): `payment.ts createBookingTransaction()` (its `calculateCommission` returns the percent as a Decimal — whether any live caller persists it un-divided must be confirmed) and `rescheduleBooking()`'s Transaction/Booking `commissionRate` updates sourced from the reschedule financials. Phase B must normalize every writer to the fraction contract and add a DB-level guard query (`commissionRate > 1` should return zero rows) as a permanent preflight.
+5. **Downgrade of 15.2 severity from HIGH to HIGH-availability/correctness split:** the persisted-data corruption risk is lower than first recorded (writes fail loudly), but the booking-service wallet-funded creation path is financially unusable for any provider with non-zero commission, and the `computePricing()` payout semantics (3.6% platform-fee deduction into `providerPayout`) remain a real divergence. Both stay OPEN under Phase B.
+
+### 15.A2 — Phase A expanded (SaaS payment-mode interim unlock)
+
+Scope: correct new SaaS registration to derive `paymentMode = 'PLATFORM'` during the interim; never auto-enable live SaaS checkout.
+
+1. **Registration:** `derive-registration-fields.ts` derives PLATFORM for SAAS during the interim. DIRECT becomes derivable only from the explicit activation gate.
+2. **Existing-provider inventory (preflight, read-only SQL before any write):**
+   ```sql
+   SELECT p.id, p.name, p."businessModel", p."paymentMode", p."subscriptionTier",
+          p."subscriptionStatus", p."chargesEnabled", p."payoutsEnabled",
+          (SELECT COUNT(*) FROM "Booking" b WHERE b."providerId" = p.id) AS bookings,
+          (SELECT COUNT(*) FROM "Quote"  q WHERE q."providerId" = p.id)  AS quotes,
+          (SELECT COUNT(*) FROM "Transaction" t WHERE t."providerId" = p.id) AS transactions,
+          (SELECT COUNT(*) FROM "Payout" po WHERE po."providerId" = p.id AND po."status" NOT IN ('PAID','FAILED')) AS open_payouts
+   FROM "Provider" p
+   WHERE p."paymentMode" = 'DIRECT';
+   ```
+3. **Historical transaction preflight** for every provider the inventory returns: sum of BOOKING_PAYMENT Transactions vs Booking financial snapshots; open Payout/adjustment exposure; wallet DEBIT rows lacking CONFIRMED booking counterparts; any Quote rows in PENDING_PAYMENT with bound Stripe sessions. Migration to PLATFORM proceeds only for providers whose preflight is clean; anything anomalous is escalated, not auto-flipped.
+4. **Safeguards retained:** the three route-level `paymentMode === 'DIRECT'` → 503 guards and `assertPlatformPaymentMode()` remain in force for any explicitly-set DIRECT account; the Phase A change removes only the registration-time derivation that mass-produces DIRECT accounts.
+5. **Separate SaaS interim activation gate, default OFF:** a server-side flag (PlatformSettings boolean) that alone permits SAAS providers to reach quote checkout and platform booking creation. Changing `paymentMode` to PLATFORM unlocks guard passage only; it must not enable live SaaS checkout. Commercial activation additionally requires Phase E completion and the Phase G SaaS Terms acceptance.
+
+### 15.A3 — Phase F reclassified (shared financial-services gate)
+
+Phase F moves from a parallel workstream to a **mandatory release gate preceding activation of additional SaaS card payments** (platform-booked or quote-checkout). Rationale: every defect in 15.5 lives in shared services (`calculatePartialPackageRefund`, `cancelBooking`, `approveCancellation`, the admin transaction refund route, refund idempotency keys) that SaaS card charges would immediately exercise.
+
+**Marketplace invariant amended:** legitimate refund-path bug fixes are permitted and required — capped refund bases, wallet-direction alignment (debit accompanying card refunds), provider deductions bounded by stored payout share, payment-mode guards, and per-refund idempotency keys enabling sequential partial refunds. What must remain unchanged is unrelated marketplace commission and payout calculation: tier rates, locked-field payout sums, wallet/package purchase accounting, offline handling, and historical booking records. Each Phase F fix ships with regression tests asserting corrected refund amounts for marketplace fixtures and byte-identical commission/payout figures for non-refund marketplace flows.
+
+### 15.A4 — Phase E strengthened (quote checkout financial completeness)
+
+1. **Quote checkout stays disabled until the completion flow is whole.** `handleCheckoutComplete()` must, inside one transaction, write the booking payment snapshot (`isPaid`, `paidAt`, `paymentIntentId`, `platformFee` = application fee retained, `providerPayout` = commission-net settlement amount, `commissionRate` = 0 for SaaS interim), create the BOOKING_PAYMENT Transaction row, and append the `PAYMENT_COLLECTED` FinancialLedger/LedgerEntry; reconcile-stripe Checks 1 and 4 must resolve `saas_booking` PaymentIntents without flagging. Until the full set passes integration tests, quote checkout remains behind the 15.A2 activation gate (default OFF) — the submit-route/service input-contract fix and the `?? 15` template-default removal land under the same phase.
+2. **Fund-settlement verification recorded:** under the interim PLATFORM arrangement, customer funds settle on DriveBook's platform Stripe account — the quote charge is a platform-owned PaymentIntent with `application_fee_amount` bookkeeping and no `transfer_data.destination`; the platform retains the application fee (0% until Phase D activates), and the provider is paid via the existing weekly locked-sum payout from `Transaction.providerPayout`. Phase E integration tests must assert exactly this routing: settlement account = platform, provider receipt = weekly payout keyed to the Transaction row, no Connect split.
+
+### 15.A5 — Phase G strengthened (PREMIUM-only enforcement + SaaS Terms)
+
+Enforcement points, all required before commercial activation: registration (SAAS trial subscription created as PREMIUM), both server-side checkout routes (reject BASIC/PRO/STUDIO for SAAS providers with a PREMIUM-only error; marketplace tier freedom unchanged), subscription persistence (Provider/Subscription tier writes normalized for SAAS), and webhook activation (metadata tier normalized or rejected for SAAS). Additionally, the SaaS Terms must be published and explicitly accepted (`commercialAgreementStatus` → ACCEPTED) per provider before that provider's commercial activation; the pending-agreement dashboard notice stays accurate throughout.
+
+### 15.A6 — Phase D unchanged
+
+Live activation of the SaaS interim transaction fee remains BLOCKED pending actual-cost verification (domestic/international mix), Australian legal/accounting review (GST, provider-side contractual fee under the 1 Oct 2026 surcharge rules), and an executed provider agreement disclosing rate, calculation, and refund/dispute treatment. Code may land behind the default-OFF feature flag only after Phase C.
+
+### 15.A7 — Amended implementation sequence and release gates
+
+| Order | Phase | Gate to enter | Release gate satisfied when |
+|---|---|---|---|
+| 1 | A — registration derives PLATFORM; DIRECT inventory + preflight + flip; interim activation flag OFF | none | New SAAS registrations are PLATFORM; inventory SQL run and archived; every listed DIRECT provider migrated or escalated; explicitly-set DIRECT still 503s all guards |
+| 2 | B — commissionRate fraction unification incl. `payment.ts`/reschedule writers; DB guard `>1` preflight | A | All writers emit fractions; guard query returns zero rows on prod snapshot copy; wallet-funded booking-service creation succeeds with correct locked economics |
+| 3 | C — `getEffectiveCommissionRate` SaaS=0 across the full caller set; snapshot lock | B | Marketplace row-hash parity across every creation path; SAAS rows carry 0/price/0 economics; historical rows untouched |
+| 4 | F — shared refund/cancellation corrections (gate for any new SaaS card payments) | B | Marketplace refund fixtures produce corrected amounts; non-refund marketplace commission/payout outputs byte-identical; card refunds never paired with wallet credits; provider deductions ≤ payout share; sequential partial refunds distinct |
+| 5 | E — quote flow contract fix + full payment-completion writes + reconciliation/earnings/revenue recognition; checkout remains gate-blocked until passing | A, C, F | Paid SaaS quote produces snapshot + Transaction + PAYMENT_COLLECTED ledger; reconcile checks resolve it; earnings and admin revenue include it; settlement routing asserts platform account + weekly provider payout |
+| 6 | D — interim transaction fee behind default-OFF flag | C + legal/accounting + executed agreement | Flag-off parity with C; flag-on (test env) fee math correct; activation deferred until unblocked |
+| 7 | G — PREMIUM-only enforcement at all four layers + SaaS Terms acceptance gate | A; live pricing BLOCKED BY STRIPE | SAAS cannot hold/start non-PREMIUM at any layer; no commercial activation without accepted Terms |
+| 8 | H — dispute LOW residuals (booking-status transition, provider dispute notice) | F | Dispute events transition booking state and notify the provider |
+
+**Cross-phase regression requirements (unchanged plus amendments):** every phase ships with (i) marketplace row-hash parity for commission/payout/platformFee across all creation paths; (ii) SAAS-conditional assertions per the Section 15.11 list; (iii) for Phase F, corrected refund amounts on marketplace fixtures proving the invariant amendment; (iv) for Phase E, end-to-end paid-quote assertions including settlement-account verification; (v) the Decimal(5,4) guard query executed as a preflight in B and re-run in CI thereafter.
