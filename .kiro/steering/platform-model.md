@@ -133,9 +133,10 @@ How money flows. Independent of tier and account type.
 | `DIRECT` | Client → Provider's own Stripe account (via Connect) | **Phase 2 — NOT implemented** |
 
 **Rules:**
-- Default is `PLATFORM` for every account
+- Default is `PLATFORM` for every account, including SAAS registrations
 - `DIRECT` mode throws a runtime error via `assertPlatformPaymentMode()` in `lib/utils/account.ts`
 - Do NOT set `paymentMode = 'DIRECT'` on any account — it will break checkout
+- SAAS providers registered after Phase A derive `paymentMode = 'PLATFORM'`. Their booking/payment routes are instead blocked by the SaaS activation gate (`lib/services/saas-gate.ts`) until `PlatformSettings.saasPaymentsEnabled=true`
 - The 0% commission promise on PREMIUM requires `DIRECT` mode — this is why it's "phase 2"
 
 **Payment authority — who can execute a refund:**
@@ -361,6 +362,7 @@ Agent steering: `.kiro/steering/`
 | Feature flags | `lib/utils/account.ts` → `getAccountFeatures()` |
 | Display name | `lib/utils/account.ts` → `getDisplayName()` |
 | Payment mode guard | `lib/utils/account.ts` → `assertPlatformPaymentMode()` |
+| SaaS activation gate | `lib/services/saas-gate.ts` → `saasPaymentsBlocked()` — blocks all SaaS booking/payment routes while `PlatformSettings.saasPaymentsEnabled=false` |
 | Subscription plans | `lib/config/subscriptions.ts` → `SUBSCRIPTION_PLANS` |
 | Commission rates | `lib/services/platform-pricing.ts` → `getCommissionRate()` |
 | Multi-vertical types | `lib/core/types.ts` |
