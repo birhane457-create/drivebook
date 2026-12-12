@@ -242,9 +242,17 @@ export async function POST(req: NextRequest) {
 
     const instructor = await prisma.provider.findUnique({
       where: { id: providerId },
-      select: { id: true, name: true, hourlyRate: true, subscriptionTier: true, timezone: true, state: true },
+      select: { id: true, name: true, hourlyRate: true, subscriptionTier: true, timezone: true, state: true, businessModel: true, paymentMode: true },
     });
     if (!instructor) return NextResponse.json({ error: 'Instructor not found' }, { status: 404 });
+
+    // Phase A (Section 15.A2): SaaS interim activation gate for admin-created bookings.
+    {
+      const { saasPaymentsBlocked, SAAS_PAYMENTS_BLOCKED_RESPONSE } = await import('@/lib/services/saas-gate')
+      if (await saasPaymentsBlocked(instructor)) {
+        return NextResponse.json(SAAS_PAYMENTS_BLOCKED_RESPONSE, { status: 503 })
+      }
+    }
 
     const durationHours = (newEnd.getTime() - newStart.getTime()) / (1000 * 60 * 60);
     const lessonPrice = parseFloat((instructor.hourlyRate * durationHours).toFixed(2));

@@ -218,6 +218,14 @@ export async function POST(request: NextRequest) {
         timezone: tz,
         userId: eligible.provider.userId,
       });
+
+      // Phase A (Section 15.A2): SaaS interim activation gate — block per-provider.
+      {
+        const { saasPaymentsBlocked, SAAS_PAYMENTS_BLOCKED_RESPONSE } = await import('@/lib/services/saas-gate')
+        if (await saasPaymentsBlocked(eligible.provider as any)) {
+          return NextResponse.json(SAAS_PAYMENTS_BLOCKED_RESPONSE, { status: 503 })
+        }
+      }
     }
 
     // ── Shared submission validation (BV-01/02/03) ───────────────────────────

@@ -129,6 +129,14 @@ export async function POST(req: NextRequest) {
     }
     const instructor = eligible.provider
 
+    // Phase A (Section 15.A2): SaaS interim activation gate (see public single route).
+    {
+      const { saasPaymentsBlocked, SAAS_PAYMENTS_BLOCKED_RESPONSE } = await import('@/lib/services/saas-gate')
+      if (await saasPaymentsBlocked(instructor as any)) {
+        return NextResponse.json(SAAS_PAYMENTS_BLOCKED_RESPONSE, { status: 503 })
+      }
+    }
+
     // ── Shared submission validation (BV-01/02/05-pre) ─────────────────────────
     // Durations, working-hours containment, min/max advance, availability
     // exceptions, buffer/travel gap, and service-area policy (D1-D4) —

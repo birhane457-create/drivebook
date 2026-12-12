@@ -177,7 +177,7 @@ export async function POST(req: NextRequest) {
     }
     const instructor = await prisma.provider.findUnique({
       where: { id: decoded.providerId },
-      include: { user: true }
+      include: { user: true },
     });
 
     if (!instructor) {
@@ -190,6 +190,14 @@ export async function POST(req: NextRequest) {
 
     // BV-06 fix: lock commission rate and hourly rate at booking creation so
     // payout service and refund attribution always use the rate that was in
+    // Phase A (Section 15.A2): SaaS interim activation gate for mobile bookings.
+    {
+      const { saasPaymentsBlocked, SAAS_PAYMENTS_BLOCKED_RESPONSE } = await import('@/lib/services/saas-gate')
+      if (await saasPaymentsBlocked(instructor as any)) {
+        return NextResponse.json(SAAS_PAYMENTS_BLOCKED_RESPONSE, { status: 503 })
+      }
+    }
+
     // effect when the student paid. Matches provider single-booking route.
     const { getCommissionRate, getPlatformFeeRate } = await import('@/lib/services/platform-pricing');
     const commissionRatePct = await getCommissionRate((instructor as any).subscriptionTier ?? 'BASIC');

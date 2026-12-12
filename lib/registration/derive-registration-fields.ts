@@ -97,15 +97,22 @@ export function deriveRegistrationFields(input: RegistrationInput): DerivedRegis
   const saasVersion   = _testSaasPublished !== undefined ? _testSaasPublished.version   : SAAS_TERMS_VERSION
 
   // ── Business model and payment mode ────────────────────────────────────────
-  // - Driving + SAAS → SAAS + DIRECT
-  // - Driving + omitted/MARKETPLACE → MARKETPLACE + PLATFORM (backward compat)
-  // - Non-driving → always SAAS + DIRECT regardless of supplied value
+  // - Driving + SAAS → SAAS
+  // - Driving + omitted/MARKETPLACE → MARKETPLACE (backward compat)
+  // - Non-driving → always SAAS regardless of supplied value
+  //
+  // paymentMode (Phase A interim, Section 15.A2): every account derives
+  // PLATFORM. DIRECT is not derivable at registration — it becomes assignable
+  // only via the future explicit DIRECT activation once Stripe approves the
+  // architecture. Previously SAAS derived DIRECT, which tripped
+  // assertPlatformPaymentMode() and the DIRECT 503 route guards, deadlocking
+  // every SaaS account's booking and quote-checkout paths.
   const businessModel: 'MARKETPLACE' | 'SAAS' =
     isDriving && suppliedModel === 'SAAS' ? 'SAAS'
     : isDriving ? 'MARKETPLACE'
     : 'SAAS'
 
-  const paymentMode: 'PLATFORM' | 'DIRECT' = businessModel === 'SAAS' ? 'DIRECT' : 'PLATFORM'
+  const paymentMode: 'PLATFORM' | 'DIRECT' = 'PLATFORM'
 
   // ── Marketplace acceptance enforcement ────────────────────────────────────
   // Must reject BEFORE any DB writes. The Instructor Terms (v2.0) are published

@@ -81,6 +81,15 @@ export async function POST(
       }, { status: 503 })
     }
 
+    // Phase A (Section 15.A2): SaaS interim activation gate — quote checkout
+    // for SaaS providers stays blocked until Phase E passes and the flag is ON.
+    {
+      const { saasPaymentsBlocked, SAAS_PAYMENTS_BLOCKED_RESPONSE } = await import('@/lib/services/saas-gate')
+      if (await saasPaymentsBlocked(quote.booking?.provider as any)) {
+        return NextResponse.json(SAAS_PAYMENTS_BLOCKED_RESPONSE, { status: 503 })
+      }
+    }
+
     // Accept the quote if not already past that step
     if (quote.status === 'PENDING') {
       await acceptQuote(quoteId, session!.user!.id, 'CLIENT')
