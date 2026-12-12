@@ -1864,3 +1864,56 @@ The `Booking.commissionRate` and `Booking.platformFee` fields currently serve du
 **Recommended: Option B.** The `platformFee` field has existing financial report and payout integrations that assume marketplace semantics. Adding a new explicit field avoids silent semantic changes to existing code and makes the SaaS fee auditable separately.
 
 This design decision also requires product owner and legal sign-off before implementation.
+
+
+---
+
+## Section 15B — Stripe Connect Pricing Arrangement Decision (Dec 2026)
+
+**Recommended arrangement: "Stripe handles pricing"**
+
+### Rationale
+
+| Factor | "Stripe handles pricing" | "You handle pricing" |
+|---|---|---|
+| Processing fees (PLATFORM/destination charges) | Platform (DriveBook) pays — same either way | Same |
+| Processing fees (DIRECT/`fees_collector: "stripe"`) | Connected provider pays directly | Not supported |
+| Active account fee | None | A$2/month/active connected account |
+| Payout fee | None | 0.25% + A$0.25/payout |
+| Stage 2 DIRECT compatibility | ✅ — required for `fees_collector: "stripe"` | ❌ — cannot use |
+
+For PLATFORM mode (Stage 1), neither arrangement changes who pays processing fees — destination charges always charge the platform. "You handle pricing" adds A$2/month + payout fees on top of processing with no benefit for Stage 1. "Stripe handles pricing" is the correct choice for both stages.
+
+### Stage 1 (interim) cost analysis at 3.6% SaaS transaction fee
+
+Under "Stripe handles pricing," DriveBook pays Stripe processing. The 3.6% fee collected from SaaS providers recovers this cost:
+
+| Transaction | Stripe domestic | Stripe international | 3.6% fee | Net (domestic) | Net (international) |
+|---|---|---|---|---|---|
+| $50 | $1.15 | $2.05 | $1.80 | +$0.65 ✅ | -$0.25 ❌ |
+| $70 | $1.49 | $2.75 | $2.52 | +$1.03 ✅ | -$0.23 ❌ |
+| $100 | $2.00 | $3.80 | $3.60 | +$1.60 ✅ | -$0.20 ❌ |
+| $150 | $2.85 | $5.55 | $5.40 | +$2.55 ✅ | -$0.15 ❌ |
+
+**International card transactions at 3.6% are loss-making.** Break-even requires ~4.2% to cover international cards down to $50 bookings.
+
+**Rate recommendation:** Use 3.6% only if the SaaS provider agreement restricts it to domestic-card-issued payments, OR raise to 4.5% to safely cover international cards. Do not fix the rate until international card exposure is understood.
+
+### New question for the Stripe support email (add as item 7a)
+
+> **7a. Pricing arrangement for hybrid platform use**
+>
+> DriveBook operates two payment models:
+> (a) Marketplace providers using PLATFORM mode (destination charges for payouts, today).
+> (b) SaaS providers temporarily using PLATFORM mode, then transitioning to DIRECT charges with `fees_collector: "stripe"`.
+>
+> Can DriveBook select "Stripe handles pricing" as its global platform arrangement while continuing to use PLATFORM destination charges for marketplace providers? Or does "Stripe handles pricing" only apply to direct-charge connected accounts?
+>
+> We need confirmation that one pricing arrangement can serve both PLATFORM and DIRECT payment flows simultaneously.
+
+### Implementation gate update
+
+Add to the gates from Section 15 and 15A:
+- Stripe confirms "Stripe handles pricing" is compatible with PLATFORM destination charges
+- International card exposure for SaaS providers assessed before fixing the 3.6% rate
+- Rate confirmed or adjusted before the provider agreement is published
