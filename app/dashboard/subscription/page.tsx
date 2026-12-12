@@ -32,6 +32,10 @@ export default async function SubscriptionPage({ searchParams }: { searchParams?
     redirect('/setup');
   }
 
+  // Determine business model — SaaS providers are PREMIUM-only and see
+  // a different subscription view (no tier-selection, neutral fee wording).
+  const isSaas = (instructor as any).businessModel === 'SAAS';
+
   const currentSubscription = instructor.subscriptions[0];
 
   // isLapsed: provider whose trial ended naturally without ever paying — needs paid checkout path
@@ -82,7 +86,9 @@ export default async function SubscriptionPage({ searchParams }: { searchParams?
         <div className="mb-8">
           <h1 className="text-3xl font-bold text-foreground">Subscription & Billing</h1>
           <p className="mt-2 text-muted-foreground">
-            Choose the plan that works best for your business
+            {isSaas
+              ? 'Your SaaS Premium subscription and billing details'
+              : 'Choose the plan that works best for your business'}
           </p>
         </div>
 
@@ -197,14 +203,29 @@ export default async function SubscriptionPage({ searchParams }: { searchParams?
           </div>
         )}
 
-        {/* Subscription Plans */}
-        <SubscriptionPlans
-          currentTier={instructor.subscriptionTier}
-          currentStatus={instructor.subscriptionStatus}
-          providerId={instructor.id}
-          hasUsedTrial={instructor._count.subscriptions > 0}
-          isLapsed={isLapsed}
-        />
+        {/* Subscription Plans — marketplace tier selection (hidden for SaaS: PREMIUM-only) */}
+        {isSaas ? (
+          <div className="bg-card rounded-2xl shadow-sm border border-border p-6">
+            <h2 className="text-lg font-semibold text-foreground mb-2">SaaS Premium Subscription</h2>
+            <p className="text-sm text-muted-foreground">
+              SaaS accounts run on the Premium plan. Your subscription covers all booking, scheduling,
+              CRM, branding and business-management features for your business.
+            </p>
+            {instructor.subscriptionStatus !== 'ACTIVE' && (
+              <p className="text-xs text-amber-500 mt-2">
+                Complete your Premium subscription setup to restore full access.
+              </p>
+            )}
+          </div>
+        ) : (
+          <SubscriptionPlans
+            currentTier={instructor.subscriptionTier}
+            currentStatus={instructor.subscriptionStatus}
+            providerId={instructor.id}
+            hasUsedTrial={instructor._count.subscriptions > 0}
+            isLapsed={isLapsed}
+          />
+        )}
 
         {/* Current Plan Details */}
         {instructor.subscriptionStatus === 'ACTIVE' && (
@@ -232,15 +253,33 @@ export default async function SubscriptionPage({ searchParams }: { searchParams?
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="bg-background border border-border rounded-2xl p-4">
-                <h3 className="text-sm font-medium text-foreground mb-1">Commission Rate</h3>
-                <p className="text-3xl font-bold text-foreground">{commissionRate}%</p>
-                <p className="text-sm text-muted-foreground mt-1">Platform keeps this per booking</p>
-                <p className="text-sm text-emerald-400 font-medium mt-1">You keep {(100 - commissionRate).toFixed(0)}%</p>
-                <div className="mt-3 bg-card rounded-2xl p-2 text-xs font-mono text-foreground border border-border">
-                  <div className="flex justify-between"><span>$70 booking</span><span>$70.00</span></div>
-                  <div className="flex justify-between text-rose-400"><span>Commission ({commissionRate}%)</span><span>-${(70 * commissionRate / 100).toFixed(2)}</span></div>
-                  <div className="flex justify-between text-emerald-400 font-bold border-t border-border pt-1 mt-1"><span>Your payout</span><span>${(70 * (1 - commissionRate / 100)).toFixed(2)}</span></div>
-                </div>
+                {isSaas ? (
+                  <>
+                    <h3 className="text-sm font-medium text-foreground mb-1">Current booking commission</h3>
+                    <p className="text-3xl font-bold text-foreground">{commissionRate}%</p>
+                    <p className="text-sm text-muted-foreground mt-1">
+                      Your SaaS payment arrangement is being finalised. This rate remains applicable
+                      to bookings processed through DriveBook&apos;s payment system until formally changed.
+                    </p>
+                    <div className="mt-3 bg-card rounded-2xl p-2 text-xs font-mono text-foreground border border-border">
+                      <div className="flex justify-between"><span>$70 booking</span><span>$70.00</span></div>
+                      <div className="flex justify-between text-rose-400"><span>Booking commission ({commissionRate}%)</span><span>-${(70 * commissionRate / 100).toFixed(2)}</span></div>
+                      <div className="flex justify-between text-emerald-400 font-bold border-t border-border pt-1 mt-1"><span>Your payout</span><span>${(70 * (1 - commissionRate / 100)).toFixed(2)}</span></div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <h3 className="text-sm font-medium text-foreground mb-1">Commission Rate</h3>
+                    <p className="text-3xl font-bold text-foreground">{commissionRate}%</p>
+                    <p className="text-sm text-muted-foreground mt-1">Platform keeps this per booking</p>
+                    <p className="text-sm text-emerald-400 font-medium mt-1">You keep {(100 - commissionRate).toFixed(0)}%</p>
+                    <div className="mt-3 bg-card rounded-2xl p-2 text-xs font-mono text-foreground border border-border">
+                      <div className="flex justify-between"><span>$70 booking</span><span>$70.00</span></div>
+                      <div className="flex justify-between text-rose-400"><span>Commission ({commissionRate}%)</span><span>-${(70 * commissionRate / 100).toFixed(2)}</span></div>
+                      <div className="flex justify-between text-emerald-400 font-bold border-t border-border pt-1 mt-1"><span>Your payout</span><span>${(70 * (1 - commissionRate / 100)).toFixed(2)}</span></div>
+                    </div>
+                  </>
+                )}
               </div>
               {(instructor.subscriptionTier === 'PREMIUM' || instructor.subscriptionTier === 'STUDIO') && (
                 <>
