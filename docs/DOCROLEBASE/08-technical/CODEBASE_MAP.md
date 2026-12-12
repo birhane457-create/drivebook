@@ -34,6 +34,7 @@ Everything is grouped by feature domain. Each entry shows: page → API route �
 | `lib/booking/checkProviderEligible.ts` | Provider eligibility gate: approval, active flag, subscription, acceptingBookings, document expiry |
 | `lib/services/availability.ts` | Slot generation and `checkDoubleBooking`. Uses instructor-local timezone for weekday and day-window queries (BV-17). |
 | `lib/services/wallet-booking.ts` | SERIALIZABLE wallet bulk executor (`executeWalletBookingTransaction`) |
+| `lib/services/saas-gate.ts` | Phase A interim activation gate. Blocks all SaaS-model providers from every booking/payment creation route while `PlatformSettings.saasPaymentsEnabled=false` (default). Also blocks explicitly-set DIRECT providers (defence-in-depth). Fail-closed: DB error ⇒ SaaS blocked. Marketplace providers are never blocked by this gate. |
 | `lib/services/booking-service.ts` | Lifecycle transitions: reschedule (all financial invariants + slot conflict), cancel, check-in/out |
 | `lib/config/platform-settings.ts` | `getBookingSettingsAsync()` — DB-backed booking config (admin-editable). Fields: `minAdvanceHours`, `maxAdvanceDays`, `defaultAllowedDurations` ([60]), `serviceAreaGraceKm` (2), `maxPdaTestPrice` (500) |
 
