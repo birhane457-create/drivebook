@@ -9,7 +9,7 @@ import { logBookingAction, AuditAction, ActorRole } from '@/lib/services/auditLo
 import { writeAuditLog, writeAuditLogSafe } from '@/lib/services/audit'
 import { getWalletBalance } from '@/lib/services/wallet-helpers'
 import { bulkBookingRateLimit, checkRateLimit, getRateLimitIdentifier } from '@/lib/ratelimit'
-import { getCommissionRate, getPlatformFeeRate } from '@/lib/services/platform-pricing'
+import { getEffectiveCommissionRate, getPlatformFeeRate } from '@/lib/services/platform-pricing'
 import { checkSubscriptionAccess } from '@/lib/middleware/subscriptionValidation'
 import { DEFAULT_TIMEZONE, resolveTimezone, timezoneFromState } from '@/lib/utils/timezone'
 import { getProviderBookingsSender } from '@/lib/email/senders'
@@ -300,7 +300,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const commissionRatePct = await getCommissionRate(instructor.subscriptionTier ?? 'BASIC')
+    const commissionRatePct = await getEffectiveCommissionRate(instructor.subscriptionTier ?? 'BASIC', instructor.businessModel)
     const commissionRate = commissionRatePct / 100
 
     // MEDIUM-10 FIX: Get platform fee rate from DB instead of hardcoding

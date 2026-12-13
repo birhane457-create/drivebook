@@ -119,6 +119,32 @@ export async function getCommissionRate(tier: string): Promise<number> {
 }
 
 /**
+ * Phase C — Authoritative commission rate resolver.
+ *
+ * Returns 0 for every SAAS provider, regardless of subscription tier.
+ * MARKETPLACE providers receive their existing tier-based rate unchanged.
+ *
+ * Rules:
+ *   - businessModel === 'SAAS' → 0 (no marketplace commission; DriveBook earns
+ *     subscription revenue only during the interim PLATFORM period)
+ *   - Everything else (MARKETPLACE, null, undefined) → tier-based rate from DB
+ *
+ * This is the ONLY function that may be used in booking-creation write paths.
+ * Do not call getCommissionRate() directly in routes — call this instead so
+ * that the SAAS exemption is enforced uniformly.
+ *
+ * The separate 3.6% SaaS platform transaction fee (Phase D) is NOT implemented
+ * here. It will be a separate field on Booking when activated.
+ */
+export async function getEffectiveCommissionRate(
+  tier: string,
+  businessModel: string | null | undefined,
+): Promise<number> {
+  if (businessModel === 'SAAS') return 0;
+  return getCommissionRate(tier);
+}
+
+/**
  * MEDIUM-10 FIX: Get platform fee rate from DB instead of hardcoding
  * Returns the platform fee percentage (e.g., 3.6 means 3.6%)
  */

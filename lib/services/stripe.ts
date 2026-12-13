@@ -59,14 +59,15 @@ export class StripeService {
   async createPaymentIntent(params: CreatePaymentIntentParams) {
     const { amount, providerId, bookingId, transactionId, walletId, userId, customerEmail, description, commissionRate, topupAmount, platformFee, chargeAmount, feePercent } = params;
 
-    // Rate must come from DB via getCommissionRate(). If somehow omitted, fetch it now.
+    // Rate must come from DB via getEffectiveCommissionRate(). If somehow omitted, fetch it now.
     let rate = commissionRate;
     if (rate === undefined && providerId) {
-      const { getCommissionRate } = await import('@/lib/services/platform-pricing');
+      const { getEffectiveCommissionRate } = await import('@/lib/services/platform-pricing');
       const instructor = await import('@/lib/prisma').then(m =>
-        m.prisma.provider.findUnique({ where: { id: providerId }, select: { subscriptionTier: true } })
+        m.prisma.provider.findUnique({ where: { id: providerId }, select: { subscriptionTier: true, businessModel: true } })
       );
-      rate = await getCommissionRate(instructor?.subscriptionTier ?? 'BASIC');
+      // Phase C: SAAS providers get 0% commission; MARKETPLACE get tier rate.
+      rate = await getEffectiveCommissionRate(instructor?.subscriptionTier ?? 'BASIC', instructor?.businessModel);
     }
     rate = rate ?? 0;
 

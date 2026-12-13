@@ -256,8 +256,9 @@ export async function POST(request: Request) {
         const platformFee = 0;
 
         // H-02 FIX: Get commission rate for this instructor's tier
-        const { getCommissionRate } = await import('@/lib/services/platform-pricing');
-        const commissionRatePct = await getCommissionRate(txBooking.provider.subscriptionTier ?? 'BASIC');
+        // Phase C: use getEffectiveCommissionRate — returns 0 for SAAS, tier rate for MARKETPLACE.
+        const { getEffectiveCommissionRate } = await import('@/lib/services/platform-pricing');
+        const commissionRatePct = await getEffectiveCommissionRate(txBooking.provider.subscriptionTier ?? 'BASIC', txBooking.provider.businessModel);
         const commissionRate = commissionRatePct / 100;
         const providerPayout = parseFloat((lessonPrice * (1 - commissionRate)).toFixed(2));
 

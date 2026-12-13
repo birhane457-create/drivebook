@@ -227,12 +227,13 @@ export async function POST(
           // Legacy row without locked economics — fall back to the live rate
           // and derive consistent figures. This is the only permitted
           // live-rate read in check-out.
-          const { getCommissionRate } = await import('@/lib/services/platform-pricing');
+          const { getEffectiveCommissionRate } = await import('@/lib/services/platform-pricing');
           const providerRow = await (tx as any).provider.findUnique({
             where: { id: booking.providerId },
-            select: { subscriptionTier: true },
+            select: { subscriptionTier: true, businessModel: true },
           });
-          const pct = await getCommissionRate(providerRow?.subscriptionTier ?? 'BASIC');
+          // Phase C: SAAS legacy rows also get 0% commission on backfill.
+          const pct = await getEffectiveCommissionRate(providerRow?.subscriptionTier ?? 'BASIC', providerRow?.businessModel);
           txRateFraction = pct / 100;
           txPayout = parseFloat((bPrice * (1 - txRateFraction)).toFixed(2));
           txPlatformFee = parseFloat((bPrice - txPayout).toFixed(2));
