@@ -862,23 +862,42 @@ export async function capRefundAtChargedAmount(
 
   const packageHours = Number((booking as any).packageHours ?? 0)
 
+  // F-REVIEW-01: query failures must abort — never fall back to booking.price.
+  // The charged amount is the authoritative financial ceiling; using the booking
+  // price when the BOOKING_PAYMENT row is unreadable would permit excess refunds.
   let chargedCap: number
   if (packageHours && packageHours > 1) {
     const totalPaid = (booking as any).packageTotalPaid
-    chargedCap = totalPaid != null ? Number(totalPaid) : Number(booking.price ?? 0)
+    if (totalPaid == null) {
+      throw Object.assign(
+        new Error(`[capRefundAtChargedAmount] packageTotalPaid is null for booking ${booking.id} — cannot establish charged amount for cap calculation.`),
+        { code: 'REFUND_CAP_DATA_MISSING' }
+      )
+    }
+    chargedCap = Number(totalPaid)
   } else {
+    // Throws on DB failure — no catch/fallback.
     const paymentTxn = await (prisma as any).transaction.findFirst({
       where: { bookingId: booking.id, type: 'BOOKING_PAYMENT' },
       select: { amount: true },
-    }).catch(() => null)
-    const charged = paymentTxn ? Number(paymentTxn.amount) : Number(booking.price ?? 0)
-    chargedCap = Math.min(Number(booking.price ?? 0), Number.isFinite(charged) ? charged : Number(booking.price ?? 0))
+    })
+    if (!paymentTxn) {
+      // No BOOKING_PAYMENT row: could be an offline booking or a data gap.
+      // Offline bookings use booking.price (commissionRate 0, providerPayout = price);
+      // cap at price. For other booking types this is an auditable fallback.
+      chargedCap = Number(booking.price ?? 0)
+    } else {
+      chargedCap = Math.min(Number(booking.price ?? 0), Number(paymentTxn.amount))
+    }
   }
 
+  // F-REVIEW-01: prior-refund aggregation failure must abort — never treat an
+  // unavailable refund aggregate as zero (would permit re-issuing already-issued
+  // refunds up to the full charged amount).
   const priorRefundAgg = await (prisma as any).transaction.aggregate({
     where: { bookingId: booking.id, type: 'REFUND' },
     _sum: { amount: true },
-  }).catch(() => null)
+  })
   const priorRefunded = Math.abs(Number(priorRefundAgg?._sum?.amount ?? 0))
 
   const capped = Math.min(requested, Math.max(0, chargedCap - priorRefunded))
@@ -1606,14 +1625,42 @@ export async function cancelBooking(
   // wallet-destination refunds.
   if (refundAmount > 0 && (booking.source === 'platform' || isWalletFunded) && booking.customer?.userId) {
     try {
+      // F-REVIEW-04: a final refund on a booking that already received partial
+      // refunds must NOT reverse the full original platformFee and providerPayout.
+      // Earlier partial refunds have already reversed a proportional share of those
+      // balances. Using the full original amounts would over-reverse the instructor
+      // payable and platform revenue ledger accounts.
+      //
+      // Remaining allocation: net the prior partial refund(s) from the original
+      // split. For a 100%-refund (no priors), remainingLedgerFee = booking.platformFee
+      // and remainingLedgerPayout = booking.providerPayout (identical to old behaviour).
+      const originalFee    = Number(booking.platformFee ?? 0)
+      const originalPayout = Number(booking.providerPayout ?? 0)
+      const originalTotal  = Number(booking.price ?? 0)
+
+      // Prior refunds for this booking (all types including partial from other paths).
+      const priorRefundAgg2 = await (prisma as any).transaction.aggregate({
+        where: { bookingId: booking.id, type: 'REFUND' },
+        _sum: { amount: true },
+      }).catch(() => null)
+      const alreadyRefunded = Math.abs(Number(priorRefundAgg2?._sum?.amount ?? 0))
+
+      // Remaining fraction of the original charge not yet refunded.
+      // This refund's share of the original amounts is simply its fraction of the total.
+      // Example: prior $50 of $100 total, now refunding the final $50:
+      //   fraction = 50/100 = 0.5 → reverses 50% of fee and payout (not 100% again).
+      const refundFraction  = originalTotal > 0 ? Math.min(1, Math.max(0, refundAmount / originalTotal)) : 1
+      const remainingLedgerFee    = parseFloat((originalFee    * refundFraction).toFixed(2))
+      const remainingLedgerPayout = parseFloat((originalPayout * refundFraction).toFixed(2))
+
       const args = {
         refundId:           `cancel-${bookingId}`,
         bookingId,
         userId:             booking.customer.userId,
         providerId:       booking.providerId,
         totalAmount:        refundAmount,
-        platformFee:        booking.platformFee ?? 0,
-        providerPayout:   booking.providerPayout ?? 0,
+        platformFee:        remainingLedgerFee,
+        providerPayout:   remainingLedgerPayout,
         reason:             reason || `${refundPercentage}% cancellation refund`,
         createdBy:          actorId,
         destination: (isCardPaid ? 'card' : 'wallet') as 'card' | 'wallet',
