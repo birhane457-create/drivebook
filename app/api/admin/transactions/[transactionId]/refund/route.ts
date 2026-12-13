@@ -111,6 +111,26 @@ export async function POST(
           message: 'This refund was already processed — returning the existing refund (matched by Idempotency-Key).',
         })
       }
+      // F-REVIEW-06 safeguard: a matching key with no stripeRefundId indicates
+      // an incomplete record — the refund row was created but the Stripe refund ID
+      // was never stamped (partial DB failure after Stripe succeeded, or a row
+      // written before the idempotency key mechanism was introduced with a null
+      // stripeRefundId). Treat this as an unresolved conflict: refuse to initiate
+      // another refund (which would risk double-refund) and surface the anomaly
+      // for manual investigation.
+      if (keyMatchRow) {
+        return NextResponse.json(
+          {
+            error:
+              `A refund record matching Idempotency-Key '${callerIdempotencyKey}' exists (id: ${keyMatchRow.id}) ` +
+              `but has no Stripe refund ID. The original Stripe refund outcome is unknown. ` +
+              `Investigate the existing record before attempting a new refund.`,
+            code: 'REFUND_INCOMPLETE_RECORD',
+            existingRefundRowId: keyMatchRow.id,
+          },
+          { status: 409 }
+        )
+      }
     } else {
       // Fallback: amount-match on the latest row only (backward compat — no key).
       const latestRefundRow = priorRefundRows[priorRefundRows.length - 1]
