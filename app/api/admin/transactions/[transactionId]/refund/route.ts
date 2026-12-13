@@ -63,20 +63,11 @@ export async function POST(
       return NextResponse.json({ error: 'Transaction not found' }, { status: 404 });
     }
 
-    if (transaction.status !== 'COMPLETED') {
-      return NextResponse.json({ error: 'Can only refund completed transactions' }, { status: 400 });
-    }
-
     if (!transaction.stripePaymentIntentId) {
       return NextResponse.json({ error: 'No payment intent found' }, { status: 400 });
     }
 
     // ── Phase F: payment-mode guard ────────────────────────────────────────────
-    // Refund authority is DriveBook only while the booking was paid on the
-    // platform Stripe account. A DIRECT-mode provider's transaction must never
-    // be refunded through this route (money movement belongs to the business
-    // under the phase-2 model). Fail closed with 503, mirroring the booking
-    // creation guards.
     if (transaction.booking?.provider?.paymentMode === 'DIRECT') {
       return NextResponse.json(
         {
@@ -87,13 +78,14 @@ export async function POST(
       );
     }
 
-    // ── Phase F: prior-refund accounting and replay detection ─────────────────
+    // ── Phase F: prior-refund fetch ───────────────────────────────────────────
     // F-REVIEW-01: query failures must abort — never default to empty-array.
-    // A database failure here would make the system believe no refunds have
-    // occurred, permitting a full re-refund of an already-refunded transaction.
-    // F-REVIEW-05: deterministic ordering by (createdAt ASC, id ASC) so the
-    // last element is always the most recently created refund. Without orderBy,
-    // Prisma does not guarantee insertion order, breaking the replay check.
+    // F-REVIEW-05: deterministic ordering by (createdAt ASC, id ASC).
+    // F-REVIEW-06: this fetch and the replay check intentionally run BEFORE
+    // the transaction-status check. A delayed retry using a valid
+    // callerIdempotencyKey must replay successfully even when the original
+    // transaction has already moved to REFUNDED (fully consumed). The
+    // transaction-status gate that follows only applies to NEW refund attempts.
     const priorRefundRows = await (prisma as any).transaction.findMany({
       where: {
         type: 'REFUND',
@@ -103,32 +95,10 @@ export async function POST(
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
 
-    const priorRefunded = priorRefundRows.reduce(
-      (sum: number, r: any) => sum + Math.abs(Number(r.amount ?? 0)),
-      0
-    );
-    const originalAmount = Number(transaction.amount);
-    const remainingRefundable =
-      Math.round((originalAmount - priorRefunded) * 100) / 100;
-
-    if (remainingRefundable <= 0.005) {
-      return NextResponse.json(
-        {
-          error: `Transaction has already been fully refunded ($${priorRefunded.toFixed(2)} of $${originalAmount.toFixed(2)}).`,
-          code: 'ALREADY_FULLY_REFUNDED',
-        },
-        { status: 409 }
-      );
-    }
-
-    // ── Phase F requirements 4/5: replay detection, then amount resolution ────
-    // Idempotency-key replay (primary): if the caller supplied an Idempotency-Key
-    // header, search ALL prior refund rows for a matching key in metadata. This
-    // correctly handles delayed retries: Refund A ($30) → Refund B ($20) →
-    // delayed retry of A with the same key returns A's refund, regardless of
-    // what the latest row is. Without a key, the caller is relying on the
-    // last-row amount match (backward-compatible path for existing callers).
-    const requestedAmount = amount != null ? Number(amount) : remainingRefundable
+    // ── Phase F requirements 4/5: replay detection ────────────────────────────
+    // Key-based replay (primary): search ALL prior refund rows for the caller's
+    // key BEFORE enforcing transaction status. A REFUNDED transaction (fully
+    // consumed) must still replay a previously committed partial using its key.
     if (callerIdempotencyKey) {
       const keyMatchRow = priorRefundRows.find(
         (r: any) => r.metadata?.callerIdempotencyKey === callerIdempotencyKey
@@ -146,13 +116,12 @@ export async function POST(
         })
       }
     } else {
-      // Fallback: amount-match on the latest row only (backward compat — no key supplied).
-      // Handles an accidental immediate resubmit of the MOST RECENTLY issued
-      // refund. Does NOT handle delayed retries of older amounts.
+      // Fallback: amount-match on the latest row only (backward compat — no key).
       const latestRefundRow = priorRefundRows[priorRefundRows.length - 1]
-      const centsEqual = (row: any, requested: number) =>
-        Math.round(Math.abs(Number(row?.amount ?? 0)) * 100) === Math.round(requested * 100)
-      if (latestRefundRow?.stripeRefundId && centsEqual(latestRefundRow, requestedAmount)) {
+      const requestedCents = amount != null ? Math.round(Number(amount) * 100) : null
+      const centsEqual = (row: any, cents: number) =>
+        Math.round(Math.abs(Number(row?.amount ?? 0)) * 100) === cents
+      if (requestedCents !== null && latestRefundRow?.stripeRefundId && centsEqual(latestRefundRow, requestedCents)) {
         return NextResponse.json({
           success: true,
           replay: true,
@@ -164,6 +133,35 @@ export async function POST(
           message: 'This refund was already processed — returning the existing refund.',
         })
       }
+    }
+
+    // ── Status gate (new refund attempts only) ────────────────────────────────
+    // Replay paths above return before reaching here. Only enforce COMPLETED
+    // for a genuinely new refund request.
+    if (transaction.status !== 'COMPLETED') {
+      return NextResponse.json({ error: 'Can only refund completed transactions' }, { status: 400 });
+    }
+
+    // Remaining balance — computed here (after replay returned early) for use
+    // in authorization, amount resolution, and cap checks below.
+    const priorRefunded = priorRefundRows.reduce(
+      (sum: number, r: any) => sum + Math.abs(Number(r.amount ?? 0)),
+      0
+    );
+    const originalAmount = Number(transaction.amount);
+    const remainingRefundable = Math.round((originalAmount - priorRefunded) * 100) / 100;
+    // Update requestedAmount now that remainingRefundable is known (the initial
+    // value of 0 was a placeholder used only by the replay check above).
+    const requestedAmount = amount != null ? Number(amount) : remainingRefundable;
+
+    if (remainingRefundable <= 0.005) {
+      return NextResponse.json(
+        {
+          error: `Transaction has already been fully refunded ($${priorRefunded.toFixed(2)} of $${originalAmount.toFixed(2)}).`,
+          code: 'ALREADY_FULLY_REFUNDED',
+        },
+        { status: 409 }
+      );
     }
 
     // ── F-REVIEW-02: authorize BEFORE claiming ─────────────────────────────────
