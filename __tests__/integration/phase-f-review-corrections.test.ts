@@ -854,3 +854,136 @@ describe('F-REVIEW-05 — Replay detection uses deterministic order (orderBy cre
     expect(refundCreateArgs![0].data.metadata.callerIdempotencyKey).toBe('unique-key-XYZ')
   })
 })
+
+// ── F-REVIEW-06: replay on REFUNDED transaction by idempotency key ────────────
+
+describe('F-REVIEW-06 — Replay on REFUNDED transaction via callerIdempotencyKey', () => {
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    ledgerFullRefund.mockResolvedValue(undefined)
+    stripeRefundsCreate.mockReset()
+    // Explicitly reset findMany to clear any leftover mockResolvedValueOnce
+    // calls from prior R05 tests that share this mock.
+    vi.mocked((prisma as any).transaction.findMany).mockReset()
+  })
+
+  it('R06-1 | Fully refunded tx (status=REFUNDED), retry first partial with original key → HTTP 200 replay', async () => {
+    // Scenario:
+    //   1. Original tx $100, status COMPLETED.
+    //   2. Partial A: $60 with key idem-A → tx becomes REFUNDED (fully consumed).
+    //   3. Delayed retry of partial A with key idem-A.
+    // Expected: HTTP 200, replay=true, refundId=re_A, no new Stripe call.
+    vi.mocked(getServerSession).mockResolvedValue({
+      user: { id: 'ADMIN-R06', role: 'SUPER_ADMIN' },
+    } as any)
+    vi.mocked(checkPermission).mockResolvedValue({
+      allowed: true, isSuperAdmin: true, staffMember: null, response: null,
+    } as any)
+
+    // The original transaction is now REFUNDED (fully consumed).
+    vi.mocked((prisma as any).transaction.findUnique).mockResolvedValue({
+      ...BASE_TRANSACTION,
+      amount: 100,
+      status: 'REFUNDED',   // ← the key difference from previous tests
+    } as any)
+
+    // Prior refund rows include the $60 partial with its idempotency key.
+    const priorRows = [
+      {
+        id: 'RF-R06-1',
+        amount: -100,  // full amount consumed (may differ from partial A alone)
+        status: 'COMPLETED',
+        stripeRefundId: 're_A',
+        createdAt: new Date('2026-12-01T10:00:00Z'),
+        metadata: {
+          originalTransactionId: 'TX-FR',
+          callerIdempotencyKey: 'idem-A',
+          refundSeq: 0,
+        },
+      },
+    ]
+    // Only one findMany call fires (replay returns before the CAS claim).
+    vi.mocked((prisma as any).transaction.findMany).mockResolvedValueOnce(priorRows as any)
+
+    const req = new NextRequest(
+      'http://localhost:3000/api/admin/transactions/TX-FR/refund',
+      {
+        method: 'POST',
+        body: JSON.stringify({ amount: 60 }),
+        headers: { 'content-type': 'application/json', 'Idempotency-Key': 'idem-A' },
+      }
+    ) as any
+
+    const res = await adminRefundPost(req, { params: { transactionId: 'TX-FR' } } as any)
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.replay).toBe(true)
+    expect(body.refund.refundId).toBe('re_A')
+    // No Stripe call and no CAS claim for a replay
+    expect(stripeRefundsCreate).not.toHaveBeenCalled()
+    const updateManyCalls = vi.mocked((prisma as any).transaction.updateMany).mock.calls
+    const claimAttempt = updateManyCalls.find(
+      (c: any[]) => c[0]?.data?.status === 'REFUNDING'
+    )
+    expect(claimAttempt).toBeUndefined()
+  })
+
+  it('R06-2 | Fully refunded tx, NEW key (no prior match) → 400 (not retryable)', async () => {
+    // A different key against a fully refunded transaction has no prior match
+    // and also cannot proceed (no COMPLETED status to claim). Should get 400.
+    vi.mocked(getServerSession).mockResolvedValue({
+      user: { id: 'ADMIN-R06', role: 'SUPER_ADMIN' },
+    } as any)
+    vi.mocked(checkPermission).mockResolvedValue({
+      allowed: true, isSuperAdmin: true, staffMember: null, response: null,
+    } as any)
+    vi.mocked((prisma as any).transaction.findUnique).mockResolvedValue({
+      ...BASE_TRANSACTION,
+      amount: 100,
+      status: 'REFUNDED',
+    } as any)
+
+    const priorRows = [
+      {
+        id: 'RF-R06-2',
+        amount: -100,
+        status: 'COMPLETED',
+        stripeRefundId: 're_A',
+        createdAt: new Date('2026-12-01T10:00:00Z'),
+        metadata: { originalTransactionId: 'TX-FR', callerIdempotencyKey: 'idem-A', refundSeq: 0 },
+      },
+    ]
+    vi.mocked((prisma as any).transaction.findMany).mockResolvedValueOnce(priorRows as any)
+
+    const req = new NextRequest(
+      'http://localhost:3000/api/admin/transactions/TX-FR/refund',
+      {
+        method: 'POST',
+        body: JSON.stringify({ amount: 10 }),
+        headers: { 'content-type': 'application/json', 'Idempotency-Key': 'idem-BRAND-NEW' },
+      }
+    ) as any
+
+    const res = await adminRefundPost(req, { params: { transactionId: 'TX-FR' } } as any)
+
+    // The key doesn't match any prior row, so the route falls through to the
+    // status gate and rejects the new attempt against a REFUNDED transaction.
+    expect(res.status).toBe(400)
+    expect(stripeRefundsCreate).not.toHaveBeenCalled()
+  })
+
+  it('R06-3 | Source-level: prior-refund fetch and replay check precede status gate', () => {
+    const r = require('fs').readFileSync(
+      require('path').join(__dirname, '../../app/api/admin/transactions/[transactionId]/refund/route.ts'),
+      'utf-8'
+    )
+    // The idempotency key check must appear BEFORE "Can only refund completed transactions"
+    const keyCheckIdx = r.indexOf('callerIdempotencyKey === callerIdempotencyKey')
+    const statusCheckIdx = r.indexOf('Can only refund completed transactions')
+    expect(keyCheckIdx).toBeGreaterThan(0)
+    expect(statusCheckIdx).toBeGreaterThan(0)
+    expect(keyCheckIdx).toBeLessThan(statusCheckIdx)
+  })
+})
