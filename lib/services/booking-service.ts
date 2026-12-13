@@ -467,12 +467,23 @@ export async function computePricing(
   // regardless of which tier-based rate is configured. MARKETPLACE providers
   // continue to receive the existing DB-backed tier rate.
   // We compute commissionPct inline to avoid a second async call; the logic
-  // mirrors getEffectiveCommissionRate() exactly.
+  // mirrors getEffectiveCommissionRate() exactly — including the fail-closed guard.
   const tierCommissionPct =
     tierKey === 'PREMIUM' ? (settings?.businessCommissionRate ?? 10) :
     tierKey === 'STUDIO'  ? (settings?.studioCommissionRate ?? 11) :
     tierKey === 'PRO'     ? (settings?.proCommissionRate ?? 12) :
                             (settings?.basicCommissionRate ?? 15)
+  // Fail-closed guard: reject null/undefined/unknown businessModel.
+  // Mirrors the UNKNOWN_BUSINESS_MODEL error thrown by getEffectiveCommissionRate.
+  if (instructor.businessModel === null || instructor.businessModel === undefined ||
+      (instructor.businessModel !== 'SAAS' && instructor.businessModel !== 'MARKETPLACE')) {
+    const err = new Error(
+      `UNKNOWN_BUSINESS_MODEL: cannot determine commission rate for businessModel=${JSON.stringify(instructor.businessModel)}. ` +
+      `Provider must have an explicit businessModel of 'SAAS' or 'MARKETPLACE'.`
+    );
+    (err as any).code = 'UNKNOWN_BUSINESS_MODEL';
+    throw err;
+  }
   const commissionPct = (instructor.businessModel === 'SAAS') ? 0 : tierCommissionPct
 
   const platformFeeRate = settings?.platformFeePercentage ?? commissionPct
