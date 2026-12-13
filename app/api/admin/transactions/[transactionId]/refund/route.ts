@@ -85,12 +85,16 @@ export async function POST(
     // F-REVIEW-01: query failures must abort — never default to empty-array.
     // A database failure here would make the system believe no refunds have
     // occurred, permitting a full re-refund of an already-refunded transaction.
+    // F-REVIEW-05: deterministic ordering by (createdAt ASC, id ASC) so the
+    // last element is always the most recently created refund. Without orderBy,
+    // Prisma does not guarantee insertion order, breaking the replay check.
     const priorRefundRows = await (prisma as any).transaction.findMany({
       where: {
         type: 'REFUND',
         metadata: { path: ['originalTransactionId'], equals: transactionId },
       },
-      select: { id: true, amount: true, status: true, stripeRefundId: true },
+      select: { id: true, amount: true, status: true, stripeRefundId: true, createdAt: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
 
     const priorRefunded = priorRefundRows.reduce(
@@ -176,12 +180,15 @@ export async function POST(
     // first read and this claim, leaving the sequence and remaining balance stale.
     // Re-reading inside the claimed state (while this request holds REFUNDING)
     // ensures the sequence and remaining are based on the latest committed data.
+    // F-REVIEW-05: same deterministic ordering as the pre-claim query so the
+    // last element is always the most recently created refund.
     const freshRefundRows = await (prisma as any).transaction.findMany({
       where: {
         type: 'REFUND',
         metadata: { path: ['originalTransactionId'], equals: transactionId },
       },
-      select: { id: true, amount: true, status: true, stripeRefundId: true },
+      select: { id: true, amount: true, status: true, stripeRefundId: true, createdAt: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
     // F-REVIEW-01: no catch — a failure here means we cannot safely proceed.
     // Revert the claim and surface a 500.

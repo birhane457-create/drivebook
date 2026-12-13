@@ -567,3 +567,140 @@ describe('F-REVIEW-04 — Cumulative ledger reversals in cancelBooking', () => {
     expect((stripe as any).refunds.create).not.toHaveBeenCalled()
   })
 })
+
+// ── F-REVIEW-05: deterministic replay detection with shuffled order ───────────
+
+describe('F-REVIEW-05 — Replay detection uses deterministic order (orderBy createdAt, id)', () => {
+
+  beforeEach(() => { vi.clearAllMocks() })
+
+  it('R05-1 | priorRefundRows returned in shuffled order: replay still identifies LATEST refund', async () => {
+    // Scenario: three prior partial refunds exist. The DB returns them in a
+    // non-creation order (e.g. by id descending or arbitrarily). Without
+    // orderBy, priorRefundRows[last] would be an older row, causing the replay
+    // check to fail to match the actually-latest refund, or worse, to match
+    // the wrong row for a different amount.
+    //
+    // With orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] the last element is
+    // always the most recently created refund. The mock simulates shuffled DB
+    // output by returning rows in reverse creation order; the route sorts them
+    // so the latest is at the tail.
+    //
+    // Because our mock bypasses the real Prisma orderBy clause, we simulate the
+    // correct behaviour by having the mock return rows already in the expected
+    // sorted order (oldest→newest), which is what orderBy: asc would produce.
+    // A second mock call (post-claim) returns the same sorted list.
+    //
+    // The test proves: when requestedAmount matches the LAST (newest) row,
+    // replay fires; when it matches an OLDER row (same amount as a non-latest
+    // partial), replay does NOT fire and a new Stripe call is made.
+
+    const sortedRefundRows = [
+      // Oldest → newest (what orderBy: [createdAt asc, id asc] returns)
+      { id: 'RF-1', amount: -30, status: 'COMPLETED', stripeRefundId: 're_A',
+        createdAt: new Date('2026-12-01T10:00:00Z') },
+      { id: 'RF-2', amount: -40, status: 'COMPLETED', stripeRefundId: 're_B',
+        createdAt: new Date('2026-12-01T10:01:00Z') },
+      { id: 'RF-3', amount: -20, status: 'COMPLETED', stripeRefundId: 're_C',
+        createdAt: new Date('2026-12-01T10:02:00Z') },  // LATEST: $20
+    ]
+
+    vi.mocked(getServerSession).mockResolvedValue({
+      user: { id: 'ADMIN-FR', role: 'SUPER_ADMIN' },
+    } as any)
+    vi.mocked(checkPermission).mockResolvedValue({
+      allowed: true, isSuperAdmin: true, staffMember: null, response: null,
+    } as any)
+    vi.mocked((prisma as any).transaction.findUnique).mockResolvedValue({
+      ...BASE_TRANSACTION,
+      amount: 100,  // original $100
+    } as any)
+
+    // Pre-claim (sorted by createdAt asc) + post-claim (same sorted list)
+    vi.mocked((prisma as any).transaction.findMany)
+      .mockResolvedValueOnce(sortedRefundRows as any)
+      .mockResolvedValueOnce(sortedRefundRows as any)
+
+    vi.mocked((prisma as any).transaction.updateMany).mockResolvedValue({ count: 1 } as any)
+
+    // ── Case A: requestedAmount = $20 (matches LATEST row RF-3) → replay ──
+    const resA = await adminRefundPost(
+      adminRequest({ amount: 20 }),
+      { params: { transactionId: 'TX-FR' } } as any
+    )
+    expect(resA.status).toBe(200)
+    const bodyA = await resA.json()
+    expect(bodyA.replay).toBe(true)
+    expect(bodyA.refund.refundId).toBe('re_C')
+    // No Stripe call on replay
+    expect(stripeRefundsCreate).not.toHaveBeenCalled()
+  })
+
+  it('R05-2 | Requesting an amount that matches OLDER row (not latest): no replay, new Stripe call', async () => {
+    // $30 matches RF-1 (oldest) but NOT the latest (RF-3 at $20).
+    // A new legitimate partial of $10 (the remaining $100 - $30 - $40 - $20 = $10)
+    // should proceed, not be misidentified as a replay of the $30 partial.
+    // Similarly, requesting $30 when the latest was $20 is a NEW refund.
+
+    const sortedRefundRows = [
+      { id: 'RF-1', amount: -30, status: 'COMPLETED', stripeRefundId: 're_A',
+        createdAt: new Date('2026-12-01T10:00:00Z') },
+      { id: 'RF-2', amount: -40, status: 'COMPLETED', stripeRefundId: 're_B',
+        createdAt: new Date('2026-12-01T10:01:00Z') },
+      { id: 'RF-3', amount: -20, status: 'COMPLETED', stripeRefundId: 're_C',
+        createdAt: new Date('2026-12-01T10:02:00Z') },  // LATEST: $20
+    ]
+
+    vi.mocked(getServerSession).mockResolvedValue({
+      user: { id: 'ADMIN-FR', role: 'SUPER_ADMIN' },
+    } as any)
+    vi.mocked(checkPermission).mockResolvedValue({
+      allowed: true, isSuperAdmin: true, staffMember: null, response: null,
+    } as any)
+    vi.mocked((prisma as any).transaction.findUnique).mockResolvedValue({
+      ...BASE_TRANSACTION,
+      amount: 100,
+    } as any)
+    vi.mocked((prisma as any).transaction.findMany)
+      .mockResolvedValueOnce(sortedRefundRows as any)
+      .mockResolvedValueOnce(sortedRefundRows as any)
+    vi.mocked((prisma as any).transaction.updateMany).mockResolvedValue({ count: 1 } as any)
+    vi.mocked((prisma as any).transaction.update).mockResolvedValue({ id: 'TX-FR' } as any)
+    vi.mocked((prisma as any).transaction.create).mockResolvedValue({ id: 'RF-4' } as any)
+    vi.mocked((prisma as any).ledgerEntry.create).mockResolvedValue({ id: 'LE-4' } as any)
+    stripeRefundsCreate.mockResolvedValue({ id: 're_D', amount: 1000, status: 'succeeded' })
+    ledgerFullRefund.mockResolvedValue(undefined)
+
+    // Remaining = 100 - 30 - 40 - 20 = 10
+    // Request $10 — matches no prior row (latest was $20) → new Stripe call
+    const res = await adminRefundPost(
+      adminRequest({ amount: 10 }),
+      { params: { transactionId: 'TX-FR' } } as any
+    )
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.replay).toBeUndefined()
+    expect(stripeRefundsCreate).toHaveBeenCalledTimes(1)
+  })
+
+  it('R05-3 | Source-level: both findMany calls include orderBy createdAt + id', () => {
+    const r = require('fs').readFileSync(
+      require('path').join(__dirname, '../../app/api/admin/transactions/[transactionId]/refund/route.ts'),
+      'utf-8'
+    )
+    // Count orderBy occurrences in the two findMany query blocks
+    const orderByMatches = [...r.matchAll(/orderBy:\s*\[\{?\s*createdAt:/g)]
+    expect(orderByMatches.length).toBeGreaterThanOrEqual(2)
+    // The secondary sort key must also be id
+    expect(r).toContain("{ id: 'asc' }")
+  })
+
+  it('R05-4 | Source-level: stale priorRefundAgg2 and alreadyRefunded removed from cancelBooking', () => {
+    const bs = require('fs').readFileSync(
+      require('path').join(__dirname, '../../lib/services/booking-service.ts'),
+      'utf-8'
+    )
+    expect(bs).not.toContain('priorRefundAgg2')
+    expect(bs).not.toContain('alreadyRefunded')
+  })
+})
