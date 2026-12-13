@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { stripeService } from '@/lib/services/stripe';
 import { prisma } from '@/lib/prisma';
-import { getCommissionRate } from '@/lib/services/platform-pricing';
+import { getEffectiveCommissionRate } from '@/lib/services/platform-pricing';
 import { getDisplayName } from '@/lib/utils/account';
 import { bookingRateLimit, checkRateLimitStrict, getRateLimitIdentifier } from '@/lib/ratelimit';
 
@@ -167,7 +167,8 @@ async function handleBookingPaymentIntent(bookingId: string, amount?: number, se
             businessName: true, 
             accountType: true, 
             paymentMode: true, 
-            subscriptionTier: true 
+            subscriptionTier: true,
+            businessModel: true,  // Phase C: needed for getEffectiveCommissionRate (SAAS → 0%)
           } 
         }
       },
@@ -343,7 +344,8 @@ async function handleBookingPaymentIntent(bookingId: string, amount?: number, se
       }
 
       // Get tier-aware commission rate from DB settings
-      const commissionRate = await getCommissionRate(booking.provider.subscriptionTier ?? 'BASIC');
+      // Phase C: getEffectiveCommissionRate returns 0 for SAAS, tier rate for MARKETPLACE.
+      const commissionRate = await getEffectiveCommissionRate(booking.provider.subscriptionTier ?? 'BASIC', booking.provider.businessModel);
 
       // Create payment intent INSIDE transaction
       const paymentIntent = await stripeService.createPaymentIntent({

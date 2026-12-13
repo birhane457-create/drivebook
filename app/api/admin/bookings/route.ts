@@ -2,7 +2,7 @@
 import { getServerSession } from 'next-auth/next';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
-import { getCommissionRate } from '@/lib/services/platform-pricing';
+import { getEffectiveCommissionRate, getPlatformFeeRate } from '@/lib/services/platform-pricing';
 import { resolveTimezone, timezoneFromState, DEFAULT_TIMEZONE } from '@/lib/utils/timezone';
 
 import { requirePermission } from '@/lib/auth/requireRole';
@@ -256,10 +256,9 @@ export async function POST(req: NextRequest) {
 
     const durationHours = (newEnd.getTime() - newStart.getTime()) / (1000 * 60 * 60);
     const lessonPrice = parseFloat((instructor.hourlyRate * durationHours).toFixed(2));
-    const { getPlatformFeeRate } = await import('@/lib/services/platform-pricing');
     const platformFeeRate = await getPlatformFeeRate();
     const platformFee = parseFloat((lessonPrice * (platformFeeRate / 100)).toFixed(2));
-    const commissionRatePct = await getCommissionRate(instructor.subscriptionTier ?? 'BASIC');
+    const commissionRatePct = await getEffectiveCommissionRate(instructor.subscriptionTier ?? 'BASIC', instructor.businessModel);
     const commissionRate = commissionRatePct / 100;
     const providerPayout = parseFloat((lessonPrice * (1 - commissionRate)).toFixed(2));
 

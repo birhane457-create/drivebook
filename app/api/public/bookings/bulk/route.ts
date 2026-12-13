@@ -299,6 +299,7 @@ export async function POST(req: NextRequest) {
         timezone: true,
         state: true,
         minAdvanceHours: true,
+        businessModel: true, // Phase C: needed for getEffectiveCommissionRate (SAAS → 0%)
       },
     } as any) as any) as any;
 
@@ -811,14 +812,15 @@ export async function POST(req: NextRequest) {
     const firstLessonPrice = parseFloat((instructor.hourlyRate * firstLessonDurationHours).toFixed(2));
     
     // MEDIUM-10 FIX: Get platform fee rate from DB instead of hardcoding
-    const { getCommissionRate, getPlatformFeeRate } = await import('@/lib/services/platform-pricing');
+    const { getEffectiveCommissionRate, getPlatformFeeRate } = await import('@/lib/services/platform-pricing');
     const platformFeeRate = await getPlatformFeeRate();
     const firstLessonPlatformFee = parseFloat((firstLessonPrice * (platformFeeRate / 100)).toFixed(2));
 
     // Lock commission rate at booking creation time Ã¢â‚¬â€ never re-fetch at payout time.
     // If the platform rate changes after this booking is created, the instructor
     // receives the rate that was in effect when the student paid. Immutable from here.
-    const commissionRatePct = await getCommissionRate(instructor.subscriptionTier ?? 'BASIC');
+    // Phase C: getEffectiveCommissionRate returns 0 for SAAS, tier rate for MARKETPLACE.
+    const commissionRatePct = await getEffectiveCommissionRate(instructor.subscriptionTier ?? 'BASIC', instructor.businessModel);
     const commissionRateDecimal = commissionRatePct / 100;
     const firstLessonPayout = parseFloat((firstLessonPrice * (1 - commissionRateDecimal)).toFixed(2));
 

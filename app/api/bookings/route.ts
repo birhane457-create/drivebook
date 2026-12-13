@@ -17,7 +17,7 @@ import { getNotifChannels, getBookingSettings } from '@/lib/config/platform-sett
 import { validateBookingSubmission } from '@/lib/booking/validateBookingSubmission'
 import { requireActiveSubscription } from '@/lib/middleware/subscriptionValidation'
 import { bookingRateLimit, checkRateLimit, getRateLimitIdentifier } from '@/lib/ratelimit'
-import { getCommissionRate, getPlatformFeeRate } from '@/lib/services/platform-pricing'
+import { getEffectiveCommissionRate, getPlatformFeeRate } from '@/lib/services/platform-pricing'
 import { recordBookingPayment } from '@/lib/services/ledger-operations'
 import { enqueueNotification, drainRetryQueueAsync } from '@/lib/services/notificationRetry'
 import { z } from 'zod'
@@ -325,7 +325,7 @@ export async function POST(req: NextRequest) {
     // MEDIUM-10 FIX: Get platform fee rate from DB instead of hardcoding
     const platformFeeRate = await getPlatformFeeRate()
     const platformFee = parseFloat((lessonPrice * (platformFeeRate / 100)).toFixed(2))
-    const commissionRatePct = await getCommissionRate(instructor.subscriptionTier ?? 'BASIC')
+    const commissionRatePct = await getEffectiveCommissionRate(instructor.subscriptionTier ?? 'BASIC', instructor.businessModel)
     const commissionRate = commissionRatePct / 100
     const providerPayout = parseFloat((lessonPrice * (1 - commissionRate)).toFixed(2))
 

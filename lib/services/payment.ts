@@ -51,7 +51,7 @@ export class PaymentService {
   ): Promise<CommissionCalculation> {
     const instructor = await prisma.provider.findUnique({
       where: { id: providerId },
-      select: { subscriptionTier: true },
+      select: { subscriptionTier: true, businessModel: true },
     });
 
     if (!instructor) {
@@ -70,9 +70,12 @@ export class PaymentService {
     if (locked && locked.greaterThan(0)) {
       commissionRate = locked.toNumber();
     } else {
-      // Always use platform-level commission rate — never a per-instructor value
-      const { getCommissionRate } = await import('@/lib/services/platform-pricing');
-      commissionRate = await getCommissionRate(instructor.subscriptionTier ?? 'BASIC');
+      // Phase C: use getEffectiveCommissionRate — returns 0 for SAAS, tier rate for MARKETPLACE.
+      const { getEffectiveCommissionRate } = await import('@/lib/services/platform-pricing');
+      commissionRate = await getEffectiveCommissionRate(
+        instructor.subscriptionTier ?? 'BASIC',
+        instructor.businessModel,
+      );
     }
 
     // Convert to Decimal for exact calculation

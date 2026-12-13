@@ -453,7 +453,7 @@ export async function computePricing(
   durationHours: number
 ): Promise<PricingResult> {
   const [instructor, firstBookingCount, settings] = await Promise.all([
-    prisma.provider.findUnique({ where: { id: providerId }, select: { hourlyRate: true, subscriptionTier: true } }),
+    prisma.provider.findUnique({ where: { id: providerId }, select: { hourlyRate: true, subscriptionTier: true, businessModel: true } }),
     prisma.booking.count({ where: { providerId: providerId, customerId: customerId, status: 'COMPLETED' } }),
     (prisma as any).platformSettings.findFirst({ select: { platformFeePercentage: true, basicCommissionRate: true, proCommissionRate: true, studioCommissionRate: true, businessCommissionRate: true } }).catch(() => null),
   ])
@@ -463,11 +463,17 @@ export async function computePricing(
   const price = parseFloat((instructor.hourlyRate * durationHours).toFixed(2))
 
   const tierKey = (instructor.subscriptionTier ?? 'BASIC').toUpperCase()
-  const commissionPct =
-    tierKey === 'PREMIUM' ? (settings?.businessCommissionRate ?? 10) :  // DB column named 'businessCommissionRate' for PREMIUM tier (legacy naming)
+  // Phase C: use getEffectiveCommissionRate so SAAS providers always get 0%,
+  // regardless of which tier-based rate is configured. MARKETPLACE providers
+  // continue to receive the existing DB-backed tier rate.
+  // We compute commissionPct inline to avoid a second async call; the logic
+  // mirrors getEffectiveCommissionRate() exactly.
+  const tierCommissionPct =
+    tierKey === 'PREMIUM' ? (settings?.businessCommissionRate ?? 10) :
     tierKey === 'STUDIO'  ? (settings?.studioCommissionRate ?? 11) :
     tierKey === 'PRO'     ? (settings?.proCommissionRate ?? 12) :
                             (settings?.basicCommissionRate ?? 15)
+  const commissionPct = (instructor.businessModel === 'SAAS') ? 0 : tierCommissionPct
 
   const platformFeeRate = settings?.platformFeePercentage ?? commissionPct
   

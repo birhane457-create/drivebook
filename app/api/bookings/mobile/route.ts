@@ -199,8 +199,8 @@ export async function POST(req: NextRequest) {
     }
 
     // effect when the student paid. Matches provider single-booking route.
-    const { getCommissionRate, getPlatformFeeRate } = await import('@/lib/services/platform-pricing');
-    const commissionRatePct = await getCommissionRate((instructor as any).subscriptionTier ?? 'BASIC');
+    const { getEffectiveCommissionRate, getPlatformFeeRate } = await import('@/lib/services/platform-pricing');
+    const commissionRatePct = await getEffectiveCommissionRate((instructor as any).subscriptionTier ?? 'BASIC', (instructor as any).businessModel);
     const commissionRate = commissionRatePct / 100;
     const platformFeeRate = await getPlatformFeeRate();
     const platformFee = parseFloat((price * (platformFeeRate / 100)).toFixed(2));

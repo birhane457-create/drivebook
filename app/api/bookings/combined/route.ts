@@ -248,8 +248,8 @@ export async function POST(req: NextRequest) {
         if (slotConflict) throw Object.assign(new Error('LESSON_SLOT_TAKEN'), { code: 'LESSON_SLOT_TAKEN' })
 
         const lessonPrice = parseFloat(((instructor.hourlyRate || 0) * (data.lesson.duration / 60)).toFixed(2))
-        const { getCommissionRate } = await import('@/lib/services/platform-pricing')
-        const commissionRatePct = await getCommissionRate((instructor as any).subscriptionTier ?? 'BASIC')
+        const { getEffectiveCommissionRate } = await import('@/lib/services/platform-pricing')
+        const commissionRatePct = await getEffectiveCommissionRate((instructor as any).subscriptionTier ?? 'BASIC', (instructor as any).businessModel)
         const commissionRate = commissionRatePct / 100
         const providerPayout = parseFloat((lessonPrice * (1 - commissionRate)).toFixed(2))
 
