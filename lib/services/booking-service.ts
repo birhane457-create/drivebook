@@ -1631,24 +1631,15 @@ export async function cancelBooking(
       // balances. Using the full original amounts would over-reverse the instructor
       // payable and platform revenue ledger accounts.
       //
-      // Remaining allocation: net the prior partial refund(s) from the original
-      // split. For a 100%-refund (no priors), remainingLedgerFee = booking.platformFee
-      // and remainingLedgerPayout = booking.providerPayout (identical to old behaviour).
+      // Remaining allocation: this refund's share of the original amounts is
+      // its fraction of the total booking price. For a no-prior full cancel,
+      // fraction = 1 and amounts equal the originals (unchanged). For a final
+      // partial after a $50 prior on a $100 booking, fraction = 50/100 = 0.5.
       const originalFee    = Number(booking.platformFee ?? 0)
       const originalPayout = Number(booking.providerPayout ?? 0)
       const originalTotal  = Number(booking.price ?? 0)
 
-      // Prior refunds for this booking (all types including partial from other paths).
-      const priorRefundAgg2 = await (prisma as any).transaction.aggregate({
-        where: { bookingId: booking.id, type: 'REFUND' },
-        _sum: { amount: true },
-      }).catch(() => null)
-      const alreadyRefunded = Math.abs(Number(priorRefundAgg2?._sum?.amount ?? 0))
-
-      // Remaining fraction of the original charge not yet refunded.
-      // This refund's share of the original amounts is simply its fraction of the total.
-      // Example: prior $50 of $100 total, now refunding the final $50:
-      //   fraction = 50/100 = 0.5 → reverses 50% of fee and payout (not 100% again).
+      // Fraction = what share of the total does this specific refund represent.
       const refundFraction  = originalTotal > 0 ? Math.min(1, Math.max(0, refundAmount / originalTotal)) : 1
       const remainingLedgerFee    = parseFloat((originalFee    * refundFraction).toFixed(2))
       const remainingLedgerPayout = parseFloat((originalPayout * refundFraction).toFixed(2))
