@@ -834,6 +834,58 @@ export async function confirmBooking(
  * @param booking  - Parent package Booking row (with provider, customer relations)
  * @returns        Refundable base amount (before time-based policy multiplier)
  * @throws         Error if packageTotalPaid is null/missing (requires admin override)
+/**
+ * Phase F — cap a refund amount at what was actually charged, net of refunds
+ * already issued for the same booking.
+ *
+ * Charged-basis resolution:
+ *   - Package rows (packageHours > 1): packageTotalPaid (the Stripe charge
+ *     ceiling; the non-refundable platform fee is already excluded upstream
+ *     by the maxStripeRefund cap in calculatePartialPackageRefund).
+ *   - Non-package rows: min(booking.price, BOOKING_PAYMENT Transaction.amount)
+ *     — the transaction amount is the authoritative cash/wallet charge and can
+ *     be lower than price for deposit-only PaymentIntents.
+ *
+ * Prior refunds are netted from the cap: sum of |amount| across REFUND
+ * Transaction rows for the booking. A second partial refund can therefore
+ * never return more than the original charge in aggregate.
+ *
+ * Marketplace invariant: this helper only ever lowers a refund amount; it never
+ * touches commission, payout, or platform-fee figures on any record.
+ */
+export async function capRefundAtChargedAmount(
+  booking: any,
+  amount: number
+): Promise<number> {
+  const requested = Number(amount ?? 0)
+  if (!Number.isFinite(requested) || requested <= 0) return 0
+
+  const packageHours = Number((booking as any).packageHours ?? 0)
+
+  let chargedCap: number
+  if (packageHours && packageHours > 1) {
+    const totalPaid = (booking as any).packageTotalPaid
+    chargedCap = totalPaid != null ? Number(totalPaid) : Number(booking.price ?? 0)
+  } else {
+    const paymentTxn = await (prisma as any).transaction.findFirst({
+      where: { bookingId: booking.id, type: 'BOOKING_PAYMENT' },
+      select: { amount: true },
+    }).catch(() => null)
+    const charged = paymentTxn ? Number(paymentTxn.amount) : Number(booking.price ?? 0)
+    chargedCap = Math.min(Number(booking.price ?? 0), Number.isFinite(charged) ? charged : Number(booking.price ?? 0))
+  }
+
+  const priorRefundAgg = await (prisma as any).transaction.aggregate({
+    where: { bookingId: booking.id, type: 'REFUND' },
+    _sum: { amount: true },
+  }).catch(() => null)
+  const priorRefunded = Math.abs(Number(priorRefundAgg?._sum?.amount ?? 0))
+
+  const capped = Math.min(requested, Math.max(0, chargedCap - priorRefunded))
+  return parseFloat(Math.max(0, capped).toFixed(2))
+}
+
+/**
  * @throws         Error if PACKAGE_FEE Transaction cannot be located (requires manual review)
  */
 async function calculatePartialPackageRefund(booking: any): Promise<number> {
@@ -849,9 +901,13 @@ async function calculatePartialPackageRefund(booking: any): Promise<number> {
       ? Number((booking as any).lockedDiscountMinHours)
       : null
 
-  // If not a package booking, return single lesson price (unchanged behaviour)
+  // If not a package booking, cap the single-lesson refund at the amount
+  // actually charged (BOOKING_PAYMENT Transaction), net of refunds already
+  // issued. Previously this returned booking.price uncapped — wrong for
+  // deposit-only PaymentIntents, wallet-funded lessons, and quote bookings
+  // (Phase F requirement 5).
   if (!packageHours || packageHours <= 1) {
-    return Number(booking.price ?? 0)
+    return capRefundAtChargedAmount(booking, Number(booking.price ?? 0))
   }
 
   // packageTotalPaid = null is a data error; admin must use override path
@@ -968,7 +1024,11 @@ async function calculatePartialPackageRefund(booking: any): Promise<number> {
   // non-refundable platform fee.  Floor: never return a negative amount.
   const refundableBase = Math.max(0, Math.min(rawRefundable, maxStripeRefund))
 
-  return parseFloat(refundableBase.toFixed(2))
+  // Phase F: additionally net refunds already issued for this booking so a
+  // second cancellation/refund pass cannot exceed the original charge in
+  // aggregate. capRefundAtChargedAmount uses packageTotalPaid as the package
+  // charged-cap and subtracts prior REFUND transactions.
+  return capRefundAtChargedAmount(booking, parseFloat(refundableBase.toFixed(2)))
 }
 
 
@@ -1096,6 +1156,24 @@ export async function approveCancellation(
       refundAmount = 0
     }
   }
+
+  // Phase F requirement 5: the override path previously bypassed recalculation
+  // entirely and was never re-capped against the amount actually charged.
+  // Cap BOTH the override and the policy-computed amount at the charged basis
+  // (packageTotalPaid / BOOKING_PAYMENT amount) net of refunds already issued.
+  const requestedRefundAmount = refundAmount
+  refundAmount = await capRefundAtChargedAmount(booking, refundAmount)
+  if (requestedRefundAmount > 0 && refundAmount <= 0) {
+    // Requested refund exceeds (or fully consumes) the remaining charged
+    // basis — refuse rather than silently issuing a zero-amount Stripe refund.
+    throw Object.assign(
+      new Error(
+        `Requested refund ($${requestedRefundAmount.toFixed(2)}) exceeds the remaining refundable amount for booking ${bookingId}. ` +
+        `No refund has been issued.`
+      ),
+      { code: 'REFUND_EXCEEDS_CHARGED' }
+    )
+  }
   
   const { stripe } = await import('@/lib/services/stripe')
   const paymentIntentId = booking.paymentIntentId
@@ -1114,7 +1192,10 @@ export async function approveCancellation(
   let walletDebitId: string | null = null
   
   try {
-    // Step 1: Issue Stripe refund with deterministic idempotency key (MM-05-A)
+    // Step 1: Issue Stripe refund with deterministic idempotency key (MM-05-A).
+    // Phase F requirement 4: the key includes the refund amount in cents so a
+    // later, distinct partial refund on the same booking cannot collide with
+    // (and be silently deduplicated into) an earlier refund object.
     stripeRefund = await stripe.refunds.create({
       payment_intent: paymentIntentId,
       amount: Math.round(refundAmount * 100),
@@ -1125,7 +1206,7 @@ export async function approveCancellation(
         calculatedRefund: refundAmount.toString(),
         adminNote: adminNote || '',
       },
-    }, { idempotencyKey: `approve-cancel-${bookingId}` })
+    }, { idempotencyKey: `approve-cancel-${bookingId}-${Math.round(refundAmount * 100)}` })
     
     // Step 2: Debit wallet + update booking + write REFUND_ISSUED ledger entry (atomic)
     // MM-07: REFUND_ISSUED entry here allows handleChargeRefunded() to detect this
@@ -1197,6 +1278,10 @@ export async function approveCancellation(
     })
 
     // FinancialLedger — record full refund double-entry (non-critical)
+    // Phase F: destination 'card' — the funds returned via Stripe to the
+    // original payment method must not also credit the CLIENT_WALLET ledger
+    // account (double-count). The wallet-side WalletTransaction DEBIT above is
+    // the only wallet movement.
     if (booking.customer?.userId && refundAmount > 0) {
       try {
         await recordFullRefund({
@@ -1209,6 +1294,7 @@ export async function approveCancellation(
           providerPayout: booking.providerPayout ?? 0,
           reason: adminNote || 'Admin-approved cancellation refund',
           createdBy: adminId,
+          destination: 'card',
         })
       } catch (ledgerErr: any) {
         if (!ledgerErr?.message?.includes('idempotency')) {
@@ -1354,6 +1440,15 @@ export async function cancelBooking(
   if (booking.status === 'CANCELLED') throw makeError('ALREADY_CANCELLED', 'Booking is already cancelled')
   if (booking.status === 'COMPLETED') throw makeError('ALREADY_COMPLETED', 'Cannot cancel a completed booking')
 
+  // Phase F requirement 1 / WAL-03 parity: cancelBooking moves money (Stripe
+  // refund or wallet credit). It previously carried NO payment-mode guard, so a
+  // DIRECT-mode booking would have been refunded by DriveBook. Fail closed here
+  // — assertPlatformPaymentMode throws for paymentMode === 'DIRECT'.
+  {
+    const { assertPlatformPaymentMode } = await import('@/lib/utils/account')
+    assertPlatformPaymentMode(booking.provider ?? {})
+  }
+
   const now = new Date()
   const originalTime = new Date((booking as any).originalStartTime || booking.startTime || now)
   const currentTime  = new Date(booking.startTime || now)
@@ -1385,6 +1480,42 @@ export async function cancelBooking(
     }
   }
 
+  // ── Phase F refund-destination split ─────────────────────────────────────────
+  // Requirement 1: card-paid cancellations must NOT generate wallet credits
+  // without a corresponding Stripe refund. Previously every source==='platform'
+  // cancellation credited the wallet the full refund amount and never called
+  // Stripe — a double-payment for card-paid bookings.
+  const isCardPaid = booking.source === 'platform' && !!booking.paymentIntentId
+  const isWalletFunded = booking.source === 'package_credit'
+
+  if (refundAmount > 0 && booking.source === 'platform' && !booking.paymentIntentId) {
+    // Card-paid booking without a payment intent is a data-integrity failure.
+    // Fail closed instead of silently falling back to a wallet credit.
+    throw makeError(
+      'REFUND_INTENT_MISSING',
+      `Card-paid booking ${bookingId} has no paymentIntentId — cannot issue a Stripe refund, and wallet credit is suppressed (Phase F fail-closed). Resolve the payment record manually.`
+    )
+  }
+
+  let stripeRefund: any = null
+  if (refundAmount > 0 && isCardPaid) {
+    const { stripe } = await import('@/lib/services/stripe')
+    // Phase F requirement 4: amount-suffixed idempotency key so a distinct
+    // later partial refund cannot be deduplicated into an earlier object.
+    stripeRefund = await stripe.refunds.create({
+      payment_intent: booking.paymentIntentId,
+      amount: Math.round(refundAmount * 100),
+      reason: 'requested_by_customer',
+      metadata: {
+        bookingId,
+        actorId,
+        refundPercentage: String(refundPercentage),
+        calculatedRefund: refundAmount.toString(),
+        reason: reason || '',
+      },
+    }, { idempotencyKey: `cancel-refund-${bookingId}-${Math.round(refundAmount * 100)}` })
+  }
+
   let updated: any
   try {
     updated = await prisma.$transaction(async (tx) => {
@@ -1393,43 +1524,87 @@ export async function cancelBooking(
         data: {
           status: 'CANCELLED',
           notes: `${booking.notes || ''}\n\nCancelled ${now.toISOString()}. Refund: ${refundPercentage}% ($${refundAmount.toFixed(2)})`.trim(),
+          ...(stripeRefund?.id ? { stripeRefundId: stripeRefund.id } : {}),
         },
       })
       if (guard.count === 0) throw makeError('ALREADY_CANCELLED', 'Booking was already cancelled')
 
-      // Wallet refund (WalletTransaction only â€” no balance field update)
-      // SECURITY: Offline bookings never issue platform wallet credits (cash payments handled externally)
-      if (refundAmount > 0 && booking.source === 'platform' && booking.customer?.userId) {
+      // Wallet movement — direction depends on how the booking was funded:
+      //   card-paid: mandatory DEBIT (WAL-04 semantics — the student received
+      //              the money back on their card; leaving spendable wallet
+      //              credit would double-pay them).
+      //   wallet-funded (package_credit): CREDIT back to spendable balance —
+      //              the original charge consumed wallet funds, not the card.
+      // Offline bookings never touch platform wallet (unchanged).
+      if (refundAmount > 0 && booking.customer?.userId && (isCardPaid || isWalletFunded)) {
         const wallet = await tx.clientWallet.findUnique({ where: { userId: booking.customer.userId } })
-        if (wallet) {
+        if (!wallet) {
+          if (isCardPaid) {
+            throw Object.assign(
+              new Error(
+                `[WAL-04] Cannot issue wallet debit for cancellation refund: no ClientWallet found for userId ${booking.customer.userId}. ` +
+                `The Stripe refund (${stripeRefund.id}) has already been issued — manual reconciliation required.`
+              ),
+              { code: 'WALLET_NOT_FOUND_AFTER_REFUND' }
+            )
+          }
+          // Wallet-funded refund with no wallet row: nothing to credit — skip.
+        } else {
           await tx.walletTransaction.create({
             data: {
               walletId: wallet.id,
-              type: 'CREDIT',
+              type: isCardPaid ? 'DEBIT' : 'CREDIT',
               amount: refundAmount,
-              description: `Booking cancelled â€” ${refundPercentage}% refund`,
+              description: isCardPaid
+                ? `Booking cancelled — $${refundAmount.toFixed(2)} refunded to card`
+                : `Booking cancelled — ${refundPercentage}% refund to wallet credit`,
               status: 'CONFIRMED',
             },
           })
         }
       }
 
-      // Cancel any open transaction records
+      // Cancel any open transaction records — but never flip REFUND rows:
+      // those are financial evidence for reconciliation and prior partial
+      // refunds (Phase F requirement 4/5 depend on them surviving).
       await (tx as any).transaction.updateMany({
-        where: { bookingId, status: { notIn: ['CANCELLED'] } },
+        where: {
+          bookingId,
+          status: { notIn: ['CANCELLED'] },
+          type: { notIn: ['REFUND'] },
+        },
         data: { status: 'CANCELLED' },
       })
 
       return tx.booking.findUnique({ where: { id: bookingId } })
     })
-  } catch (e: any) {
-    if (e?.code === 'ALREADY_CANCELLED') throw e
-    throw e
+  } catch (txErr: any) {
+    if (stripeRefund?.id) {
+      // Stripe refund succeeded but the DB transaction failed — critical partial
+      // failure. Stamp the refund id (best-effort) so the reconciliation cron
+      // can find it, and leave an audit trail before rethrowing.
+      await prisma.booking.updateMany({
+        where: { id: bookingId, status: { notIn: ['CANCELLED'] } },
+        data: { stripeRefundId: stripeRefund.id },
+      }).catch((stampErr) =>
+        console.error('[BookingService] Failed to stamp stripeRefundId after cancel partial failure:', stampErr)
+      )
+      await writeAudit('CANCELLATION_PARTIAL_FAILURE', actorId, actorRole, bookingId, {
+        error: 'Stripe refund succeeded but cancellation transaction failed',
+        stripeRefundId: stripeRefund.id,
+        refundAmount,
+        requiresManualIntervention: true,
+      }).catch(() => undefined)
+    }
+    throw txErr
   }
 
-  // FinancialLedger â€” after tx (non-critical)
+  // FinancialLedger — after tx (non-critical)
   // SECURITY: Offline bookings never record platform refunds (cash handled externally)
-  if (refundAmount > 0 && booking.source === 'platform' && booking.customer?.userId) {
+  // Phase F: destination follows the money — 'card' for Stripe-refunded
+  // cancellations (no CLIENT_WALLET ledger credit), 'wallet' only for genuine
+  // wallet-destination refunds.
+  if (refundAmount > 0 && (booking.source === 'platform' || isWalletFunded) && booking.customer?.userId) {
     try {
       const args = {
         refundId:           `cancel-${bookingId}`,
@@ -1441,6 +1616,7 @@ export async function cancelBooking(
         providerPayout:   booking.providerPayout ?? 0,
         reason:             reason || `${refundPercentage}% cancellation refund`,
         createdBy:          actorId,
+        destination: (isCardPaid ? 'card' : 'wallet') as 'card' | 'wallet',
       }
       if (refundPercentage === 100) {
         await recordFullRefund(args)
@@ -1464,6 +1640,8 @@ export async function cancelBooking(
     cancelledBy: actorRole.toLowerCase(),
     isPast, isNonRefundable,
     reason: reason ?? null,
+    refundDestination: refundAmount > 0 ? (isCardPaid ? 'card' : isWalletFunded ? 'wallet' : 'none') : 'none',
+    stripeRefundId: stripeRefund?.id ?? null,
   })
 
   return { booking: updated, refundPercentage, refundAmount, hoursNotice: Math.floor(hoursNotice) }
