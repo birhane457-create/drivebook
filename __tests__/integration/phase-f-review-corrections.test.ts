@@ -617,8 +617,9 @@ describe('F-REVIEW-05 — Replay detection uses deterministic order (orderBy cre
     } as any)
 
     // Pre-claim (sorted by createdAt asc) + post-claim (same sorted list)
+    // R05-1 replays BEFORE the CAS claim (key/amount match in pre-claim rows),
+    // so only the first findMany call fires.
     vi.mocked((prisma as any).transaction.findMany)
-      .mockResolvedValueOnce(sortedRefundRows as any)
       .mockResolvedValueOnce(sortedRefundRows as any)
 
     vi.mocked((prisma as any).transaction.updateMany).mockResolvedValue({ count: 1 } as any)
@@ -702,5 +703,154 @@ describe('F-REVIEW-05 — Replay detection uses deterministic order (orderBy cre
     )
     expect(bs).not.toContain('priorRefundAgg2')
     expect(bs).not.toContain('alreadyRefunded')
+  })
+
+  it('R05-5 | Idempotency-Key header: delayed retry of an older refund by key → replay, NOT a new refund', async () => {
+    vi.clearAllMocks()
+    ledgerFullRefund.mockResolvedValue(undefined)
+    stripeRefundsCreate.mockReset()
+    // Scenario: Refund A ($30) with key 'idem-A', then Refund B ($20) without key.
+    // Delayed retry of Refund A with key 'idem-A' must return A's refund,
+    // not issue a new Stripe call or be misidentified as Refund B.
+
+    const refundRowsWithKeys = [
+      { id: 'RF-1', amount: -30, status: 'COMPLETED', stripeRefundId: 're_A',
+        createdAt: new Date('2026-12-01T10:00:00Z'),
+        metadata: { originalTransactionId: 'TX-FR', callerIdempotencyKey: 'idem-A', refundSeq: 0 } },
+      { id: 'RF-2', amount: -20, status: 'COMPLETED', stripeRefundId: 're_B',
+        createdAt: new Date('2026-12-01T10:01:00Z'),
+        metadata: { originalTransactionId: 'TX-FR', callerIdempotencyKey: null, refundSeq: 1 } },
+    ]
+
+    vi.mocked(getServerSession).mockResolvedValue({
+      user: { id: 'ADMIN-FR', role: 'SUPER_ADMIN' },
+    } as any)
+    vi.mocked(checkPermission).mockResolvedValue({
+      allowed: true, isSuperAdmin: true, staffMember: null, response: null,
+    } as any)
+    vi.mocked((prisma as any).transaction.findUnique).mockResolvedValue({
+      ...BASE_TRANSACTION,
+      amount: 100,
+    } as any)
+    vi.mocked((prisma as any).transaction.findMany)
+      .mockResolvedValueOnce(refundRowsWithKeys as any)
+      .mockResolvedValueOnce(refundRowsWithKeys as any)
+    vi.mocked((prisma as any).transaction.updateMany).mockResolvedValue({ count: 1 } as any)
+
+    // Delayed retry of Refund A with its original key
+    const req = new NextRequest(
+      'http://localhost:3000/api/admin/transactions/TX-FR/refund',
+      {
+        method: 'POST',
+        body: JSON.stringify({ amount: 30 }),
+        headers: { 'content-type': 'application/json', 'Idempotency-Key': 'idem-A' },
+      }
+    ) as any
+
+    const res = await adminRefundPost(req, { params: { transactionId: 'TX-FR' } } as any)
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.replay).toBe(true)
+    expect(body.refund.refundId).toBe('re_A')   // Refund A, not B
+    // No Stripe call — the key matched the existing refund
+    expect(stripeRefundsCreate).not.toHaveBeenCalled()
+  })
+
+  it('R05-6 | Idempotency-Key: new unique key on same amount → new Stripe call (not mistaken for replay)', async () => {
+    vi.clearAllMocks()
+    ledgerFullRefund.mockResolvedValue(undefined)
+    // Refund A ($30) with key 'idem-A'. New request for $30 with different key 'idem-C'
+    // is a genuinely new refund, not a replay of A, even though the amount matches.
+
+    const refundRowsWithKeys = [
+      { id: 'RF-1', amount: -30, status: 'COMPLETED', stripeRefundId: 're_A',
+        createdAt: new Date('2026-12-01T10:00:00Z'),
+        metadata: { originalTransactionId: 'TX-FR', callerIdempotencyKey: 'idem-A', refundSeq: 0 } },
+    ]
+
+    vi.mocked(getServerSession).mockResolvedValue({
+      user: { id: 'ADMIN-FR', role: 'SUPER_ADMIN' },
+    } as any)
+    vi.mocked(checkPermission).mockResolvedValue({
+      allowed: true, isSuperAdmin: true, staffMember: null, response: null,
+    } as any)
+    vi.mocked((prisma as any).transaction.findUnique).mockResolvedValue({
+      ...BASE_TRANSACTION,
+      amount: 100,
+    } as any)
+    vi.mocked((prisma as any).transaction.findMany)
+      .mockResolvedValueOnce(refundRowsWithKeys as any)
+      .mockResolvedValueOnce(refundRowsWithKeys as any)
+    vi.mocked((prisma as any).transaction.updateMany).mockResolvedValue({ count: 1 } as any)
+    vi.mocked((prisma as any).transaction.update).mockResolvedValue({ id: 'TX-FR' } as any)
+    vi.mocked((prisma as any).transaction.create).mockResolvedValue({ id: 'RF-3' } as any)
+    vi.mocked((prisma as any).ledgerEntry.create).mockResolvedValue({ id: 'LE-3' } as any)
+    stripeRefundsCreate.mockResolvedValue({ id: 're_C', amount: 3000, status: 'succeeded' })
+    ledgerFullRefund.mockResolvedValue(undefined)
+
+    // $30 remaining ($100 - $30 prior), new key
+    const req = new NextRequest(
+      'http://localhost:3000/api/admin/transactions/TX-FR/refund',
+      {
+        method: 'POST',
+        body: JSON.stringify({ amount: 30 }),
+        headers: { 'content-type': 'application/json', 'Idempotency-Key': 'idem-C' },
+      }
+    ) as any
+
+    const res = await adminRefundPost(req, { params: { transactionId: 'TX-FR' } } as any)
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.replay).toBeUndefined()
+    expect(stripeRefundsCreate).toHaveBeenCalledTimes(1)
+  })
+
+  it('R05-7 | callerIdempotencyKey stored in REFUND row metadata', async () => {
+    vi.clearAllMocks()
+    ledgerFullRefund.mockResolvedValue(undefined)
+    stripeRefundsCreate.mockReset()
+    // After a successful refund with an idempotency key, the REFUND row's
+    // metadata must contain callerIdempotencyKey so a future replay can find it.
+
+    vi.mocked(getServerSession).mockResolvedValue({
+      user: { id: 'ADMIN-FR', role: 'SUPER_ADMIN' },
+    } as any)
+    vi.mocked(checkPermission).mockResolvedValue({
+      allowed: true, isSuperAdmin: true, staffMember: null, response: null,
+    } as any)
+    vi.mocked((prisma as any).transaction.findUnique).mockResolvedValue({
+      ...BASE_TRANSACTION,
+    } as any)
+    vi.mocked((prisma as any).transaction.findMany)
+      .mockResolvedValueOnce([] as any)
+      .mockResolvedValueOnce([] as any)
+    vi.mocked((prisma as any).transaction.updateMany).mockResolvedValue({ count: 1 } as any)
+    vi.mocked((prisma as any).transaction.update).mockResolvedValue({ id: 'TX-FR' } as any)
+    const createSpy = vi.fn().mockResolvedValue({ id: 'RF-KEY' })
+    vi.mocked((prisma as any).transaction.create).mockImplementation(createSpy)
+    vi.mocked((prisma as any).ledgerEntry.create).mockResolvedValue({ id: 'LE-KEY' } as any)
+    stripeRefundsCreate.mockResolvedValue({ id: 're_KEY', amount: 5000, status: 'succeeded' })
+    ledgerFullRefund.mockResolvedValue(undefined)
+
+    const req = new NextRequest(
+      'http://localhost:3000/api/admin/transactions/TX-FR/refund',
+      {
+        method: 'POST',
+        body: JSON.stringify({ amount: 50 }),
+        headers: { 'content-type': 'application/json', 'Idempotency-Key': 'unique-key-XYZ' },
+      }
+    ) as any
+
+    const res = await adminRefundPost(req, { params: { transactionId: 'TX-FR' } } as any)
+    expect(res.status).toBe(200)
+
+    // The REFUND row must have been created with callerIdempotencyKey in metadata
+    const refundCreateArgs = createSpy.mock.calls.find(
+      (c: any[]) => c[0]?.data?.type === 'REFUND'
+    )
+    expect(refundCreateArgs).toBeDefined()
+    expect(refundCreateArgs![0].data.metadata.callerIdempotencyKey).toBe('unique-key-XYZ')
   })
 })
