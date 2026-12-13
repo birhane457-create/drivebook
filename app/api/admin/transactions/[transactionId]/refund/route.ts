@@ -21,6 +21,12 @@ export async function POST(
     if (!check.allowed) return check.response;
 
     let amount, reason, deductFromInstructor;
+    // Idempotency-Key header: when supplied, the caller can safely retry a
+    // refund request without risk of double-issuing. The key is stored in the
+    // REFUND row's metadata and checked against all prior rows for this
+    // transaction. This solves the delayed-retry problem where a later refund
+    // of the same amount would otherwise be treated as a new refund.
+    const callerIdempotencyKey = req.headers.get('Idempotency-Key')?.trim() || null
     
     // Handle empty request body
     try {
@@ -93,7 +99,7 @@ export async function POST(
         type: 'REFUND',
         metadata: { path: ['originalTransactionId'], equals: transactionId },
       },
-      select: { id: true, amount: true, status: true, stripeRefundId: true, createdAt: true },
+      select: { id: true, amount: true, status: true, stripeRefundId: true, createdAt: true, metadata: true },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
 
@@ -116,27 +122,48 @@ export async function POST(
     }
 
     // ── Phase F requirements 4/5: replay detection, then amount resolution ────
-    // Replay BEFORE amount validation: an accidental resubmission of the MOST
-    // RECENTLY issued refund must return the existing refund — even when later
-    // partials have consumed the remaining balance (which would otherwise trip
-    // the exceeds-remaining rejection below). Matching is restricted to the
-    // latest refund row so a legitimately repeated amount on a NEW sequential
-    // partial (e.g. $30 → $40 → $30) is never mistaken for a replay.
+    // Idempotency-key replay (primary): if the caller supplied an Idempotency-Key
+    // header, search ALL prior refund rows for a matching key in metadata. This
+    // correctly handles delayed retries: Refund A ($30) → Refund B ($20) →
+    // delayed retry of A with the same key returns A's refund, regardless of
+    // what the latest row is. Without a key, the caller is relying on the
+    // last-row amount match (backward-compatible path for existing callers).
     const requestedAmount = amount != null ? Number(amount) : remainingRefundable
-    const latestRefundRow = priorRefundRows[priorRefundRows.length - 1]
-    const centsEqual = (row: any, requested: number) =>
-      Math.round(Math.abs(Number(row?.amount ?? 0)) * 100) === Math.round(requested * 100)
-    if (latestRefundRow?.stripeRefundId && centsEqual(latestRefundRow, requestedAmount)) {
-      return NextResponse.json({
-        success: true,
-        replay: true,
-        refund: {
-          refundId: latestRefundRow.stripeRefundId,
-          amount: Math.abs(Number(latestRefundRow.amount ?? 0)),
-          status: 'succeeded',
-        },
-        message: 'This refund was already processed — returning the existing refund.',
-      })
+    if (callerIdempotencyKey) {
+      const keyMatchRow = priorRefundRows.find(
+        (r: any) => r.metadata?.callerIdempotencyKey === callerIdempotencyKey
+      )
+      if (keyMatchRow?.stripeRefundId) {
+        return NextResponse.json({
+          success: true,
+          replay: true,
+          refund: {
+            refundId: keyMatchRow.stripeRefundId,
+            amount: Math.abs(Number(keyMatchRow.amount ?? 0)),
+            status: 'succeeded',
+          },
+          message: 'This refund was already processed — returning the existing refund (matched by Idempotency-Key).',
+        })
+      }
+    } else {
+      // Fallback: amount-match on the latest row only (backward compat — no key supplied).
+      // Handles an accidental immediate resubmit of the MOST RECENTLY issued
+      // refund. Does NOT handle delayed retries of older amounts.
+      const latestRefundRow = priorRefundRows[priorRefundRows.length - 1]
+      const centsEqual = (row: any, requested: number) =>
+        Math.round(Math.abs(Number(row?.amount ?? 0)) * 100) === Math.round(requested * 100)
+      if (latestRefundRow?.stripeRefundId && centsEqual(latestRefundRow, requestedAmount)) {
+        return NextResponse.json({
+          success: true,
+          replay: true,
+          refund: {
+            refundId: latestRefundRow.stripeRefundId,
+            amount: Math.abs(Number(latestRefundRow.amount ?? 0)),
+            status: 'succeeded',
+          },
+          message: 'This refund was already processed — returning the existing refund.',
+        })
+      }
     }
 
     // ── F-REVIEW-02: authorize BEFORE claiming ─────────────────────────────────
@@ -187,7 +214,7 @@ export async function POST(
         type: 'REFUND',
         metadata: { path: ['originalTransactionId'], equals: transactionId },
       },
-      select: { id: true, amount: true, status: true, stripeRefundId: true, createdAt: true },
+      select: { id: true, amount: true, status: true, stripeRefundId: true, createdAt: true, metadata: true },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
     // F-REVIEW-01: no catch — a failure here means we cannot safely proceed.
@@ -280,6 +307,10 @@ export async function POST(
             refundSeq,
             remainingAfter:
               Math.round((remainingRefundable - refundAmount) * 100) / 100,
+            // F-REVIEW-05 idempotency key: stored so a delayed retry with the
+            // same key can find this row even after a subsequent refund of the
+            // same amount. null when no key was supplied (backward compat).
+            callerIdempotencyKey: callerIdempotencyKey ?? null,
           },
         },
       });
