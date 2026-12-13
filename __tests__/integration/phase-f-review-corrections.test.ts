@@ -868,12 +868,13 @@ describe('F-REVIEW-06 — Replay on REFUNDED transaction via callerIdempotencyKe
     vi.mocked((prisma as any).transaction.findMany).mockReset()
   })
 
-  it('R06-1 | Fully refunded tx (status=REFUNDED), retry first partial with original key → HTTP 200 replay', async () => {
+  it('R06-1 | Fully refunded tx (status=REFUNDED), retry first partial with original key → HTTP 200 replay with correct amount', async () => {
     // Scenario:
-    //   1. Original tx $100, status COMPLETED.
-    //   2. Partial A: $60 with key idem-A → tx becomes REFUNDED (fully consumed).
-    //   3. Delayed retry of partial A with key idem-A.
-    // Expected: HTTP 200, replay=true, refundId=re_A, no new Stripe call.
+    //   1. Original tx $100, status now REFUNDED (fully consumed by two partials).
+    //   2. Partial A: $60 with key idem-A → stripeRefundId re_A.
+    //   3. Partial B: $40 with key idem-B → stripeRefundId re_B; tx → REFUNDED.
+    //   4. Delayed retry of partial A with key idem-A.
+    // Expected: HTTP 200, replay=true, refundId=re_A, amount=$60, no new Stripe call.
     vi.mocked(getServerSession).mockResolvedValue({
       user: { id: 'ADMIN-R06', role: 'SUPER_ADMIN' },
     } as any)
@@ -881,29 +882,32 @@ describe('F-REVIEW-06 — Replay on REFUNDED transaction via callerIdempotencyKe
       allowed: true, isSuperAdmin: true, staffMember: null, response: null,
     } as any)
 
-    // The original transaction is now REFUNDED (fully consumed).
     vi.mocked((prisma as any).transaction.findUnique).mockResolvedValue({
       ...BASE_TRANSACTION,
       amount: 100,
-      status: 'REFUNDED',   // ← the key difference from previous tests
+      status: 'REFUNDED',
     } as any)
 
-    // Prior refund rows include the $60 partial with its idempotency key.
+    // Two distinct partial refund rows; ordered by createdAt asc.
     const priorRows = [
       {
-        id: 'RF-R06-1',
-        amount: -100,  // full amount consumed (may differ from partial A alone)
+        id: 'RF-R06-A',
+        amount: -60,
         status: 'COMPLETED',
         stripeRefundId: 're_A',
         createdAt: new Date('2026-12-01T10:00:00Z'),
-        metadata: {
-          originalTransactionId: 'TX-FR',
-          callerIdempotencyKey: 'idem-A',
-          refundSeq: 0,
-        },
+        metadata: { originalTransactionId: 'TX-FR', callerIdempotencyKey: 'idem-A', refundSeq: 0 },
+      },
+      {
+        id: 'RF-R06-B',
+        amount: -40,
+        status: 'COMPLETED',
+        stripeRefundId: 're_B',
+        createdAt: new Date('2026-12-01T10:01:00Z'),
+        metadata: { originalTransactionId: 'TX-FR', callerIdempotencyKey: 'idem-B', refundSeq: 1 },
       },
     ]
-    // Only one findMany call fires (replay returns before the CAS claim).
+    // Replay returns before the CAS claim → only one findMany call fires.
     vi.mocked((prisma as any).transaction.findMany).mockResolvedValueOnce(priorRows as any)
 
     const req = new NextRequest(
@@ -920,7 +924,9 @@ describe('F-REVIEW-06 — Replay on REFUNDED transaction via callerIdempotencyKe
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.replay).toBe(true)
+    // Must return Refund A specifically ($60, re_A) — not Refund B
     expect(body.refund.refundId).toBe('re_A')
+    expect(body.refund.amount).toBe(60)
     // No Stripe call and no CAS claim for a replay
     expect(stripeRefundsCreate).not.toHaveBeenCalled()
     const updateManyCalls = vi.mocked((prisma as any).transaction.updateMany).mock.calls
@@ -974,16 +980,21 @@ describe('F-REVIEW-06 — Replay on REFUNDED transaction via callerIdempotencyKe
     expect(stripeRefundsCreate).not.toHaveBeenCalled()
   })
 
-  it('R06-3 | Source-level: prior-refund fetch and replay check precede status gate', () => {
+  it('R06-3 | Source-level: prior-refund fetch and replay check precede both status gate and PI check', () => {
     const r = require('fs').readFileSync(
       require('path').join(__dirname, '../../app/api/admin/transactions/[transactionId]/refund/route.ts'),
       'utf-8'
     )
-    // The idempotency key check must appear BEFORE "Can only refund completed transactions"
-    const keyCheckIdx = r.indexOf('callerIdempotencyKey === callerIdempotencyKey')
+    // The idempotency key check must appear BEFORE the status gate
+    const keyCheckIdx    = r.indexOf('callerIdempotencyKey === callerIdempotencyKey')
     const statusCheckIdx = r.indexOf('Can only refund completed transactions')
+    const piCheckIdx     = r.indexOf('No payment intent found')
     expect(keyCheckIdx).toBeGreaterThan(0)
     expect(statusCheckIdx).toBeGreaterThan(0)
+    expect(piCheckIdx).toBeGreaterThan(0)
+    // Replay before status gate
     expect(keyCheckIdx).toBeLessThan(statusCheckIdx)
+    // PI check after status gate (new-refund eligibility block)
+    expect(piCheckIdx).toBeGreaterThan(statusCheckIdx)
   })
 })

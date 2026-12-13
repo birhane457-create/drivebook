@@ -63,10 +63,6 @@ export async function POST(
       return NextResponse.json({ error: 'Transaction not found' }, { status: 404 });
     }
 
-    if (!transaction.stripePaymentIntentId) {
-      return NextResponse.json({ error: 'No payment intent found' }, { status: 400 });
-    }
-
     // ── Phase F: payment-mode guard ────────────────────────────────────────────
     if (transaction.booking?.provider?.paymentMode === 'DIRECT') {
       return NextResponse.json(
@@ -140,6 +136,13 @@ export async function POST(
     // for a genuinely new refund request.
     if (transaction.status !== 'COMPLETED') {
       return NextResponse.json({ error: 'Can only refund completed transactions' }, { status: 400 });
+    }
+
+    // PaymentIntent validation — required for new refunds only. A replay does
+    // not create a new Stripe charge and must not be blocked by a missing PI
+    // (the PI could have been archived by Stripe while the refund is still valid).
+    if (!transaction.stripePaymentIntentId) {
+      return NextResponse.json({ error: 'No payment intent found' }, { status: 400 });
     }
 
     // Remaining balance — computed here (after replay returned early) for use
