@@ -82,16 +82,16 @@ export async function POST(
     }
 
     // ── Phase F: prior-refund accounting and replay detection ─────────────────
-    // Refund rows for this transaction carry metadata.originalTransactionId, so
-    // netting is scoped to THIS transaction even on bookings with multiple
-    // payment/refund history. A JSON path filter matches the metadata key.
+    // F-REVIEW-01: query failures must abort — never default to empty-array.
+    // A database failure here would make the system believe no refunds have
+    // occurred, permitting a full re-refund of an already-refunded transaction.
     const priorRefundRows = await (prisma as any).transaction.findMany({
       where: {
         type: 'REFUND',
         metadata: { path: ['originalTransactionId'], equals: transactionId },
       },
       select: { id: true, amount: true, status: true, stripeRefundId: true },
-    }).catch(() => [] as any[]);
+    });
 
     const priorRefunded = priorRefundRows.reduce(
       (sum: number, r: any) => sum + Math.abs(Number(r.amount ?? 0)),
@@ -135,26 +135,26 @@ export async function POST(
       })
     }
 
-    // Amount resolution: default to the REMAINING refundable balance (not the
-    // original amount) so sequential partial refunds stay capped at the charge.
-    const refundAmount = Math.round(
-      Math.min(requestedAmount, remainingRefundable) * 100
-    ) / 100;
-
-    if (!(refundAmount > 0)) {
-      return NextResponse.json(
-        { error: `Refund amount must be positive. Remaining refundable: $${remainingRefundable.toFixed(2)}.` },
-        { status: 400 }
-      );
-    }
-    if (amount != null && requestedAmount > remainingRefundable + 0.005) {
-      return NextResponse.json(
-        {
-          error: `Refund amount ($${requestedAmount.toFixed(2)}) exceeds the remaining refundable amount ($${remainingRefundable.toFixed(2)}) for this transaction (original $${originalAmount.toFixed(2)}, already refunded $${priorRefunded.toFixed(2)}).`,
-          code: 'REFUND_EXCEEDS_REMAINING',
-        },
-        { status: 400 }
-      );
+    // ── F-REVIEW-02: authorize BEFORE claiming ─────────────────────────────────
+    // The staff refund-limit check previously ran AFTER the transaction was
+    // claimed as REFUNDING. If it rejected (403), the transaction was stuck in
+    // REFUNDING with no revert path. Authorization is now validated first so the
+    // claim never happens for an unauthorized request.
+    if (!check.isSuperAdmin && check.staffMember) {
+      const limit = check.staffMember.maxRefundAmount != null
+        ? Number(check.staffMember.maxRefundAmount)
+        : 0;
+      // Check against the REQUESTED amount, not the capped refundAmount (which
+      // is derived from remainingRefundable), so a staff member cannot issue a
+      // refund for the remaining balance when their limit is lower.
+      const amountToCheck = amount != null ? Number(amount) : remainingRefundable;
+      if (amountToCheck > limit) {
+        return NextResponse.json({
+          error: `Refund amount ($${amountToCheck.toFixed(2)}) exceeds your authorized limit of $${limit.toFixed(2)}. Contact a SUPER_ADMIN for refunds above this amount.`,
+          maxAllowed: limit,
+          requested: amountToCheck,
+        }, { status: 403 });
+      }
     }
 
     // MM-05-C FIX: Atomic gate — CAS prevents concurrent admin refund requests both
@@ -170,37 +170,72 @@ export async function POST(
       );
     }
 
-    // Determine refund amount (full-remaining or partial — resolved above under
-    // Phase F caps; nothing further to derive here).
+    // ── F-REVIEW-03: re-read refund history AFTER claiming ────────────────────
+    // The prior-refund query above ran before the CAS claim. A concurrent
+    // request could have committed a new REFUND row in the window between the
+    // first read and this claim, leaving the sequence and remaining balance stale.
+    // Re-reading inside the claimed state (while this request holds REFUNDING)
+    // ensures the sequence and remaining are based on the latest committed data.
+    const freshRefundRows = await (prisma as any).transaction.findMany({
+      where: {
+        type: 'REFUND',
+        metadata: { path: ['originalTransactionId'], equals: transactionId },
+      },
+      select: { id: true, amount: true, status: true, stripeRefundId: true },
+    });
+    // F-REVIEW-01: no catch — a failure here means we cannot safely proceed.
+    // Revert the claim and surface a 500.
 
-    // F-08 FIX: Enforce maxRefundAmount for non-SUPER_ADMIN users
-    // SUPER_ADMIN: no limit (isSuperAdmin = true, staffMember = null)
-    // ADMIN with maxRefundAmount = 0: cannot refund anything
-    // ADMIN with maxRefundAmount = 500: can refund up to $500
-    // ADMIN with maxRefundAmount = null: treated as 0 (no refunds)
-    if (!check.isSuperAdmin && check.staffMember) {
-      const limit = check.staffMember.maxRefundAmount != null 
-        ? Number(check.staffMember.maxRefundAmount) 
-        : 0;
-      
-      if (refundAmount > limit) {
-        return NextResponse.json({
-          error: `Refund amount ($${refundAmount.toFixed(2)}) exceeds your authorized limit of $${limit.toFixed(2)}. Contact a SUPER_ADMIN for refunds above this amount.`,
-          maxAllowed: limit,
-          requested: refundAmount,
-        }, { status: 403 });
-      }
+    const freshPriorRefunded = freshRefundRows.reduce(
+      (sum: number, r: any) => sum + Math.abs(Number(r.amount ?? 0)),
+      0
+    );
+    const freshRemaining = Math.round((originalAmount - freshPriorRefunded) * 100) / 100;
+
+    if (freshRemaining <= 0.005) {
+      // Another concurrent refund exhausted the balance while we were claiming.
+      await (prisma as any).transaction.updateMany({
+        where: { id: transactionId, status: 'REFUNDING' },
+        data: { status: 'COMPLETED' },
+      }).catch((e: unknown) => console.error('[REFUND] Failed to revert REFUNDING→COMPLETED after concurrent exhaustion:', e));
+      return NextResponse.json(
+        { error: 'Transaction was fully refunded by a concurrent request.', code: 'ALREADY_FULLY_REFUNDED' },
+        { status: 409 }
+      );
     }
 
-    // MM-05-C FIX: Use raw stripe client with deterministic idempotency key to prevent
-    // duplicate Stripe refund objects on concurrent or retried admin requests.
-    // Phase F requirement 4: the key is suffixed with the refund sequence for
-    // this transaction AND the amount in cents. Sequential partial refunds of
-    // different amounts therefore produce DISTINCT keys (and distinct Stripe
-    // refund objects), while a retried identical request replays the same key
-    // only for its own sequence position; the replay check above additionally
-    // short-circuits identical resubmissions after commit.
-    const refundSeq = priorRefundRows.length;
+    // Fresh sequence and amount — computed from the locked, current state.
+    const refundSeq = freshRefundRows.length;
+    const freshRefundAmount = Math.round(
+      Math.min(requestedAmount, freshRemaining) * 100
+    ) / 100;
+
+    if (!(freshRefundAmount > 0)) {
+      await (prisma as any).transaction.updateMany({
+        where: { id: transactionId, status: 'REFUNDING' },
+        data: { status: 'COMPLETED' },
+      }).catch((e: unknown) => console.error('[REFUND] revert:', e));
+      return NextResponse.json(
+        { error: `Refund amount must be positive. Remaining refundable: $${freshRemaining.toFixed(2)}.` },
+        { status: 400 }
+      );
+    }
+    if (amount != null && requestedAmount > freshRemaining + 0.005) {
+      await (prisma as any).transaction.updateMany({
+        where: { id: transactionId, status: 'REFUNDING' },
+        data: { status: 'COMPLETED' },
+      }).catch((e: unknown) => console.error('[REFUND] revert:', e));
+      return NextResponse.json(
+        {
+          error: `Refund amount ($${requestedAmount.toFixed(2)}) exceeds the remaining refundable amount ($${freshRemaining.toFixed(2)}) for this transaction.`,
+          code: 'REFUND_EXCEEDS_REMAINING',
+        },
+        { status: 400 }
+      );
+    }
+
+    // Use the fresh amount and sequence for all subsequent operations.
+    const refundAmount = freshRefundAmount;
     const rawRefundResult = await stripe.refunds.create(
       {
         payment_intent: transaction.stripePaymentIntentId,
