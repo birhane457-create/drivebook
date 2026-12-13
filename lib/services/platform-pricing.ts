@@ -121,27 +121,37 @@ export async function getCommissionRate(tier: string): Promise<number> {
 /**
  * Phase C — Authoritative commission rate resolver.
  *
- * Returns 0 for every SAAS provider, regardless of subscription tier.
- * MARKETPLACE providers receive their existing tier-based rate unchanged.
+ * Fail-closed by design:
+ *   - 'SAAS'        → 0 (no marketplace commission during interim PLATFORM period)
+ *   - 'MARKETPLACE' → existing tier-based rate from DB
+ *   - null, undefined, or any other value → throws UNKNOWN_BUSINESS_MODEL
  *
- * Rules:
- *   - businessModel === 'SAAS' → 0 (no marketplace commission; DriveBook earns
- *     subscription revenue only during the interim PLATFORM period)
- *   - Everything else (MARKETPLACE, null, undefined) → tier-based rate from DB
- *
- * This is the ONLY function that may be used in booking-creation write paths.
- * Do not call getCommissionRate() directly in routes — call this instead so
- * that the SAAS exemption is enforced uniformly.
+ * This function is the ONLY entry point for commission writes. Callers MUST
+ * ensure businessModel comes from an authoritative DB read, not a client-supplied
+ * value. The error propagates up through each route's outer try/catch and
+ * surfaces as a 500 — the booking write is blocked entirely.
  *
  * The separate 3.6% SaaS platform transaction fee (Phase D) is NOT implemented
  * here. It will be a separate field on Booking when activated.
+ *
+ * Do not call getCommissionRate() directly in booking-creation routes — always
+ * use this function so the SAAS exemption and the fail-closed guard are enforced.
  */
 export async function getEffectiveCommissionRate(
   tier: string,
   businessModel: string | null | undefined,
 ): Promise<number> {
-  if (businessModel === 'SAAS') return 0;
-  return getCommissionRate(tier);
+  if (businessModel === 'SAAS')        return 0;
+  if (businessModel === 'MARKETPLACE') return getCommissionRate(tier);
+  // null, undefined, or unknown value — controlled error; no default rate.
+  // This prevents a provider whose businessModel has not been established from
+  // silently receiving a marketplace commission that may be financially incorrect.
+  const err = new Error(
+    `UNKNOWN_BUSINESS_MODEL: cannot determine commission rate for businessModel=${JSON.stringify(businessModel)}. ` +
+    `Provider must have an explicit businessModel of 'SAAS' or 'MARKETPLACE' before bookings can be created.`
+  );
+  (err as any).code = 'UNKNOWN_BUSINESS_MODEL';
+  throw err;
 }
 
 /**
