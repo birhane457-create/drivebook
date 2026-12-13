@@ -152,7 +152,16 @@ describe('P1 — Production getEffectiveCommissionRate (real import, mocked DB)'
   })
 })
 
-// ── P2: Write prevention — unknown businessModel blocks booking.create ────────
+// ── P2: Write prevention — SUPERSEDED by route-level P4 ──────────────────────
+//
+// NOTE (reviewer follow-up): calculateCommission() itself never calls
+// booking.create / transaction.create, so the "not called" assertions below
+// cannot by themselves prove route-level write prevention. They remain as
+// service-level regression coverage (the production resolver throws with the
+// correct code). Route-level write prevention is proven by P4-1..P4-3 in
+// __tests__/integration/phase-c-write-prevention.test.ts, which drives the real
+// POST /api/bookings handler and includes a MARKETPLACE control case showing
+// the writes DO occur when the resolver does not throw.
 
 describe('P2 — Unknown businessModel prevents booking write (write-prevention)', () => {
   //
