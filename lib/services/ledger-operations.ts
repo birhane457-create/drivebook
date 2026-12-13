@@ -283,6 +283,19 @@ export async function recordInstructorPayout(params: {
  * 2. Platform revenue → Platform escrow (reverse commission)
  * 3. Platform escrow → Client wallet (refund to client)
  */
+/**
+ * Record full refund.
+ *
+ * destination selects where the refunded money lands:
+ *   - 'card'   (default for card/Stripe refunds): entries reverse the instructor
+ *     payable and platform commission, and record the outflow to the original
+ *     payment method via STRIPE_CLEARING. NO CLIENT_WALLET credit is written —
+ *     the customer already received the funds back on their card; crediting
+ *     the wallet ledger on top would double-count the refund (Phase F req 2).
+ *   - 'wallet': legacy behaviour — escrow → CLIENT_WALLET. Only for genuine
+ *     wallet-destination refunds (wallet-funded bookings where credit is
+ *     returned to spendable balance instead of a card).
+ */
 export async function recordFullRefund(params: {
   refundId: string;
   bookingId: string;
@@ -293,6 +306,7 @@ export async function recordFullRefund(params: {
   providerPayout: number | Decimal;
   reason?: string;
   createdBy?: string;
+  destination?: 'wallet' | 'card';
 }) {
   const {
     refundId,
@@ -304,6 +318,7 @@ export async function recordFullRefund(params: {
     providerPayout,
     reason,
     createdBy = 'SYSTEM',
+    destination = 'wallet',
   } = params;
 
   // Convert to numbers for ledger
@@ -340,19 +355,32 @@ export async function recordFullRefund(params: {
       metadata: { type: 'refund_commission', reason, percentage: 100 },
     },
 
-    // Entry 3: Refund to client
-    {
-      debitAccount: buildAccount(AccountType.PLATFORM_ESCROW),
-      creditAccount: buildAccount(AccountType.CLIENT_WALLET, userId),
-      amount: totalNum,
-      description: `Refund for cancelled booking #${bookingId}`,
-      idempotencyKey: `refund-${refundId}-client`,
-      bookingId,
-      userId,
-      providerId,
-      createdBy,
-      metadata: { type: 'refund_client', reason, percentage: 100 },
-    },
+    // Entry 3: Refund to client — destination determines the ledger account.
+    destination === 'card'
+      ? {
+          debitAccount: buildAccount(AccountType.PLATFORM_ESCROW),
+          creditAccount: buildAccount(AccountType.STRIPE_CLEARING),
+          amount: totalNum,
+          description: `Refund to original payment method for booking #${bookingId}`,
+          idempotencyKey: `refund-${refundId}-client`,
+          bookingId,
+          userId,
+          providerId,
+          createdBy,
+          metadata: { type: 'refund_client_card', reason, percentage: 100, destination },
+        }
+      : {
+          debitAccount: buildAccount(AccountType.PLATFORM_ESCROW),
+          creditAccount: buildAccount(AccountType.CLIENT_WALLET, userId),
+          amount: totalNum,
+          description: `Refund for cancelled booking #${bookingId}`,
+          idempotencyKey: `refund-${refundId}-client`,
+          bookingId,
+          userId,
+          providerId,
+          createdBy,
+          metadata: { type: 'refund_client', reason, percentage: 100, destination },
+        },
   ];
 
   return createLedgerEntries(entries);
@@ -372,6 +400,8 @@ export async function recordPartialRefund(params: {
   originalInstructorPayout: number | Decimal;
   reason?: string;
   createdBy?: string;
+  /** Phase F: 'card' routes the client-side entry to STRIPE_CLEARING (no wallet credit). */
+  destination?: 'wallet' | 'card';
 }) {
   const {
     refundId,
@@ -384,6 +414,7 @@ export async function recordPartialRefund(params: {
     originalInstructorPayout,
     reason,
     createdBy = 'SYSTEM',
+    destination = 'wallet',
   } = params;
 
   // Calculate proportional amounts using Decimal for exact precision
@@ -444,19 +475,32 @@ export async function recordPartialRefund(params: {
       metadata: { type: 'partial_refund_commission', reason, percentage: refundPercentage },
     },
 
-    // Entry 3: Partial refund to client
-    {
-      debitAccount: buildAccount(AccountType.PLATFORM_ESCROW),
-      creditAccount: buildAccount(AccountType.CLIENT_WALLET, userId),
-      amount: refundNum,
-      description: `Partial refund (${refundPercentage}%) for booking #${bookingId}`,
-      idempotencyKey: `refund-${refundId}-client`,
-      bookingId,
-      userId,
-      providerId,
-      createdBy,
-      metadata: { type: 'partial_refund_client', reason, percentage: refundPercentage },
-    },
+    // Entry 3: Partial refund to client — destination picks card outflow vs wallet credit.
+    destination === 'card'
+      ? {
+          debitAccount: buildAccount(AccountType.PLATFORM_ESCROW),
+          creditAccount: buildAccount(AccountType.STRIPE_CLEARING),
+          amount: refundNum,
+          description: `Partial refund (${refundPercentage}%) to original payment method for booking #${bookingId}`,
+          idempotencyKey: `refund-${refundId}-client`,
+          bookingId,
+          userId,
+          providerId,
+          createdBy,
+          metadata: { type: 'partial_refund_client_card', reason, percentage: refundPercentage, destination },
+        }
+      : {
+          debitAccount: buildAccount(AccountType.PLATFORM_ESCROW),
+          creditAccount: buildAccount(AccountType.CLIENT_WALLET, userId),
+          amount: refundNum,
+          description: `Partial refund (${refundPercentage}%) for booking #${bookingId}`,
+          idempotencyKey: `refund-${refundId}-client`,
+          bookingId,
+          userId,
+          providerId,
+          createdBy,
+          metadata: { type: 'partial_refund_client', reason, percentage: refundPercentage, destination },
+        },
   ];
 
   return createLedgerEntries(entries);

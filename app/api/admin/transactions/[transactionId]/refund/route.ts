@@ -65,6 +65,98 @@ export async function POST(
       return NextResponse.json({ error: 'No payment intent found' }, { status: 400 });
     }
 
+    // ── Phase F: payment-mode guard ────────────────────────────────────────────
+    // Refund authority is DriveBook only while the booking was paid on the
+    // platform Stripe account. A DIRECT-mode provider's transaction must never
+    // be refunded through this route (money movement belongs to the business
+    // under the phase-2 model). Fail closed with 503, mirroring the booking
+    // creation guards.
+    if (transaction.booking?.provider?.paymentMode === 'DIRECT') {
+      return NextResponse.json(
+        {
+          error: 'Direct payment mode is not yet available. This transaction cannot be refunded through DriveBook.',
+          code: 'PAYMENT_MODE_NOT_IMPLEMENTED',
+        },
+        { status: 503 }
+      );
+    }
+
+    // ── Phase F: prior-refund accounting and replay detection ─────────────────
+    // Refund rows for this transaction carry metadata.originalTransactionId, so
+    // netting is scoped to THIS transaction even on bookings with multiple
+    // payment/refund history. A JSON path filter matches the metadata key.
+    const priorRefundRows = await (prisma as any).transaction.findMany({
+      where: {
+        type: 'REFUND',
+        metadata: { path: ['originalTransactionId'], equals: transactionId },
+      },
+      select: { id: true, amount: true, status: true, stripeRefundId: true },
+    }).catch(() => [] as any[]);
+
+    const priorRefunded = priorRefundRows.reduce(
+      (sum: number, r: any) => sum + Math.abs(Number(r.amount ?? 0)),
+      0
+    );
+    const originalAmount = Number(transaction.amount);
+    const remainingRefundable =
+      Math.round((originalAmount - priorRefunded) * 100) / 100;
+
+    if (remainingRefundable <= 0.005) {
+      return NextResponse.json(
+        {
+          error: `Transaction has already been fully refunded ($${priorRefunded.toFixed(2)} of $${originalAmount.toFixed(2)}).`,
+          code: 'ALREADY_FULLY_REFUNDED',
+        },
+        { status: 409 }
+      );
+    }
+
+    // ── Phase F requirements 4/5: replay detection, then amount resolution ────
+    // Replay BEFORE amount validation: an accidental resubmission of the MOST
+    // RECENTLY issued refund must return the existing refund — even when later
+    // partials have consumed the remaining balance (which would otherwise trip
+    // the exceeds-remaining rejection below). Matching is restricted to the
+    // latest refund row so a legitimately repeated amount on a NEW sequential
+    // partial (e.g. $30 → $40 → $30) is never mistaken for a replay.
+    const requestedAmount = amount != null ? Number(amount) : remainingRefundable
+    const latestRefundRow = priorRefundRows[priorRefundRows.length - 1]
+    const centsEqual = (row: any, requested: number) =>
+      Math.round(Math.abs(Number(row?.amount ?? 0)) * 100) === Math.round(requested * 100)
+    if (latestRefundRow?.stripeRefundId && centsEqual(latestRefundRow, requestedAmount)) {
+      return NextResponse.json({
+        success: true,
+        replay: true,
+        refund: {
+          refundId: latestRefundRow.stripeRefundId,
+          amount: Math.abs(Number(latestRefundRow.amount ?? 0)),
+          status: 'succeeded',
+        },
+        message: 'This refund was already processed — returning the existing refund.',
+      })
+    }
+
+    // Amount resolution: default to the REMAINING refundable balance (not the
+    // original amount) so sequential partial refunds stay capped at the charge.
+    const refundAmount = Math.round(
+      Math.min(requestedAmount, remainingRefundable) * 100
+    ) / 100;
+
+    if (!(refundAmount > 0)) {
+      return NextResponse.json(
+        { error: `Refund amount must be positive. Remaining refundable: $${remainingRefundable.toFixed(2)}.` },
+        { status: 400 }
+      );
+    }
+    if (amount != null && requestedAmount > remainingRefundable + 0.005) {
+      return NextResponse.json(
+        {
+          error: `Refund amount ($${requestedAmount.toFixed(2)}) exceeds the remaining refundable amount ($${remainingRefundable.toFixed(2)}) for this transaction (original $${originalAmount.toFixed(2)}, already refunded $${priorRefunded.toFixed(2)}).`,
+          code: 'REFUND_EXCEEDS_REMAINING',
+        },
+        { status: 400 }
+      );
+    }
+
     // MM-05-C FIX: Atomic gate — CAS prevents concurrent admin refund requests both
     // passing the status check and both calling Stripe.
     const claimed = await (prisma as any).transaction.updateMany({
@@ -78,16 +170,8 @@ export async function POST(
       );
     }
 
-    // Determine refund amount (full or partial)
-    const refundAmount = amount || transaction.amount;
-
-    // CRITICAL FIX #1: Validate refund amount does not exceed original transaction
-    if (refundAmount > transaction.amount) {
-      return NextResponse.json(
-        { error: `Refund amount ($${refundAmount}) cannot exceed transaction amount ($${transaction.amount})` },
-        { status: 400 }
-      );
-    }
+    // Determine refund amount (full-remaining or partial — resolved above under
+    // Phase F caps; nothing further to derive here).
 
     // F-08 FIX: Enforce maxRefundAmount for non-SUPER_ADMIN users
     // SUPER_ADMIN: no limit (isSuperAdmin = true, staffMember = null)
@@ -110,6 +194,13 @@ export async function POST(
 
     // MM-05-C FIX: Use raw stripe client with deterministic idempotency key to prevent
     // duplicate Stripe refund objects on concurrent or retried admin requests.
+    // Phase F requirement 4: the key is suffixed with the refund sequence for
+    // this transaction AND the amount in cents. Sequential partial refunds of
+    // different amounts therefore produce DISTINCT keys (and distinct Stripe
+    // refund objects), while a retried identical request replays the same key
+    // only for its own sequence position; the replay check above additionally
+    // short-circuits identical resubmissions after commit.
+    const refundSeq = priorRefundRows.length;
     const rawRefundResult = await stripe.refunds.create(
       {
         payment_intent: transaction.stripePaymentIntentId,
@@ -117,7 +208,7 @@ export async function POST(
         reason: 'requested_by_customer',
         metadata: { transactionId, adminId: session!.user!.id, reason: reason || 'Admin refund' },
       },
-      { idempotencyKey: `admin-refund-${transactionId}` }
+      { idempotencyKey: `admin-refund-${transactionId}-${refundSeq}-${Math.round(refundAmount * 100)}` }
     );
     const refund = { refundId: rawRefundResult.id, amount: rawRefundResult.amount / 100, status: rawRefundResult.status };
 
@@ -142,14 +233,25 @@ export async function POST(
           metadata: {
             originalTransactionId: transactionId,
             deductFromInstructor: deductFromInstructor || false,
+            // Phase F: replay/caps metadata
+            requestedAmount: refundAmount,
+            refundSeq,
+            remainingAfter:
+              Math.round((remainingRefundable - refundAmount) * 100) / 100,
           },
         },
       });
 
-      // Update original transaction status
+      // Update original transaction status — terminal REFUNDED only when this
+      // refund exhausts the remaining balance; otherwise the transaction stays
+      // COMPLETED so further sequential partial refunds remain possible
+      // (Phase F requirement 4). Prior-refund netting guarantees the aggregate
+      // never exceeds the original charge (requirement 5).
+      const remainingAfter =
+        Math.round((remainingRefundable - refundAmount) * 100) / 100;
       await (tx as any).transaction.update({
         where: { id: transactionId },
-        data: { status: 'REFUNDED' },
+        data: { status: remainingAfter <= 0.005 ? 'REFUNDED' : 'COMPLETED' },
       });
 
       // MM-07/MM-05-C: Write REFUND_ISSUED atomically so handleChargeRefunded()
@@ -171,17 +273,22 @@ export async function POST(
       }
     });
 
-    // CRITICAL FIX #1 CONTINUED: Record refund in ledger with wallet credit
-    // This ensures the client's wallet is credited and all ledger accounts are updated
-    try {
-      // Calculate refund allocation (proportional to original transaction split)
-      const refundPlatformFee = transaction.platformFee > 0 
-        ? Math.round((refundAmount * transaction.platformFee / transaction.amount) * 100) / 100 
-        : 0;
-      const refundInstructorPayout = transaction.providerPayout > 0
-        ? Math.round((refundAmount * transaction.providerPayout / transaction.amount) * 100) / 100
-        : 0;
+    // ── Phase F: proportional allocation + card-destination ledger ────────────
+    // Compute the refund's fee/payout split ONCE (proportional to the original
+    // transaction split) and reuse it for both the ledger reversal and the
+    // instructor deduction cap below.
+    const refundPlatformFee = transaction.platformFee > 0
+      ? Math.round((refundAmount * transaction.platformFee / originalAmount) * 100) / 100
+      : 0;
+    const refundInstructorPayout = transaction.providerPayout > 0
+      ? Math.round((refundAmount * transaction.providerPayout / originalAmount) * 100) / 100
+      : 0;
 
+    // Requirement 2: recordFullRefund with destination 'card' — the client-side
+    // ledger entry routes to STRIPE_CLEARING, NOT CLIENT_WALLET. The Stripe
+    // refund already returned the money to the customer's card; a wallet credit
+    // on top would double-pay the customer.
+    try {
       await recordFullRefund({
         refundId: refundTransaction.id,
         bookingId: transaction.bookingId,
@@ -191,7 +298,8 @@ export async function POST(
         platformFee: refundPlatformFee,
         providerPayout: refundInstructorPayout,
         reason: reason || 'Admin refund',
-        createdBy: session!.user!.id
+        createdBy: session!.user!.id,
+        destination: 'card',
       });
     } catch (ledgerErr) {
       console.error('Warning: Ledger entry failed for refund:', ledgerErr);
@@ -199,20 +307,30 @@ export async function POST(
       // This should be investigated and retried
     }
 
-    // If deducting from instructor, create a deduction record
-    if (deductFromInstructor) {
+    // ── Phase F requirement 3: instructor deduction capped at payout share ────
+    // Previously the provider was debited the FULL refund amount, including the
+    // platform-commission portion the provider never received. The deduction is
+    // now bounded by this refund's proportional share of the stored payout
+    // (refundInstructorPayout). When the original transaction carries no payout
+    // (zero/commission-free rows), no deduction row is created at all.
+    const instructorDeduction =
+      transaction.providerPayout > 0 ? refundInstructorPayout : 0;
+
+    if (deductFromInstructor && instructorDeduction > 0) {
       await (prisma as any).transaction.create({
         data: {
           providerId: transaction.providerId,
           type: 'COMMISSION',
-          amount: -refundAmount,
+          amount: -instructorDeduction,
           platformFee: 0,
-          providerPayout: -refundAmount,
+          providerPayout: -instructorDeduction,
           status: 'PENDING',
-          description: `Deduction for refund: ${reason || 'Admin refund'}`,
+          description: `Deduction for refund (capped at payout share): ${reason || 'Admin refund'}`,
           metadata: {
             refundTransactionId: transactionId,
-            deductionReason: reason
+            deductionReason: reason,
+            refundAmount,
+            payoutShareDeducted: instructorDeduction,
           }
         }
       });
@@ -221,7 +339,7 @@ export async function POST(
       if (transaction.booking?.provider?.phone) {
         await smsService.sendSMS({
           to: transaction.booking.provider.phone,
-          message: `A refund of $${refundAmount.toFixed(2)} has been processed and will be deducted from your next payout. Reason: ${reason || 'Admin refund'}`
+          message: `A refund of $${refundAmount.toFixed(2)} was processed for your booking. Your payout share deduction is $${instructorDeduction.toFixed(2)} and will be applied to your next payout. Reason: ${reason || 'Admin refund'}`
         });
       }
     }

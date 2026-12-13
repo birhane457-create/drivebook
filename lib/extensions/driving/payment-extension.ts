@@ -93,6 +93,8 @@ export const drivingPaymentExtension: PaymentExtension = {
           providerId: true,
           platformFee: true,
           providerPayout: true,
+          source: true,          // Phase F: refund-destination resolution
+          paymentIntentId: true, // card-paid rows carry a Stripe PI
           customer: { select: { userId: true } },
         },
       }) as any
@@ -107,6 +109,10 @@ export const drivingPaymentExtension: PaymentExtension = {
           providerPayout: booking.providerPayout ?? 0,
           reason:         'Booking cancelled',
           createdBy:      'system',
+          // Phase F: card-paid cancellations refunded via Stripe must not also
+          // credit the CLIENT_WALLET ledger account; route the client-side
+          // entry to STRIPE_CLEARING instead.
+          destination:    booking.source === 'platform' && booking.paymentIntentId ? 'card' : 'wallet',
         })
       }
     } catch (e) {
