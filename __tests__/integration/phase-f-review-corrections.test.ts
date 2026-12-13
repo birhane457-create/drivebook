@@ -997,4 +997,53 @@ describe('F-REVIEW-06 — Replay on REFUNDED transaction via callerIdempotencyKe
     // PI check after status gate (new-refund eligibility block)
     expect(piCheckIdx).toBeGreaterThan(statusCheckIdx)
   })
+
+  it('R06-4 | Matching key with no stripeRefundId → 409 REFUND_INCOMPLETE_RECORD (not a new refund)', async () => {
+    // Scenario: a refund row was created with the caller's key (the row was
+    // written to DB) but stripeRefundId is null — Stripe either failed after
+    // the row was written, or the response was lost. The route must NOT proceed
+    // to initiate a new Stripe refund because that could cause a double charge.
+    vi.mocked(getServerSession).mockResolvedValue({
+      user: { id: 'ADMIN-R06', role: 'SUPER_ADMIN' },
+    } as any)
+    vi.mocked(checkPermission).mockResolvedValue({
+      allowed: true, isSuperAdmin: true, staffMember: null, response: null,
+    } as any)
+    vi.mocked((prisma as any).transaction.findUnique).mockResolvedValue({
+      ...BASE_TRANSACTION,
+      amount: 100,
+      status: 'COMPLETED',
+    } as any)
+
+    // The row exists with the matching key but no stripeRefundId.
+    const priorRows = [
+      {
+        id: 'RF-INCOMPLETE',
+        amount: -50,
+        status: 'COMPLETED',
+        stripeRefundId: null,           // ← incomplete — no Stripe ID
+        createdAt: new Date('2026-12-01T10:00:00Z'),
+        metadata: { originalTransactionId: 'TX-FR', callerIdempotencyKey: 'idem-incomplete', refundSeq: 0 },
+      },
+    ]
+    vi.mocked((prisma as any).transaction.findMany).mockResolvedValueOnce(priorRows as any)
+
+    const req = new NextRequest(
+      'http://localhost:3000/api/admin/transactions/TX-FR/refund',
+      {
+        method: 'POST',
+        body: JSON.stringify({ amount: 50 }),
+        headers: { 'content-type': 'application/json', 'Idempotency-Key': 'idem-incomplete' },
+      }
+    ) as any
+
+    const res = await adminRefundPost(req, { params: { transactionId: 'TX-FR' } } as any)
+
+    expect(res.status).toBe(409)
+    const body = await res.json()
+    expect(body.code).toBe('REFUND_INCOMPLETE_RECORD')
+    expect(body.existingRefundRowId).toBe('RF-INCOMPLETE')
+    // No Stripe call — the incomplete record blocks any new refund attempt
+    expect(stripeRefundsCreate).not.toHaveBeenCalled()
+  })
 })
