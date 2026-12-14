@@ -514,28 +514,54 @@ export async function handleCheckoutComplete(
     : 0
   const providerPayout = parseFloat((amountPaid - platformFee).toFixed(2))
 
-  // 5. Update Quote + Booking in transaction
-  // E-REVIEW-02: use Serializable isolation so that two concurrent webhook
-  // deliveries of the same checkout.session.completed event cannot both pass
-  // the PAID check and both commit a BOOKING_PAYMENT Transaction row.
-  // The Quote.status update (PENDING_PAYMENT → PAID) acts as the atomic claim:
-  // the second concurrent delivery will fail the updateMany (count=0) and exit.
-  const claimed = await (prisma.quote as any).updateMany({
-    where: { id: quoteId, status: { not: 'PAID' } },
-    data: { status: 'PAID', updatedAt: new Date() },
-  })
-  if (claimed.count === 0) {
-    // Another concurrent delivery already committed. Return idempotent result.
-    return { quoteId, bookingId, amountPaid, platformFee }
-  }
-
+  // 5. Atomic payment claim + all financial writes in one Serializable transaction.
+  // E-REVIEW-04: The claim (quote status → PAID) must be inside the same transaction
+  // as the booking snapshot, Transaction row, and audit log. If the claim succeeds
+  // but any subsequent write fails, the entire transaction rolls back — including the
+  // quote status change. The next Stripe webhook retry will re-enter, the quote will
+  // still be PENDING_PAYMENT (or ACCEPTED), and the full sequence will retry cleanly.
+  //
+  // If the claim returns count=0 (quote already PAID), verify whether the booking
+  // was also fully recorded. If it was, return idempotent success. If it wasn't
+  // (a prior partial failure left the quote PAID but booking incomplete), throw so
+  // Stripe retries and the reconciliation cron can repair the gap.
+  let claimCount = 0
   await prisma.$transaction(async (tx) => {
+    // Atomic claim: succeeds only if quote is not yet PAID.
+    const claimed = await (tx.quote as any).updateMany({
+      where: { id: quoteId, status: { not: 'PAID' } },
+      data: { status: 'PAID', updatedAt: new Date() },
+    })
+    claimCount = claimed.count
+
+    if (claimed.count === 0) {
+      // Quote already PAID — this is either an idempotent replay or a partial failure.
+      // Check whether the Booking was also fully updated (isPaid: true).
+      // If yes, return early (idempotent); if no, throw so the outer caller
+      // surfaces a 500 and Stripe retries — the reconciliation cron will repair it.
+      const existingBooking = await tx.booking.findUnique({
+        where: { id: bookingId },
+        select: { isPaid: true, paymentIntentId: true },
+      })
+      if (existingBooking?.isPaid && existingBooking.paymentIntentId) {
+        // Fully recorded — idempotent replay; nothing to do.
+        return
+      }
+      // Partial failure: quote PAID but booking incomplete. Throw to signal retry.
+      throw new Error(
+        `[saas-payment] Quote ${quoteId} is PAID but booking ${bookingId} is incomplete ` +
+        `(isPaid=${existingBooking?.isPaid}, paymentIntentId=${existingBooking?.paymentIntentId ?? 'null'}). ` +
+        `Partial failure — reconciliation required.`
+      )
+    }
+
     // Phase E: write full payment snapshot onto the Booking so that:
     //   - cancelBooking() Phase F guard can issue a Stripe refund (paymentIntentId)
     //   - payout service can compute instructor settlement (providerPayout)
     //   - reconciliation cron Check 4 can find this booking (isPaid: true)
     //   - earnings / revenue queries can aggregate correctly (Transaction row below)
-    //   - source = 'saas_booking' distinguishes this path from marketplace bookings    await tx.booking.update({
+    //   - source = 'saas_booking' distinguishes this path from marketplace bookings
+    await tx.booking.update({
       where: { id: bookingId },
       data: {
         status: 'CONFIRMED',
@@ -593,6 +619,12 @@ export async function handleCheckoutComplete(
       },
     })
   }, { isolationLevel: 'Serializable' })
+
+  // If count=0 and no throw occurred above, the booking was already fully recorded.
+  // Return idempotent result.
+  if (claimCount === 0) {
+    return { quoteId, bookingId, amountPaid, platformFee }
+  }
 
   // 6. Phase E: write FinancialLedger / LedgerEntry so reconciliation Check 4
   // (which looks for isPaid:true bookings with PAYMENT_COLLECTED entry) can find

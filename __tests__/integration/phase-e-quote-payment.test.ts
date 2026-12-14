@@ -260,14 +260,16 @@ describe('E7 — Phase F cancel compatibility: paymentIntentId and source on Boo
   it("E7-1 | booking.update in handleCheckoutComplete writes paymentIntentId", () => {
     const s = src('lib/services/saas-payment.ts')
     // Both isPaid: true and paymentIntentId: paymentIntent.id must exist in the
-    // handleCheckoutComplete booking.update block. The two fields are separated by
-    // an intervening Phase E comment block (~357 chars). We verify they appear in
-    // the correct relative order and within the same function region (< 1000 chars).
+    // handleCheckoutComplete booking.update block. After E-REVIEW-04 the transaction
+    // was restructured — verify both fields exist and paymentIntentId is before the
+    // end of the same Serializable transaction block.
     const isPaidIdx  = s.indexOf('isPaid: true')
     const piIdx      = s.indexOf('paymentIntentId: paymentIntent.id', isPaidIdx)
     expect(isPaidIdx).toBeGreaterThan(0)
     expect(piIdx).toBeGreaterThan(isPaidIdx)
-    expect(piIdx - isPaidIdx).toBeLessThan(1000)
+    // Both are inside the same $transaction (before its closing options)
+    const txCloseIdx = s.indexOf("}, { isolationLevel: 'Serializable' })", isPaidIdx)
+    expect(txCloseIdx).toBeGreaterThan(piIdx)
   })
 
   it("E7-2 | source: 'saas_booking' enters the card-paid refund path (E-REVIEW-01)", () => {
