@@ -334,6 +334,25 @@ async function _createAndBindSession(
   if (applicationFeeAmount > 0) {
     sessionParams.payment_intent_data = {
       application_fee_amount: applicationFeeAmount,
+      // Phase E: propagate bookingId into the PaymentIntent metadata so that
+      // reconciliation Check 1 (reconcile-stripe cron) can resolve missed
+      // SaaS payments. Without this, the PI has no bookingId and is silently
+      // skipped by the cron.
+      metadata: {
+        bookingId: quote.bookingId,
+        quoteId: quote.id,
+        type: 'saas_booking',
+      },
+    }
+  } else {
+    // Even at 0% commission, stamp the metadata so the cron can identify
+    // the booking and confirm it was paid without an application fee.
+    sessionParams.payment_intent_data = {
+      metadata: {
+        bookingId: quote.bookingId,
+        quoteId: quote.id,
+        type: 'saas_booking',
+      },
     }
   }
 
@@ -486,6 +505,14 @@ export async function handleCheckoutComplete(
   const platformFee = paymentIntent.application_fee_amount
     ? paymentIntent.application_fee_amount / 100
     : 0
+  // Phase E: derive the commission fraction from the platform fee.
+  // This is the rate that was locked at checkout session creation time.
+  // For SaaS with 0% commission (Phase C), platformFee is 0 and commissionFraction is 0.
+  // For SaaS with a configured commission, the fraction is fee/amount (never > 1).
+  const commissionFraction = amountPaid > 0
+    ? parseFloat((platformFee / amountPaid).toFixed(4))
+    : 0
+  const providerPayout = parseFloat((amountPaid - platformFee).toFixed(2))
 
   // 5. Update Quote + Booking in transaction
   await prisma.$transaction(async (tx) => {
@@ -497,11 +524,49 @@ export async function handleCheckoutComplete(
       },
     })
 
+    // Phase E: write full payment snapshot onto the Booking so that:
+    //   - cancelBooking() Phase F guard can issue a Stripe refund (paymentIntentId)
+    //   - payout service can compute instructor settlement (providerPayout)
+    //   - reconciliation cron Check 4 can find this booking (isPaid: true)
+    //   - earnings / revenue queries can aggregate correctly (Transaction row below)
+    //   - source = 'saas_booking' distinguishes this path from marketplace bookings
     await tx.booking.update({
       where: { id: bookingId },
       data: {
         status: 'CONFIRMED',
+        isPaid: true,
+        paidAt: new Date(),
+        paymentIntentId: paymentIntent.id,
+        source: 'saas_booking',
+        commissionRate: commissionFraction,
+        providerPayout,
+        platformFee,
         updatedAt: new Date(),
+      },
+    })
+
+    // Phase E: create a BOOKING_PAYMENT Transaction row so earnings and revenue
+    // aggregation queries (which join on Transaction.type='BOOKING_PAYMENT') can
+    // include SaaS quote payments. Without this row the payment is entirely
+    // invisible to the instructor earnings endpoint and admin revenue dashboard.
+    await (tx as any).transaction.create({
+      data: {
+        bookingId,
+        providerId: quote.providerId,
+        type: 'BOOKING_PAYMENT',
+        amount: amountPaid,
+        platformFee,
+        providerPayout,
+        commissionRate: commissionFraction,
+        status: 'COMPLETED',
+        stripePaymentIntentId: paymentIntent.id,
+        processedAt: new Date(),
+        description: `Quote payment — ${(quote as any)?.quoteNumber ?? quoteId}`,
+        metadata: {
+          quoteId,
+          source: 'saas_booking',
+          applicationFeeAmount: platformFee,
+        },
       },
     })
 
@@ -524,7 +589,34 @@ export async function handleCheckoutComplete(
     })
   })
 
-  // 6. Send confirmation notifications (non-blocking)
+  // 6. Phase E: write FinancialLedger / LedgerEntry so reconciliation Check 4
+  // (which looks for isPaid:true bookings with PAYMENT_COLLECTED entry) can find
+  // this booking, and so the double-entry ledger accounts are balanced.
+  // Non-critical: a failure here does NOT roll back the payment state above;
+  // the reconciliation cron can repair missing entries on retry.
+  if (quote.customer?.userId || quote.customerId) {
+    try {
+      const { recordBookingPayment } = await import('@/lib/services/ledger-operations')
+      const ledgerFee = parseFloat((amountPaid - providerPayout).toFixed(2))
+      await recordBookingPayment({
+        bookingId,
+        userId: quote.customer?.userId ?? quote.customerId,
+        providerId: quote.providerId,
+        totalAmount: amountPaid,
+        platformFee: ledgerFee,
+        providerPayout,
+        createdBy: 'system',
+      })
+    } catch (ledgerErr) {
+      console.error('[saas-payment] FinancialLedger write failed (non-critical — reconciliation will repair):', {
+        bookingId,
+        quoteId,
+        error: ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr),
+      })
+    }
+  }
+
+  // 7. Send confirmation notifications (non-blocking)
   await sendPaymentConfirmationNotifications(quote, bookingId, businessId)
 
   return {
