@@ -62,3 +62,44 @@ Completion rule: an answer counts as evidence only when it is **written** — an
 
 - No schema, migration, service, route, or test file modified; no test run required (zero code changed).
 - `saasPaymentsEnabled` remains false. DIRECT guards unchanged. Marketplace economics untouched. Phase D fee remains unimplemented.
+
+---
+
+## 7. Email submission pack (for support@drivebook.com.au via Zoho Mail)
+
+The chat environment cannot send mail (Zoho CRM integration only, no Zoho Mail). The enquiry below is paste-ready plain text — copy the Subject and Body exactly into a new Zoho Mail message addressed to Stripe support. Preferred submission channel: the Stripe Dashboard support/contact form on the DriveBook platform account, so the reply arrives as a written ticket thread by default; if the thread starts by email, keep the ticket number once Stripe assigns one.
+
+**To:** Stripe support (Dashboard support form, or the Stripe support contact for the DriveBook AU platform account)
+**From:** support@drivebook.com.au
+**Subject:** Australian Connect platform — direct-charge eligibility, account capabilities, and pricing-arrangement questions
+
+**Body:**
+
+DriveBook operates an Australian Stripe account as a Connect platform. Today all connected accounts are used for PLATFORM-mode destination charges (platform collects funds and pays providers via transfers). We are scoping a second payment model for a subset of connected accounts ("SaaS providers"): direct charges on the connected account with fees_collector "stripe", where the connected provider handles their own customer refunds and disputes. We need written confirmation on the following before proceeding. Where an answer differs between account types (Express, Standard, Custom, Accounts v2), please state the answer per account type.
+
+Q1 — Australian platform eligibility for direct charges. Confirm DriveBook's Australian Stripe account can operate as a Connect platform using direct charges with fees_collector "stripe" for selected connected accounts, alongside continued destination charges for other connected accounts.
+
+Q2 — Full Dashboard access and Express migration. Confirm connected accounts can receive full Stripe Dashboard access (not Express Dashboard), since Express Dashboard does not support self-service dispute handling. If Standard accounts or Accounts v2 are required, confirm whether our existing v1 Express accounts can be migrated in place or must be replaced with new account creation and provider re-onboarding, and describe the migration path and any Managed Risk approval required.
+
+Q3 — Provider dispute responsibility under fees_collector "stripe". Confirm that under this direct-charge configuration the connected provider — not DriveBook — is responsible for responding to and funding chargebacks and disputes on their customer payments.
+
+Q4 — Stripe loss liability. Confirm whether Stripe absorbs negative balances (losses_collector "stripe") under the fees_collector "stripe" direct-charge model for Australian accounts, or state the alternative loss allocation.
+
+Q5 — Connecting providers' existing Stripe accounts. Confirm whether providers can connect Stripe accounts they already own (not created by DriveBook) to the platform for this model, and state the onboarding requirements and any capability differences versus platform-created accounts.
+
+Q6 — One pricing arrangement serving both charge types (hybrid use). Can DriveBook select "Stripe handles pricing" as its platform pricing arrangement while continuing to run PLATFORM destination charges for marketplace providers and direct charges with fees_collector "stripe" for SaaS providers — i.e., does one pricing arrangement serve both charge types simultaneously under a single Australian platform agreement? If not, state what arrangement applies to each charge type.
+
+Q7 — Revenue-share programme eligibility (secondary). Confirm whether DriveBook qualifies for Stripe's revenue-share programme under the "Stripe handles pricing" model and what the terms are. This is optional post-launch revenue, not a pilot requirement.
+
+Q8 — Platform-account pricing facts for cost modelling. For our Australian platform account, please confirm in writing: (a) the current domestic and international card processing rates applicable to charges on the platform account (including destination charges, where the platform pays processing); (b) any per-active-connected-account or payout fees that apply under the "Stripe handles pricing" arrangement to destination-charge usage; and (c) refund and dispute fee amounts borne by the platform for destination charges. We need these figures to model a provider-side transaction fee from measured costs rather than estimates.
+
+Please reply in writing referencing Q1–Q8 individually. Partial answers are welcome; we will follow up on any sub-question left outstanding.
+
+## 8. Archival and capture convention
+
+- Send from support@drivebook.com.au (Zoho Mail). Record the Stripe ticket/thread ID in the Reference column as soon as it exists; if the enquiry is submitted via the Dashboard support form, note the submission timestamp too.
+- Archive each written reply (email or ticket transcript, or Stripe-supplied document) under `docs/audit/stripe-correspondence/` using the naming pattern `YYYY-MM-DD-stripe-<ticketOrThreadId>-q<n>-range.md` (or the raw `.eml`/`.txt` alongside a short summary). One file per reply keeps partial answers traceable.
+- For each question answered: paste a verbatim quote into the capture table's answer column, set Channel & date, set the Reference, and change Status to `Answered`. Questions answered only in part keep Status `Partial — sub-questions outstanding`, with the outstanding sub-questions restated in the answer cell.
+- Questions with conflicting or ambiguous wording stay Status `Ambiguous — follow-up required`; raise the follow-up in the same Stripe thread so the written chain stays intact.
+- Q6: any answer implying a change to marketplace destination-charge costs is escalated to the product owner before the row is treated as Answered; marketplace economics are not altered as a side effect of adopting a pricing arrangement.
+- When all of Q1–Q8 read `Answered` (Q7 may remain secondary-optional), X-1 closes and the reviewer assesses each answer against its gates-satisfied mapping; X-2 modelling may proceed earlier using Q8 figures combined with measured card-mix data.
