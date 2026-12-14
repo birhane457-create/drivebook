@@ -1,4 +1,4 @@
-// @ts-nocheck
+﻿// @ts-nocheck
 /**
  * Cron: Daily Stripe Reconciliation
  *
@@ -318,7 +318,13 @@ export async function GET(req: NextRequest) {
           platformFee: true,
           providerPayout: true,
           providerId: true,
+          source: true,
           customer: { select: { userId: true } },
+          transactions: {
+            where: { type: 'BOOKING_PAYMENT', status: 'COMPLETED' },
+            select: { amount: true, platformFee: true, providerPayout: true },
+            take: 1,
+          },
         },
         take: 200, // limit per run â€” larger sets caught on next run
       });
@@ -337,19 +343,27 @@ export async function GET(req: NextRequest) {
           const clientUserId = bk.customer?.userId;
           if (!clientUserId) continue;
 
-          const instrPayout = bk.providerPayout != null ? Number(bk.providerPayout) : bk.price.toNumber() * 0.85;
+          // E-REVIEW-03: Use actual charged amount from BOOKING_PAYMENT Transaction row.
+          // For deposit-only SaaS quotes, bk.price is the full quote amount but only the
+          // deposit was charged. Using bk.price would mis-state totalAmount and distort
+          // the platform-fee/payout split in the ledger.
+          const txRow = (bk as any).transactions?.[0]
+          const chargedAmount = txRow ? Number(txRow.amount) : (bk as any).price.toNumber()
+          const instrPayout   = txRow
+            ? Number(txRow.providerPayout)
+            : (bk.providerPayout != null ? Number(bk.providerPayout) : chargedAmount * 0.85)
           // ledger identity: totalAmount === platformFee + providerPayout
           // DISTINCTION: bk.platformFee = student-paid fee at package purchase (policy §2.2, not re-charged).
           // platFee here = DriveBook commission share deducted from lesson price to compute instructor payout.
           // Always derive from price - payout to keep the identity correct for all booking types.
-          const platFee = parseFloat((bk.price.toNumber() - instrPayout).toFixed(2));
+          const platFee = parseFloat((chargedAmount - instrPayout).toFixed(2))
 
           try {
             await recordBookingPayment({
               bookingId:        bk.id,
               userId:           clientUserId,
               providerId:     bk.providerId,
-              totalAmount:      bk.price,
+              totalAmount:    chargedAmount,
               platformFee:      platFee,
               providerPayout: instrPayout,
               createdBy:        'RECONCILIATION_CRON',

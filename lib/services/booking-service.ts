@@ -1501,13 +1501,15 @@ export async function cancelBooking(
 
   // ── Phase F refund-destination split ─────────────────────────────────────────
   // Requirement 1: card-paid cancellations must NOT generate wallet credits
-  // without a corresponding Stripe refund. Previously every source==='platform'
-  // cancellation credited the wallet the full refund amount and never called
-  // Stripe — a double-payment for card-paid bookings.
-  const isCardPaid = booking.source === 'platform' && !!booking.paymentIntentId
+  // without a corresponding Stripe refund.
+  // Phase E (E-REVIEW-01): 'saas_booking' is also a card-paid source — the quote
+  // checkout was processed via Stripe and the paymentIntentId is now stored on
+  // the booking. Including it here ensures SaaS cancellations enter the Stripe
+  // refund path and get a wallet DEBIT, not a wallet CREDIT.
+  const isCardPaid = (booking.source === 'platform' || booking.source === 'saas_booking') && !!booking.paymentIntentId
   const isWalletFunded = booking.source === 'package_credit'
 
-  if (refundAmount > 0 && booking.source === 'platform' && !booking.paymentIntentId) {
+  if (refundAmount > 0 && (booking.source === 'platform' || booking.source === 'saas_booking') && !booking.paymentIntentId) {
     // Card-paid booking without a payment intent is a data-integrity failure.
     // Fail closed instead of silently falling back to a wallet credit.
     throw makeError(
@@ -1623,7 +1625,7 @@ export async function cancelBooking(
   // Phase F: destination follows the money — 'card' for Stripe-refunded
   // cancellations (no CLIENT_WALLET ledger credit), 'wallet' only for genuine
   // wallet-destination refunds.
-  if (refundAmount > 0 && (booking.source === 'platform' || isWalletFunded) && booking.customer?.userId) {
+  if (refundAmount > 0 && (booking.source === 'platform' || booking.source === 'saas_booking' || isWalletFunded) && booking.customer?.userId) {
     try {
       // F-REVIEW-04: a final refund on a booking that already received partial
       // refunds must NOT reverse the full original platformFee and providerPayout.

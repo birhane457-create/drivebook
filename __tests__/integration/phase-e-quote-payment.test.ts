@@ -270,15 +270,14 @@ describe('E7 — Phase F cancel compatibility: paymentIntentId and source on Boo
     expect(piIdx - isPaidIdx).toBeLessThan(1000)
   })
 
-  it("E7-2 | source: 'saas_booking' prevents Phase F REFUND_INTENT_MISSING guard from blocking", () => {
+  it("E7-2 | source: 'saas_booking' enters the card-paid refund path (E-REVIEW-01)", () => {
     const bs = src('lib/services/booking-service.ts')
-    // The Phase F fail-closed guard fires ONLY when source==='platform' && !paymentIntentId.
-    // source='saas_booking' falls through that condition safely.
-    expect(bs).toContain("booking.source === 'platform' && !booking.paymentIntentId")
+    // E-REVIEW-01: isCardPaid now covers 'platform' AND 'saas_booking'.
+    // SaaS quote bookings with paymentIntentId set enter the Stripe refund path.
+    expect(bs).toContain("booking.source === 'platform' || booking.source === 'saas_booking'")
     expect(bs).toContain('REFUND_INTENT_MISSING')
-    // With source='saas_booking', the isCardPaid path runs (PI is now set),
-    // so cancelBooking issues a Stripe refund correctly.
-    expect(bs).toContain("booking.source === 'platform' && !!booking.paymentIntentId")
+    // isCardPaid = (source is platform|saas_booking) && !!paymentIntentId
+    expect(bs).toContain("const isCardPaid = (booking.source === 'platform' || booking.source === 'saas_booking') && !!booking.paymentIntentId")
   })
 })
 
