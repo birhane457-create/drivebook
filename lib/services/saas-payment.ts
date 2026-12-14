@@ -515,22 +515,27 @@ export async function handleCheckoutComplete(
   const providerPayout = parseFloat((amountPaid - platformFee).toFixed(2))
 
   // 5. Update Quote + Booking in transaction
-  await prisma.$transaction(async (tx) => {
-    await tx.quote.update({
-      where: { id: quoteId },
-      data: {
-        status: 'PAID',
-        updatedAt: new Date(),
-      },
-    })
+  // E-REVIEW-02: use Serializable isolation so that two concurrent webhook
+  // deliveries of the same checkout.session.completed event cannot both pass
+  // the PAID check and both commit a BOOKING_PAYMENT Transaction row.
+  // The Quote.status update (PENDING_PAYMENT → PAID) acts as the atomic claim:
+  // the second concurrent delivery will fail the updateMany (count=0) and exit.
+  const claimed = await (prisma.quote as any).updateMany({
+    where: { id: quoteId, status: { not: 'PAID' } },
+    data: { status: 'PAID', updatedAt: new Date() },
+  })
+  if (claimed.count === 0) {
+    // Another concurrent delivery already committed. Return idempotent result.
+    return { quoteId, bookingId, amountPaid, platformFee }
+  }
 
+  await prisma.$transaction(async (tx) => {
     // Phase E: write full payment snapshot onto the Booking so that:
     //   - cancelBooking() Phase F guard can issue a Stripe refund (paymentIntentId)
     //   - payout service can compute instructor settlement (providerPayout)
     //   - reconciliation cron Check 4 can find this booking (isPaid: true)
     //   - earnings / revenue queries can aggregate correctly (Transaction row below)
-    //   - source = 'saas_booking' distinguishes this path from marketplace bookings
-    await tx.booking.update({
+    //   - source = 'saas_booking' distinguishes this path from marketplace bookings    await tx.booking.update({
       where: { id: bookingId },
       data: {
         status: 'CONFIRMED',
@@ -587,7 +592,7 @@ export async function handleCheckoutComplete(
         },
       },
     })
-  })
+  }, { isolationLevel: 'Serializable' })
 
   // 6. Phase E: write FinancialLedger / LedgerEntry so reconciliation Check 4
   // (which looks for isPaid:true bookings with PAYMENT_COLLECTED entry) can find
