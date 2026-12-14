@@ -139,7 +139,7 @@ export async function POST(req: NextRequest) {
       booking = await withSerializableRetry(
         () => prisma.$transaction(async (tx) => {
         const conflict = await checkBufferConflict(tx, {
-          providerId:          session!.user!.providerId,
+          providerId:          session!.user!.providerId!,
           startTime,
           endTime,
           effectiveGapMinutes: offlineGapMinutes,
