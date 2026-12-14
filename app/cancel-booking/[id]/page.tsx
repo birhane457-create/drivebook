@@ -69,7 +69,7 @@ export default async function CancelBookingPage({ params }: { params: { id: stri
           bookingId={booking.id}
           hoursUntilBooking={hoursUntilBooking}
           refundPercentage={refundPercentage}
-          price={booking.price}
+          price={Number(booking.price)}
         />
       </div>
     </div>

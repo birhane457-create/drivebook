@@ -415,7 +415,7 @@ export default async function DashboardPage() {
     customerName:  b.customerName  ?? null,
     customerPhone: b.customer?.phone ?? null,
     pickupAddress: b.pickupAddress ?? null,
-    price:         b.price         ?? 0,
+    price:         Number(b.price  ?? 0),
   }))
 
   const thisMonthRevenue      = Number(totalRevenue._sum.price      || 0)
