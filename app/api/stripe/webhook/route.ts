@@ -699,42 +699,20 @@ async function handleCheckoutCompleted(
   // Metadata contains type="saas_booking", quoteId, bookingId, businessId, providerId, customerId.
   // Delegates to handleCheckoutComplete() which updates Quoteâ†’PAID + Bookingâ†’CONFIRMED.
   if (type === 'saas_booking') {
-    logger.info(`ðŸ’³ SaaS booking checkout completed: sessionId=${checkoutSession.id}`);
-
-    try {
+    // Phase E: wrapped in withSerializableRetry.
+    // handleCheckoutComplete() now writes Booking snapshot + Transaction + LedgerEntry.
+    await withSerializableRetry(async () => {
       const { handleCheckoutComplete } = await import('@/lib/services/saas-payment');
       const result = await handleCheckoutComplete(checkoutSession.id);
-
-      logger.info('âœ… SaaS booking payment processed', {
-        quoteId: result.quoteId,
-        bookingId: result.bookingId,
-        amountPaid: result.amountPaid,
-        platformFee: result.platformFee,
+      logger.info('SaaS booking payment processed', {
+        quoteId: result.quoteId, bookingId: result.bookingId,
+        amountPaid: result.amountPaid, platformFee: result.platformFee,
       });
-
-      // Record webhook event
       await recordWebhookEvent(prisma, idempotencyKey, 'checkout.session.completed', checkoutSession.id, {
-        type: 'saas_booking',
-        quoteId: result.quoteId,
-        bookingId: result.bookingId,
-        amountPaid: result.amountPaid,
-        platformFee: result.platformFee,
+        type: 'saas_booking', quoteId: result.quoteId, bookingId: result.bookingId,
+        amountPaid: result.amountPaid, platformFee: result.platformFee,
       });
-    } catch (err) {
-      logger.error('âŒ SaaS booking payment handler failed', {
-        sessionId: checkoutSession.id,
-        error: err instanceof Error ? err.message : String(err),
-      });
-
-      // Record failure for debugging
-      await recordWebhookEvent(prisma, idempotencyKey, 'checkout.session.completed', checkoutSession.id, {
-        type: 'saas_booking',
-        error: err instanceof Error ? err.message : String(err),
-      });
-
-      throw err; // Re-throw so Stripe retries
-    }
-
+    }, { operationName: 'webhook-saas-booking-checkout' });
     return;
   }
 
