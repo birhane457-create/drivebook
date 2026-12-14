@@ -288,3 +288,73 @@ describe('EA-4 — Source: claim and financial writes are inside the same transa
     expect(s).toContain('throw new Error(')
   })
 })
+
+// ── EA-5: E-REVIEW-05 — stale PAID early return removed ──────────────────────
+
+describe('EA-5 — E-REVIEW-05: PAID quote with incomplete booking is not silently discarded', () => {
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockStripeSessionRetrieve.mockResolvedValue(BASE_SESSION)
+  })
+
+  it('EA-5-1 | Quote already PAID, booking complete → idempotent success (no duplicate writes)', async () => {
+    // The quote is PAID and the booking is fully recorded (isPaid=true, paymentIntentId set).
+    // The handler must return idempotently without entering the transaction block.
+    vi.mocked((prisma as any).quote.findUnique).mockResolvedValue({
+      ...BASE_QUOTE,
+      status: 'PAID',
+    })
+    vi.mocked((prisma as any).booking.findUnique).mockResolvedValue({
+      id: 'BK-EA', isPaid: true, paymentIntentId: 'pi_EA',
+    } as any)
+
+    const txSpy = vi.mocked((prisma as any).$transaction)
+    const result = await handleCheckoutComplete('cs_EA')
+
+    // Idempotent result returned
+    expect(result.quoteId).toBe('QT-EA')
+    expect(result.bookingId).toBe('BK-EA')
+    // The transaction block was NOT entered (no duplicate financial writes)
+    expect(txSpy).not.toHaveBeenCalled()
+  })
+
+  it('EA-5-2 | Quote already PAID, booking incomplete → throws for retry (not silently discarded)', async () => {
+    // The quote is PAID but the booking was never updated (isPaid=false, paymentIntentId=null).
+    // This is the previously-stuck-quote scenario. The handler must NOT return success —
+    // it must throw so Stripe retries and the gap is surfaced for reconciliation.
+    vi.mocked((prisma as any).quote.findUnique).mockResolvedValue({
+      ...BASE_QUOTE,
+      status: 'PAID',
+    })
+    vi.mocked((prisma as any).booking.findUnique).mockResolvedValue({
+      id: 'BK-EA', isPaid: false, paymentIntentId: null,
+    } as any)
+
+    // The handler falls through to the transaction block where count=0 and
+    // throws 'Partial failure'.
+    vi.mocked((prisma as any).$transaction).mockImplementation(async (cb: any) => {
+      vi.mocked((prisma as any).quote.updateMany).mockResolvedValue({ count: 0 })
+      vi.mocked((prisma as any).booking.findUnique).mockResolvedValue({
+        id: 'BK-EA', isPaid: false, paymentIntentId: null,
+      } as any)
+      return cb(prisma)
+    })
+
+    await expect(handleCheckoutComplete('cs_EA')).rejects.toThrow('Partial failure')
+
+    // No booking update or Transaction row was written
+    expect(vi.mocked((prisma as any).booking.update)).not.toHaveBeenCalled()
+    expect(vi.mocked((prisma as any).transaction.create)).not.toHaveBeenCalled()
+  })
+
+  it('EA-5-3 | Source: stale PAID check is removed; booking completeness check present', () => {
+    const s = src('lib/services/saas-payment.ts')
+    // The old unconditional early return must not be present
+    expect(s).not.toContain('// 3. Idempotency check: if already paid, return early')
+    // The new check verifies booking completeness before returning
+    expect(s).toContain('existingBooking?.isPaid && existingBooking.paymentIntentId')
+    // And falls through to the transaction for incomplete bookings
+    expect(s).toContain('Fall through to the transaction block')
+  })
+})

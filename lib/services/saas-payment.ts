@@ -483,20 +483,40 @@ export async function handleCheckoutComplete(
     throw new Error(`Quote ${quoteId} not found`)
   }
 
-  // 3. Idempotency check: if already paid, return early
+  // 3. Idempotency check for PAID quotes — but verify the booking is also complete.
+  // E-REVIEW-05: an unconditional early return here bypasses the transaction's
+  // recovery logic for quotes that were left PAID by a prior partial failure
+  // (quote updated to PAID, then the financial transaction failed before writing
+  // the booking snapshot + Transaction row). Such a Stripe retry must NOT be
+  // silently discarded — it must proceed to verify and repair if needed.
   if (quote.status === 'PAID') {
-    const paymentIntent = session.payment_intent as Stripe.PaymentIntent
-    const amountPaid = paymentIntent.amount / 100
-    const platformFee = paymentIntent.application_fee_amount
-      ? paymentIntent.application_fee_amount / 100
+    const paymentIntentForIdempotency = session.payment_intent as Stripe.PaymentIntent
+    const amountPaidForIdempotency = paymentIntentForIdempotency.amount / 100
+    const platformFeeForIdempotency = paymentIntentForIdempotency.application_fee_amount
+      ? paymentIntentForIdempotency.application_fee_amount / 100
       : 0
 
-    return {
-      quoteId: quote.id,
-      bookingId: quote.bookingId,
-      amountPaid,
-      platformFee,
+    // Check whether the booking was also fully recorded.
+    const existingBooking = await prisma.booking.findUnique({
+      where: { id: quote.bookingId },
+      select: { isPaid: true, paymentIntentId: true },
+    })
+
+    if (existingBooking?.isPaid && existingBooking.paymentIntentId) {
+      // Fully recorded — safe idempotent return.
+      return {
+        quoteId: quote.id,
+        bookingId: quote.bookingId,
+        amountPaid: amountPaidForIdempotency,
+        platformFee: platformFeeForIdempotency,
+      }
     }
+
+    // Quote is PAID but booking is incomplete — partial failure from a prior
+    // attempt. Fall through to the transaction block so it can repair the gap.
+    // The transaction's count=0 path will detect the incomplete booking and throw
+    // 'Partial failure — reconciliation required', surfacing the problem for
+    // manual resolution or further reconciliation cron backfill.
   }
 
   // 4. Extract payment details
