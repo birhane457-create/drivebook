@@ -564,7 +564,7 @@ export default function PDATestsPage() {
                         <div className="shrink-0">{resultIcon(test.result)}</div>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 mb-0.5">
-                            <h3 className="font-semibold truncate text-foreground">{test.customer.name}</h3>
+                            <h3 className="font-semibold truncate text-foreground">{test.customer?.name}</h3>
                             <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${resultColor(test.result)}`}>{test.result}</span>
                             {Number(test.price) > 0 && <span className="text-xs text-muted-foreground">${Number(test.price).toFixed(0)}</span>}
                           </div>
@@ -620,9 +620,9 @@ export default function PDATestsPage() {
                             <div>
                               <p className="font-medium text-foreground mb-2">Student</p>
                               <div className="space-y-1.5 text-muted-foreground">
-                                <div className="flex items-center gap-2"><User className="h-4 w-4 text-muted-foreground/60" />{test.customer.name}</div>
-                                <div className="flex items-center gap-2"><Phone className="h-4 w-4 text-muted-foreground/60" />{test.customer.phone}</div>
-                                <div className="flex items-center gap-2"><Mail className="h-4 w-4 text-muted-foreground/60" />{test.customer.email}</div>
+                                <div className="flex items-center gap-2"><User className="h-4 w-4 text-muted-foreground/60" />{test.customer?.name}</div>
+                                <div className="flex items-center gap-2"><Phone className="h-4 w-4 text-muted-foreground/60" />{test.customer?.phone}</div>
+                                <div className="flex items-center gap-2"><Mail className="h-4 w-4 text-muted-foreground/60" />{test.customer?.email}</div>
                               </div>
                             </div>
                             <div>
