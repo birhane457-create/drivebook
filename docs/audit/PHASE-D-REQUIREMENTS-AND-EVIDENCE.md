@@ -97,3 +97,16 @@ Fee must be implemented behind a **default-OFF feature flag**, separate from `sa
 - No schema, migration, service, route, or test file was modified.
 - `saasPaymentsEnabled` remains false; the Phase A gate and all DIRECT guards are unchanged.
 - Marketplace commission, payout cadence, wallet/package flows, and historical booking records are untouched.
+
+---
+
+## 5. Standing review constraints (reviewer-acknowledged)
+
+1. **Schema drift is a prerequisite, not current work.** `PlatformSettings.saasPaymentsEnabled` missing from the Prisma model is recorded as a Phase D schema prerequisite (§3.1). The schema is not modified during this evidence-only phase.
+2. **Dormant commission code must be resolved before activation.** The `application_fee_amount` path (`lib/services/saas-payment.ts`) and the `?? 15` fallback (`lib/core/business-config.ts:182`) remain dormant but must be removed/replaced before `saasPaymentsEnabled` can be turned on; otherwise enabling SaaS could expose unintended commission behaviour.
+3. **3.6% is provisional and evidence-dependent.** The domestic-coverage claim is not sufficient evidence for adopting the rate. Actual Stripe costs, card mix, transaction sizes, refund and dispute fees (X-2) must inform the final rate. The RBA/ACL and GST conclusions require professional Australian legal and accounting review (X-3); the proposed treatment in this dossier is a hypothesis to be confirmed, not an established position by virtue of being documented.
+
+## 6. Evidence instruments
+
+- **X-1 instrument:** `docs/audit/PHASE-D-STRIPE-EVIDENCE-RECORD.md` — ready-to-send Stripe enquiry (Q1–Q8, reconciling the WLA-002 numbered items, the tracker six-item summary, and amendment item 7a, plus a platform-pricing/rates question feeding X-2) with an answer-capture table defaulting to "Awaiting Stripe". Written answers only; transcripts archived under `docs/audit/stripe-correspondence/`.
+- X-2/X-3/X-4 instruments are defined by their evidence rows in §3.3; their capture formats will be created when data or advice arrives.
