@@ -60,20 +60,49 @@ export async function PATCH(
             { status: 409 }
           )
         }
-        // Use the specific number by assigning directly
+        
+        // Check provider exists
+        const provider = await prisma.provider.findUnique({
+          where: { id: providerId },
+          select: { id: true, name: true },
+        })
+        if (!provider) {
+          return NextResponse.json({ error: 'Provider not found' }, { status: 404 })
+        }
+        
+        // Check if provider already has a line
+        const profile = await prisma.drivingProviderProfile.findUnique({
+          where: { providerId },
+          select: { voiceLine: true },
+        })
+        if (profile?.voiceLine) {
+          return NextResponse.json(
+            { error: `${provider.name} already has a voice line: ${profile.voiceLine}. Release it first.` },
+            { status: 409 }
+          )
+        }
+        
+        // Manual assignment: update TwilioPhoneNumber + DrivingProviderProfile
+        const now = new Date()
         await prisma.$transaction([
           prisma.twilioPhoneNumber.update({
             where: { id: numberId },
             data: {
               status: 'ASSIGNED',
               assignedTo: providerId,
-              assignedAt: new Date(),
+              assignedAt: now,
               assignedBy: session!.user.id,
             },
           }),
-          await (prisma as any).provider.update({
-            where: { id: providerId },
-            data: {
+          prisma.drivingProviderProfile.upsert({
+            where: { providerId },
+            update: {
+              voiceLine: number.phoneNumber,
+              voiceLineSid: number.sid,
+              voiceLineStatus: 'ACTIVE',
+            },
+            create: {
+              providerId,
               voiceLine: number.phoneNumber,
               voiceLineSid: number.sid,
               voiceLineStatus: 'ACTIVE',
