@@ -1,8 +1,8 @@
 /**
  * Voice Line Assignment Route — Integration Tests
  *
- * Tests the assignSpecificVoiceLine() service (which the PATCH route delegates to),
- * verifying business rules, DB persistence, and error paths against a real database.
+ * Tests assignSpecificVoiceLine() covering business rules, DB persistence,
+ * and all validation error paths including tier, approval and business checks.
  *
  * All test data keyed off prefix P. afterAll deletes all rows by prefix.
  */
@@ -12,6 +12,32 @@ import { prisma } from '@/lib/prisma'
 import { assignSpecificVoiceLine } from '@/lib/services/voice-line-service'
 
 const P = `vlar_${Date.now()}`
+
+/** Create a valid PRO+approved provider with a business record for assignment tests */
+async function makeProvider(suffix: string, overrides: Record<string, any> = {}) {
+  // Create a minimal Business record first
+  const biz = await prisma.business.create({
+    data: {
+      id: `${P}_biz_${suffix}`,
+      name: `${P} Biz ${suffix}`,
+      supportEmail: `${P}${suffix}@test.com`,
+    },
+  })
+  const provider = await prisma.provider.create({
+    data: {
+      id: `${P}_p${suffix}`,
+      name: `${P} ${suffix}`,
+      phone: `040010${suffix.padStart(4, '0')}`,
+      hourlyRate: 60,
+      subscriptionTier: 'PRO',
+      approvalStatus: 'APPROVED',
+      businessId: biz.id,
+      industry: 'driving',
+      ...overrides,
+    },
+  })
+  return provider
+}
 
 describe('assignSpecificVoiceLine — service integration', () => {
   beforeAll(async () => {
@@ -25,12 +51,11 @@ describe('assignSpecificVoiceLine — service integration', () => {
     await prisma.$executeRaw`DELETE FROM "TwilioPhoneNumber" WHERE sid LIKE ${P + '%'}`
     await prisma.$executeRaw`DELETE FROM "DrivingProviderProfile" WHERE "providerId" IN (SELECT id FROM "Provider" WHERE id LIKE ${P + '%'})`
     await prisma.$executeRaw`DELETE FROM "Provider" WHERE id LIKE ${P + '%'}`
+    await prisma.$executeRaw`DELETE FROM "Business" WHERE id LIKE ${P + '%'}`
   })
 
   it('VLAR-01: assigns a specific number, verifies both DB records', async () => {
-    const provider = await prisma.provider.create({
-      data: { id: `${P}_p01`, name: `${P} 01`, phone: '0400101001', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
-    })
+    const provider = await makeProvider('01')
     const number = await prisma.twilioPhoneNumber.create({
       data: { phoneNumber: '+61400201001', sid: `${P}_n01`, areaCode: '04', status: 'AVAILABLE' },
     })
@@ -52,21 +77,15 @@ describe('assignSpecificVoiceLine — service integration', () => {
   })
 
   it('VLAR-02: rejects when number not found', async () => {
-    const provider = await prisma.provider.create({
-      data: { id: `${P}_p02`, name: `${P} 02`, phone: '0400101002', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
-    })
+    const provider = await makeProvider('02')
     await expect(
       assignSpecificVoiceLine('non-existent-id', provider.id, { adminUserId: 'admin-test' })
     ).rejects.toThrow('Number not found')
   })
 
   it('VLAR-03: rejects when number is already ASSIGNED', async () => {
-    const pA = await prisma.provider.create({
-      data: { id: `${P}_p03a`, name: `${P} 03a`, phone: '0400101003', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
-    })
-    const pB = await prisma.provider.create({
-      data: { id: `${P}_p03b`, name: `${P} 03b`, phone: '0400101004', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
-    })
+    const pA = await makeProvider('03a')
+    const pB = await makeProvider('03b')
     const number = await prisma.twilioPhoneNumber.create({
       data: { phoneNumber: '+61400201003', sid: `${P}_n03`, areaCode: '04', status: 'ASSIGNED', assignedTo: pA.id },
     })
@@ -85,9 +104,7 @@ describe('assignSpecificVoiceLine — service integration', () => {
   })
 
   it('VLAR-05: rejects when provider already has a voice line', async () => {
-    const provider = await prisma.provider.create({
-      data: { id: `${P}_p05`, name: `${P} 05`, phone: '0400101005', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
-    })
+    const provider = await makeProvider('05')
     await prisma.drivingProviderProfile.create({
       data: { providerId: provider.id, voiceLine: '+61400999005', voiceLineSid: `${P}_existing05`, voiceLineStatus: 'ACTIVE' },
     })
@@ -100,9 +117,7 @@ describe('assignSpecificVoiceLine — service integration', () => {
   })
 
   it('VLAR-06: creates DrivingProviderProfile when provider has none', async () => {
-    const provider = await prisma.provider.create({
-      data: { id: `${P}_p06`, name: `${P} 06`, phone: '0400101006', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
-    })
+    const provider = await makeProvider('06')
     const before = await prisma.drivingProviderProfile.findUnique({ where: { providerId: provider.id } })
     expect(before).toBeNull()
 
@@ -115,5 +130,46 @@ describe('assignSpecificVoiceLine — service integration', () => {
     const after = await prisma.drivingProviderProfile.findUnique({ where: { providerId: provider.id } })
     expect(after?.voiceLine).toBe(number.phoneNumber)
     expect(after?.voiceLineStatus).toBe('ACTIVE')
+  })
+
+  it('VLAR-07: rejects when provider is BASIC tier', async () => {
+    const provider = await makeProvider('07', { subscriptionTier: 'BASIC' })
+    const number = await prisma.twilioPhoneNumber.create({
+      data: { phoneNumber: '+61400201007', sid: `${P}_n07`, areaCode: '04', status: 'AVAILABLE' },
+    })
+    await expect(
+      assignSpecificVoiceLine(number.id, provider.id, { adminUserId: 'admin-test' })
+    ).rejects.toThrow(/BASIC plan|PRO, STUDIO or PREMIUM/)
+  })
+
+  it('VLAR-08: rejects when provider is not APPROVED', async () => {
+    const provider = await makeProvider('08', { approvalStatus: 'PENDING' })
+    const number = await prisma.twilioPhoneNumber.create({
+      data: { phoneNumber: '+61400201008', sid: `${P}_n08`, areaCode: '04', status: 'AVAILABLE' },
+    })
+    await expect(
+      assignSpecificVoiceLine(number.id, provider.id, { adminUserId: 'admin-test' })
+    ).rejects.toThrow(/not approved|PENDING/)
+  })
+
+  it('VLAR-09: rejects when provider has no Business record', async () => {
+    const provider = await prisma.provider.create({
+      data: {
+        id: `${P}_p09`,
+        name: `${P} 09`,
+        phone: '0400101009',
+        hourlyRate: 60,
+        subscriptionTier: 'PRO',
+        approvalStatus: 'APPROVED',
+        businessId: null,  // no business
+        industry: 'driving',
+      },
+    })
+    const number = await prisma.twilioPhoneNumber.create({
+      data: { phoneNumber: '+61400201009', sid: `${P}_n09`, areaCode: '04', status: 'AVAILABLE' },
+    })
+    await expect(
+      assignSpecificVoiceLine(number.id, provider.id, { adminUserId: 'admin-test' })
+    ).rejects.toThrow(/no Business record/)
   })
 })

@@ -41,6 +41,7 @@ describe('PATCH /api/admin/voice-lines/:id — actual route handler', () => {
     await prisma.$executeRaw`DELETE FROM "TwilioPhoneNumber" WHERE sid LIKE ${P + '%'}`
     await prisma.$executeRaw`DELETE FROM "DrivingProviderProfile" WHERE "providerId" IN (SELECT id FROM "Provider" WHERE id LIKE ${P + '%'})`
     await prisma.$executeRaw`DELETE FROM "Provider" WHERE id LIKE ${P + '%'}`
+    await prisma.$executeRaw`DELETE FROM "Business" WHERE id LIKE ${P + '%'}`
     vi.restoreAllMocks()
   })
 
@@ -83,8 +84,20 @@ describe('PATCH /api/admin/voice-lines/:id — actual route handler', () => {
   })
 
   it('VLR-06: assigns successfully and verifies both DB records', async () => {
+    const biz = await prisma.business.create({
+      data: { id: `${P}_biz_vlr06`, name: `${P} VLR06 Biz`, supportEmail: `${P}vlr06@test.com` },
+    })
     const provider = await prisma.provider.create({
-      data: { id: `${P}_p_vlr06`, name: `${P} VLR06`, phone: '0400306006', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
+      data: {
+        id: `${P}_p_vlr06`,
+        name: `${P} VLR06`,
+        phone: '0400306006',
+        hourlyRate: 60,
+        subscriptionTier: 'PRO',
+        approvalStatus: 'APPROVED',
+        businessId: biz.id,
+        industry: 'driving',
+      },
     })
     const number = await prisma.twilioPhoneNumber.create({
       data: { phoneNumber: '+61400306001', sid: `${P}_n_vlr06`, areaCode: '04', status: 'AVAILABLE' },
@@ -115,8 +128,20 @@ describe('PATCH /api/admin/voice-lines/:id — actual route handler', () => {
   })
 
   it('VLR-08: returns 400 when provider already has a line', async () => {
+    const biz = await prisma.business.create({
+      data: { id: `${P}_biz_vlr08`, name: `${P} VLR08 Biz`, supportEmail: `${P}vlr08@test.com` },
+    })
     const provider = await prisma.provider.create({
-      data: { id: `${P}_p_vlr08`, name: `${P} VLR08`, phone: '0400308008', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
+      data: {
+        id: `${P}_p_vlr08`,
+        name: `${P} VLR08`,
+        phone: '0400308008',
+        hourlyRate: 60,
+        subscriptionTier: 'PRO',
+        approvalStatus: 'APPROVED',
+        businessId: biz.id,
+        industry: 'driving',
+      },
     })
     await prisma.drivingProviderProfile.create({
       data: { providerId: provider.id, voiceLine: '+61400999308', voiceLineSid: `${P}_existing08`, voiceLineStatus: 'ACTIVE' },

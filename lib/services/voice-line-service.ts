@@ -147,9 +147,39 @@ export async function assignSpecificVoiceLine(
 
         const provider = await tx.provider.findUnique({
           where: { id: providerId },
-          select: { id: true, name: true },
+          select: {
+            id: true,
+            name: true,
+            subscriptionTier: true,
+            approvalStatus: true,
+            businessId: true,
+          },
         })
         if (!provider) throw new Error('Provider not found')
+
+        // Tier validation — only PRO+ providers get a dedicated line
+        if (!isDedicatedLineTier(provider.subscriptionTier ?? '')) {
+          throw new Error(
+            `${provider.name} is on the ${provider.subscriptionTier} plan. ` +
+            `A dedicated voice line requires PRO, STUDIO or PREMIUM.`
+          )
+        }
+
+        // Approval validation — provider must be approved
+        if (provider.approvalStatus !== 'APPROVED') {
+          throw new Error(
+            `${provider.name} is not approved (status: ${provider.approvalStatus}). ` +
+            `Approve the provider before assigning a voice line.`
+          )
+        }
+
+        // Business validation — provider must have a Business record
+        if (!provider.businessId) {
+          throw new Error(
+            `${provider.name} has no Business record. ` +
+            `The provider must complete Business Setup before a voice line can be assigned.`
+          )
+        }
 
         const profile = await tx.drivingProviderProfile.findUnique({
           where: { providerId },

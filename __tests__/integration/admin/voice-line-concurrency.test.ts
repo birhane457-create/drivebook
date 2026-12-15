@@ -27,14 +27,21 @@ describe('Voice Line Assignment — Concurrency Safety', () => {
     await prisma.$executeRaw`DELETE FROM "TwilioPhoneNumber" WHERE sid LIKE ${P + '%'}`
     await prisma.$executeRaw`DELETE FROM "DrivingProviderProfile" WHERE "providerId" IN (SELECT id FROM "Provider" WHERE id LIKE ${P + '%'})`
     await prisma.$executeRaw`DELETE FROM "Provider" WHERE id LIKE ${P + '%'}`
+    await prisma.$executeRaw`DELETE FROM "Business" WHERE id LIKE ${P + '%'}`
   })
 
   it('VLCON-01: same number, two providers — exactly one succeeds', async () => {
+    const bizA = await prisma.business.create({
+      data: { id: `${P}_biz_A1`, name: `${P} Biz A1`, supportEmail: `${P}A1@test.com` },
+    })
+    const bizB = await prisma.business.create({
+      data: { id: `${P}_biz_B1`, name: `${P} Biz B1`, supportEmail: `${P}B1@test.com` },
+    })
     const pA = await prisma.provider.create({
-      data: { id: `${P}_pA1`, name: `${P} A1`, phone: '0400501001', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
+      data: { id: `${P}_pA1`, name: `${P} A1`, phone: '0400501001', hourlyRate: 60, subscriptionTier: 'PRO', approvalStatus: 'APPROVED', businessId: bizA.id, industry: 'driving' },
     })
     const pB = await prisma.provider.create({
-      data: { id: `${P}_pB1`, name: `${P} B1`, phone: '0400501002', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
+      data: { id: `${P}_pB1`, name: `${P} B1`, phone: '0400501002', hourlyRate: 60, subscriptionTier: 'PRO', approvalStatus: 'APPROVED', businessId: bizB.id, industry: 'driving' },
     })
     const number = await prisma.twilioPhoneNumber.create({
       data: { phoneNumber: '+61400501001', sid: `${P}_n1`, areaCode: '04', status: 'AVAILABLE' },
@@ -64,8 +71,11 @@ describe('Voice Line Assignment — Concurrency Safety', () => {
   })
 
   it('VLCON-02: same provider, two numbers — exactly one succeeds', async () => {
+    const biz = await prisma.business.create({
+      data: { id: `${P}_biz_P2`, name: `${P} Biz P2`, supportEmail: `${P}P2@test.com` },
+    })
     const provider = await prisma.provider.create({
-      data: { id: `${P}_p2`, name: `${P} P2`, phone: '0400502001', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
+      data: { id: `${P}_p2`, name: `${P} P2`, phone: '0400502001', hourlyRate: 60, subscriptionTier: 'PRO', approvalStatus: 'APPROVED', businessId: biz.id, industry: 'driving' },
     })
     const n1 = await prisma.twilioPhoneNumber.create({
       data: { phoneNumber: '+61400502001', sid: `${P}_n2a`, areaCode: '04', status: 'AVAILABLE' },
@@ -96,11 +106,17 @@ describe('Voice Line Assignment — Concurrency Safety', () => {
   })
 
   it('VLCON-03: rejected transaction leaves DB in consistent state', async () => {
+    const bizA = await prisma.business.create({
+      data: { id: `${P}_biz_A3`, name: `${P} Biz A3`, supportEmail: `${P}A3@test.com` },
+    })
+    const bizB = await prisma.business.create({
+      data: { id: `${P}_biz_B3`, name: `${P} Biz B3`, supportEmail: `${P}B3@test.com` },
+    })
     const pA = await prisma.provider.create({
-      data: { id: `${P}_pA3`, name: `${P} A3`, phone: '0400503001', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
+      data: { id: `${P}_pA3`, name: `${P} A3`, phone: '0400503001', hourlyRate: 60, subscriptionTier: 'PRO', approvalStatus: 'APPROVED', businessId: bizA.id, industry: 'driving' },
     })
     const pB = await prisma.provider.create({
-      data: { id: `${P}_pB3`, name: `${P} B3`, phone: '0400503002', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
+      data: { id: `${P}_pB3`, name: `${P} B3`, phone: '0400503002', hourlyRate: 60, subscriptionTier: 'PRO', approvalStatus: 'APPROVED', businessId: bizB.id, industry: 'driving' },
     })
     const number = await prisma.twilioPhoneNumber.create({
       data: { phoneNumber: '+61400503001', sid: `${P}_n3`, areaCode: '04', status: 'AVAILABLE' },
