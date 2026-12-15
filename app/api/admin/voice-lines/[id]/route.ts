@@ -23,6 +23,27 @@ const actionSchema = z.object({
  * PATCH /api/admin/voice-lines/:id
  * Perform an action on a specific number: assign | release | suspend | reactivate
  *
+ * Auth: requireAdmin() — intentionally broader than AI_RECEPTIONIST_MANAGE.
+ *
+ * Policy rationale (confirmed Phase 1 review):
+ *   This is a voice-line POOL management endpoint, not a subscription entitlement
+ *   endpoint. Pool operations (assign, release, suspend, reactivate) are
+ *   administrative overrides for exceptional cases — e.g. assigning a number to
+ *   a legacy PRO instructor who existed before auto-assignment was introduced.
+ *
+ *   Normal provider eligibility (PRO+ subscription) is enforced by the
+ *   subscription webhook (auto-assignment) and the AI Receptionist status display
+ *   (which shows CONFIGURED_NO_LINE or NO_CONFIG if the number is assigned but the
+ *   provider is not properly set up). Manual assignment does NOT grant or change
+ *   subscription entitlements.
+ *
+ *   All manual pool operations are audit-logged with actor, provider, action and
+ *   outcome. See writeAuditLogSafe() calls in the AI Receptionist routes.
+ *
+ * Do NOT change this to requirePermission(PERM.AI_RECEPTIONIST_MANAGE) without
+ * first separating pool management from receptionist management in the UI and
+ * permission model.
+ */
  * assign:     assign this number to an instructor (providerId required)
  * release:    return to available pool (removes from instructor)
  * suspend:    keep assigned but mark SUSPENDED (calls fall to general line)

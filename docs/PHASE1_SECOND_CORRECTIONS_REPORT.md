@@ -138,12 +138,13 @@ Run 3:  Test Files  6 passed (6)   Tests  67 passed (67)   Duration  1.75s
 
 ## Branch State
 
-**Latest commit:** `d3b6164bb`  
-**Commits ahead of main:** 10  
+**Latest commit:** `095b0ad67`  
+**Commits ahead of main:** 11  
 **Commits behind main:** 0  
 **Main branch:** Untouched throughout
 
 ```
+095b0ad67  docs: Reconcile test history — document verified 67/67 combined result and build success
 d3b6164bb  fix(phase1): Replace Jest routes test with Vitest — 24 cases, all passing
 ca4c9a102  fix(phase1): Third review — test isolation, concurrency retry, TS error
 003c0418f  docs: Phase 1 second corrections report with test evidence
@@ -155,3 +156,49 @@ e02d99d0e  fix(phase1): Independent review corrections - all 6 findings addresse
 e0246bf3b  feat(admin): Phase 1 - AI Receptionist admin tab
 f394fed68  fix(admin): Voice line manual assignment - update DrivingProviderProfile not Provider
 ```
+
+---
+
+## Review Outcome
+
+**Status: APPROVED FOR STAGING** (independent review, Phase 1 final review)
+
+---
+
+## Manual Assignment Override Policy — Confirmed
+
+The voice-line pool PATCH route (`app/api/admin/voice-lines/[id]/route.ts`) uses `requireAdmin()` rather than `requirePermission(PERM.AI_RECEPTIONIST_MANAGE)`. This is intentional.
+
+**Policy:**
+- Pool management (assign, release, suspend, reactivate) is an administrative override for exceptional cases, not a subscription entitlement check
+- Normal provider eligibility (PRO+ subscription) is enforced by the subscription webhook (auto-assignment) and the AI Receptionist status display
+- Manual assignment does not grant or change subscription entitlements
+- All pool operations are audit-logged with actor, provider, action, and outcome
+
+This policy is documented in a code comment on the route and may not be changed without separating pool management from receptionist management in the permission model.
+
+---
+
+## Staging Checklist
+
+Before production deployment:
+
+- [ ] Merge `feature/phase1-ai-receptionist-admin` into `main`
+- [ ] Deploy to staging environment
+- [ ] Assign a real Twilio number to a test provider via admin Voice Lines page
+- [ ] Verify number appears in AI Receptionist tab on instructor profile
+- [ ] Configure Business AI settings for the test provider
+- [ ] Confirm receptionistStatus transitions: NO_CONFIG → CONFIGURED_NO_LINE → ACTIVE
+- [ ] Test suspend: status changes to SUSPENDED, audit log entry created
+- [ ] Test reactivate: status returns to ACTIVE, audit log entry created
+- [ ] Confirm greeting script preview truncates at 120 chars in admin UI
+- [ ] Confirm full greeting script is NOT visible in network response
+- [ ] Verify non-driving provider (e.g. plumber) shows correct status with Business configured
+- [ ] Test as ADMIN without AI_RECEPTIONIST_VIEW: confirm 403 on GET endpoint
+- [ ] Test as ADMIN without AI_RECEPTIONIST_MANAGE: confirm 403 on suspend/reactivate
+
+---
+
+## Out of Scope
+
+The browser-receptionist Stage 1 security findings (public cancellation/rescheduling verification weakness) are separate work. Approval of this admin feature branch does not close those findings.
