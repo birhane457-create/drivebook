@@ -37,56 +37,65 @@ export async function GET(
 
   const providerId = params.id
 
-  // ── 1. Provider exists check ───────────────────────────────────────────────
-  const provider = await prisma.provider.findUnique({
-    where: { id: providerId },
-    select: {
-      id: true,
-      name: true,
-      subscriptionTier: true,
-      approvalStatus: true,
-      isActive: true,
-      industry: true,
-      businessId: true,
-      // TwilioPhoneNumber assigned to this provider
-      voiceLineRecord: {
-        select: {
-          id: true,
-          phoneNumber: true,
-          friendlyName: true,
-          status: true,
-          assignedAt: true,
-          assignedBy: true,
-        },
-      },
-      // Business and all receptionist-relevant sub-records
-      business: {
-        select: {
-          id: true,
-          name: true,
-          templateSlug: true,
-          isActive: true,
-          paymentModel: true,
-          aiConfig: {
-            select: {
-              greetingScript: true,
-              faq: true,
-              allowedActions: true,
-              openingHours: true,
-              personality: true,
-              updatedAt: true,
-            },
-          },
-          capabilities: {
-            select: {
-              aiReceptionist: true,
-              voiceLine: true,
-            },
+  // ── 1. Provider exists check with error handling ───────────────────────────
+  let provider
+  try {
+    provider = await prisma.provider.findUnique({
+      where: { id: providerId },
+      select: {
+        id: true,
+        name: true,
+        subscriptionTier: true,
+        approvalStatus: true,
+        isActive: true,
+        industry: true,
+        businessId: true,
+        // TwilioPhoneNumber assigned to this provider
+        voiceLineRecord: {
+          select: {
+            id: true,
+            phoneNumber: true,
+            friendlyName: true,
+            status: true,
+            assignedAt: true,
+            assignedBy: true,
           },
         },
+        // Business and all receptionist-relevant sub-records
+        business: {
+          select: {
+            id: true,
+            name: true,
+            templateSlug: true,
+            isActive: true,
+            paymentModel: true,
+            aiConfig: {
+              select: {
+                greetingScript: true,
+                faq: true,
+                allowedActions: true,
+                openingHours: true,
+                personality: true,
+                updatedAt: true,
+              },
+            },
+            capabilities: {
+              select: {
+                aiReceptionist: true,
+                voiceLine: true,
+              },
+            },
+          },
+        },
       },
-    },
-  })
+    })
+  } catch (dbError: any) {
+    console.error(`[AI Receptionist GET] Database error fetching Provider ${providerId}:`, dbError)
+    return NextResponse.json(
+      { error: 'Database error fetching provider', code: 'DB_ERROR' },
+      { status: 500 }
+    )
+  }
 
   if (!provider) {
     return NextResponse.json({ error: 'Provider not found' }, { status: 404 })

@@ -32,17 +32,6 @@ function fullActive(): ReceptionistStatusInput {
 // ── Status derivation ─────────────────────────────────────────────────────────
 
 describe('deriveReceptionistStatus', () => {
-  // 0. UNSUPPORTED
-  it('returns UNSUPPORTED when industry is not driving', () => {
-    expect(deriveReceptionistStatus({ ...fullActive(), industry: 'plumbing' }))
-      .toBe('UNSUPPORTED')
-  })
-
-  it('returns UNSUPPORTED for null industry', () => {
-    expect(deriveReceptionistStatus({ ...fullActive(), industry: null }))
-      .toBe('UNSUPPORTED')
-  })
-
   // 1. NO_BUSINESS
   it('returns NO_BUSINESS when businessIsActive is null', () => {
     expect(deriveReceptionistStatus({ ...fullActive(), businessIsActive: null }))
@@ -201,5 +190,36 @@ describe('deriveReceptionistStatus', () => {
       voiceLine: null,
     })
     expect(result).toBe('NO_CONFIG')
+  })
+  
+  // Multi-industry support — AI Receptionist works for all industries with Business
+  it('supports driving industry with full config', () => {
+    expect(deriveReceptionistStatus({ ...fullActive(), industry: 'driving' }))
+      .toBe('ACTIVE')
+  })
+  
+  it('supports plumbing industry with full config', () => {
+    expect(deriveReceptionistStatus({ ...fullActive(), industry: 'plumber' }))
+      .toBe('ACTIVE')
+  })
+  
+  it('supports beauty industry with full config', () => {
+    expect(deriveReceptionistStatus({ ...fullActive(), industry: 'beauty' }))
+      .toBe('ACTIVE')
+  })
+  
+  it('supports tax industry with full config', () => {
+    expect(deriveReceptionistStatus({ ...fullActive(), industry: 'tax' }))
+      .toBe('ACTIVE')
+  })
+  
+  it('supports other industry with full config', () => {
+    expect(deriveReceptionistStatus({ ...fullActive(), industry: 'other' }))
+      .toBe('ACTIVE')
+  })
+  
+  it('supports null industry if Business exists (industry is optional)', () => {
+    expect(deriveReceptionistStatus({ ...fullActive(), industry: null }))
+      .toBe('ACTIVE')
   })
 })

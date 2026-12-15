@@ -37,11 +37,21 @@ export async function POST(
   const providerId = params.id
   const actorId = session!.user!.id!
 
-  // ── Verify provider exists ─────────────────────────────────────────────────
-  const provider = await prisma.provider.findUnique({
-    where: { id: providerId },
-    select: { id: true, name: true },
-  })
+  // ── Verify provider exists with error handling ─────────────────────────────
+  let provider
+  try {
+    provider = await prisma.provider.findUnique({
+      where: { id: providerId },
+      select: { id: true, name: true },
+    })
+  } catch (dbError: any) {
+    console.error(`[Suspend Voice Line] Database error fetching Provider ${providerId}:`, dbError)
+    return NextResponse.json(
+      { error: 'Database error fetching provider', code: 'DB_ERROR' },
+      { status: 500 }
+    )
+  }
+  
   if (!provider) {
     return NextResponse.json({ error: 'Provider not found' }, { status: 404 })
   }

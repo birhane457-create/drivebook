@@ -14,11 +14,14 @@
  *                          cannot be verified from DB alone — callers should display
  *                          "Configured — operational health unverified" unless a live
  *                          health check is performed separately.
- *  7. UNSUPPORTED        — Provider type does not support AI Receptionist
- *                          (e.g. non-driving provider without a Business + aiConfig path).
+ *  7. UNSUPPORTED        — Reserved for future use. Currently all industries with a Business
+ *                          can use AI Receptionist if they have PRO+ tier.
  *
  * Missing BusinessCapabilities records are treated as all-false (not all-true).
  * This prevents a missing record from silently enabling a feature.
+ *
+ * AI Receptionist is a Business-level feature available to all industries
+ * (driving, plumbing, beauty, tax, other) via PRO+ subscription tiers.
  */
 
 export type ReceptionistStatus =
@@ -31,7 +34,7 @@ export type ReceptionistStatus =
   | 'UNSUPPORTED'
 
 export interface ReceptionistStatusInput {
-  /** Provider.industry — determines if provider type supports AI Receptionist */
+  /** Provider.industry — for display/logging only, not for feature gating */
   industry: string | null
   /** voiceLineStatus from DrivingProviderProfile — null if no profile exists */
   voiceLineStatus: string | null
@@ -58,9 +61,19 @@ export interface ReceptionistStatusInput {
  * This is a pure function — no DB calls, no side effects.
  * Tests must cover all branches.
  */
+/**
+ * Derive the receptionist status from a set of DB field values.
+ *
+ * This is a pure function — no DB calls, no side effects.
+ * Tests must cover all branches.
+ *
+ * AI Receptionist is a Business-level feature available to all industries
+ * (driving, plumbing, beauty, tax, other) via PRO+ subscription tiers.
+ * Industry field is used for display/logging only, not for feature gating.
+ */
 export function deriveReceptionistStatus(input: ReceptionistStatusInput): ReceptionistStatus {
   const {
-    industry,
+    industry, // used for logging/display only
     voiceLineStatus,
     voiceLine,
     businessIsActive,
@@ -69,14 +82,8 @@ export function deriveReceptionistStatus(input: ReceptionistStatusInput): Recept
     capabilityVoiceLine,
   } = input
 
-  // 0. Provider type must support AI Receptionist
-  //    Currently only driving-industry providers support this feature.
-  //    Check this FIRST so non-driving providers don't proceed through config checks.
-  if (industry !== 'driving') {
-    return 'UNSUPPORTED'
-  }
-
   // 1. No Business record at all
+  //    AI Receptionist requires a Business (multi-vertical support).
   if (businessIsActive === null) {
     return 'NO_BUSINESS'
   }
