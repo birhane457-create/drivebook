@@ -16,8 +16,8 @@ describe('PATCH /api/admin/voice-lines/:id — assign action', () => {
     // Setup: Provider with no DrivingProviderProfile yet
     const provider = await prisma.provider.create({
       data: {
-        name: 'Test Instructor',
-        phone: '0400000001',
+        name: 'Test Instructor VLA01',
+        phone: '0400000101',
         hourlyRate: 60,
         subscriptionTier: 'PRO',
       },
@@ -25,8 +25,8 @@ describe('PATCH /api/admin/voice-lines/:id — assign action', () => {
     
     const number = await prisma.twilioPhoneNumber.create({
       data: {
-        phoneNumber: '+61400111222',
-        sid: 'PN-test-sid-001',
+        phoneNumber: '+61400111001',
+        sid: 'PN-test-sid-vla01',
         areaCode: '04',
         status: 'AVAILABLE',
       },
@@ -64,8 +64,8 @@ describe('PATCH /api/admin/voice-lines/:id — assign action', () => {
       where: { providerId: provider.id },
     })
     expect(profile).toBeDefined()
-    expect(profile?.voiceLine).toBe('+61400111222')
-    expect(profile?.voiceLineSid).toBe('PN-test-sid-001')
+    expect(profile?.voiceLine).toBe('+61400111001')
+    expect(profile?.voiceLineSid).toBe('PN-test-sid-vla01')
     expect(profile?.voiceLineStatus).toBe('ACTIVE')
     
     // Verify: TwilioPhoneNumber is ASSIGNED
@@ -79,8 +79,8 @@ describe('PATCH /api/admin/voice-lines/:id — assign action', () => {
   it('VLA-02: prevents double assignment (provider already has a line)', async () => {
     const provider = await prisma.provider.create({
       data: {
-        name: 'Instructor With Line',
-        phone: '0400000002',
+        name: 'Instructor With Line VLA02',
+        phone: '0400000202',
         hourlyRate: 60,
         subscriptionTier: 'PRO',
       },
@@ -90,16 +90,16 @@ describe('PATCH /api/admin/voice-lines/:id — assign action', () => {
     await prisma.drivingProviderProfile.create({
       data: {
         providerId: provider.id,
-        voiceLine: '+61400999888',
-        voiceLineSid: 'PN-existing',
+        voiceLine: '+61400999002',
+        voiceLineSid: 'PN-existing-vla02',
         voiceLineStatus: 'ACTIVE',
       },
     })
     
     const number = await prisma.twilioPhoneNumber.create({
       data: {
-        phoneNumber: '+61400333444',
-        sid: 'PN-new-number',
+        phoneNumber: '+61400333002',
+        sid: 'PN-new-number-vla02',
         areaCode: '04',
         status: 'AVAILABLE',
       },
@@ -120,8 +120,8 @@ describe('PATCH /api/admin/voice-lines/:id — assign action', () => {
   it('VLA-03: handles provider with no existing DrivingProviderProfile', async () => {
     const provider = await prisma.provider.create({
       data: {
-        name: 'New Instructor',
-        phone: '0400000003',
+        name: 'New Instructor VLA03',
+        phone: '0400000303',
         hourlyRate: 60,
         subscriptionTier: 'PRO',
       },
@@ -135,8 +135,8 @@ describe('PATCH /api/admin/voice-lines/:id — assign action', () => {
     
     const number = await prisma.twilioPhoneNumber.create({
       data: {
-        phoneNumber: '+61400555666',
-        sid: 'PN-create-test',
+        phoneNumber: '+61400555003',
+        sid: 'PN-create-test-vla03',
         areaCode: '04',
         status: 'AVAILABLE',
       },
@@ -163,7 +163,7 @@ describe('PATCH /api/admin/voice-lines/:id — assign action', () => {
       where: { providerId: provider.id },
     })
     expect(after).toBeDefined()
-    expect(after?.voiceLine).toBe('+61400555666')
+    expect(after?.voiceLine).toBe('+61400555003')
     expect(after?.voiceLineStatus).toBe('ACTIVE')
   })
 })
