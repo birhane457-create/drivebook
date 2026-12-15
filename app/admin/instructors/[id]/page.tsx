@@ -5,7 +5,8 @@ import React, { useEffect, useState } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import AdminNav from '@/components/admin/AdminNav';
 import Link from 'next/link';
-import { RefreshCw, ShieldOff, Zap, Link2, Trash2, AlertTriangle, CheckCircle, Loader2, X } from 'lucide-react';
+import { RefreshCw, ShieldOff, Zap, Link2, Trash2, AlertTriangle, CheckCircle, Loader2, X, Phone, PhoneOff, Settings, ExternalLink } from 'lucide-react';
+import { RECEPTIONIST_STATUS_META, type ReceptionistStatus } from '@/lib/receptionist/status';
 
 interface InstructorData {
   id: string;
@@ -436,6 +437,274 @@ function SubscriptionTab({ providerId }: { providerId: string }) {
   );
 }
 
+// ── AI Receptionist Tab ───────────────────────────────────────────────────────
+// Fetches receptionist state from the read-only GET endpoint.
+// Status precedence and all derivations are server-side — this component
+// never calculates status from raw fields itself.
+function AIReceptionistTab({ providerId }: { providerId: string }) {
+  const [data, setData] = useState<any>(null)
+  const [loading, setLoading] = useState(true)
+  const [actionLoading, setActionLoading] = useState<string | null>(null)
+  const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+
+  const fetchData = async () => {
+    setLoading(true)
+    try {
+      const r = await fetch(`/api/admin/instructors/${providerId}/ai-receptionist`)
+      if (r.ok) setData(await r.json())
+      else setData(null)
+    } catch { setData(null) }
+    finally { setLoading(false) }
+  }
+
+  useEffect(() => { fetchData() }, [providerId])
+
+  const doAction = async (action: 'suspend-line' | 'reactivate-line') => {
+    setActionLoading(action)
+    setMsg(null)
+    try {
+      const r = await fetch(
+        `/api/admin/instructors/${providerId}/ai-receptionist/${action}`,
+        { method: 'POST' }
+      )
+      const d = await r.json()
+      if (r.ok) {
+        setMsg({ type: 'ok', text: d.voiceLineStatus === 'SUSPENDED' ? 'Voice line suspended.' : 'Voice line reactivated.' })
+        await fetchData()
+      } else {
+        setMsg({ type: 'err', text: d.error || 'Action failed.' })
+      }
+    } catch { setMsg({ type: 'err', text: 'Network error.' }) }
+    finally { setActionLoading(null) }
+  }
+
+  if (loading) return (
+    <div className="flex items-center gap-2 py-8 text-muted-foreground">
+      <Loader2 className="w-4 h-4 animate-spin" /> Loading receptionist status…
+    </div>
+  )
+
+  if (!data) return (
+    <div className="py-6 text-destructive">Failed to load receptionist data.</div>
+  )
+
+  const status: ReceptionistStatus = data.receptionistStatus
+  const meta = RECEPTIONIST_STATUS_META[status]
+  const colourMap = {
+    green: 'bg-emerald-900/30 border-emerald-700/50 text-emerald-300',
+    yellow: 'bg-amber-900/20 border-amber-700/50 text-amber-300',
+    red: 'bg-red-900/20 border-red-700/50 text-destructive',
+    grey: 'bg-secondary/50 border-border text-muted-foreground',
+    orange: 'bg-orange-900/20 border-orange-700/50 text-orange-300',
+  }
+
+  return (
+    <div className="space-y-5">
+      {msg && (
+        <div className={`flex items-center gap-2 px-4 py-3 rounded-lg text-sm border ${
+          msg.type === 'ok'
+            ? 'bg-green-900/30 border-green-700 text-emerald-400'
+            : 'bg-red-900/30 border-red-700 text-destructive'
+        }`}>
+          {msg.type === 'ok' ? <CheckCircle className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />}
+          {msg.text}
+          <button onClick={() => setMsg(null)} className="ml-auto"><X className="w-3.5 h-3.5" /></button>
+        </div>
+      )}
+
+      {/* Status banner */}
+      <div className={`rounded-xl border px-4 py-3 ${colourMap[meta.colour]}`}>
+        <p className="text-sm font-semibold mb-0.5">{meta.label}</p>
+        <p className="text-xs opacity-80">{meta.description}</p>
+        {status === 'ACTIVE' && (
+          <p className="text-xs mt-1 opacity-70 italic">
+            Operational health (Vapi/webhook liveness) cannot be verified from database records alone.
+          </p>
+        )}
+      </div>
+
+      {/* Voice line */}
+      <div className="bg-secondary rounded-xl border border-border p-4">
+        <p className="text-xs text-muted-foreground uppercase tracking-wide mb-3 font-semibold">Voice Line</p>
+        <div className="space-y-2 text-sm">
+          <div className="flex justify-between">
+            <span className="text-muted-foreground">Status</span>
+            <span className={`font-semibold ${
+              data.voiceLineStatus === 'ACTIVE' ? 'text-emerald-400' :
+              data.voiceLineStatus === 'SUSPENDED' ? 'text-destructive' : 'text-muted-foreground'
+            }`}>{data.voiceLineStatus || 'NONE'}</span>
+          </div>
+          {data.assignedNumber ? (
+            <>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Number</span>
+                <span className="text-foreground font-mono">{data.assignedNumber.phoneNumber}</span>
+              </div>
+              {data.assignedNumber.friendlyName && (
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Label</span>
+                  <span className="text-foreground">{data.assignedNumber.friendlyName}</span>
+                </div>
+              )}
+              {data.assignedNumber.assignedAt && (
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Assigned</span>
+                  <span className="text-foreground">{new Date(data.assignedNumber.assignedAt).toLocaleDateString('en-AU')}</span>
+                </div>
+              )}
+            </>
+          ) : (
+            <p className="text-muted-foreground/60 text-xs">No number assigned from pool.</p>
+          )}
+          <div className="pt-1">
+            <Link
+              href="/admin/voice-lines"
+              className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+            >
+              <ExternalLink className="w-3 h-3" /> Manage Voice Lines pool
+            </Link>
+          </div>
+        </div>
+      </div>
+
+      {/* Business */}
+      <div className="bg-secondary rounded-xl border border-border p-4">
+        <p className="text-xs text-muted-foreground uppercase tracking-wide mb-3 font-semibold">Business</p>
+        {data.business ? (
+          <div className="space-y-2 text-sm">
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Name</span>
+              <span className="text-foreground">{data.business.name}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Template</span>
+              <span className="text-foreground">{data.business.templateSlug || '—'}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Active</span>
+              <span className={data.business.isActive ? 'text-emerald-400' : 'text-destructive'}>
+                {data.business.isActive ? 'Yes' : 'No'}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Payment model</span>
+              <span className="text-foreground">{data.business.paymentModel}</span>
+            </div>
+          </div>
+        ) : (
+          <p className="text-muted-foreground/60 text-sm">No Business record linked to this provider.</p>
+        )}
+      </div>
+
+      {/* AI Configuration */}
+      <div className="bg-secondary rounded-xl border border-border p-4">
+        <p className="text-xs text-muted-foreground uppercase tracking-wide mb-3 font-semibold">AI Configuration</p>
+        {data.aiConfig ? (
+          <div className="space-y-2 text-sm">
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Greeting</span>
+              <span className={data.aiConfig.hasGreetingScript ? 'text-emerald-400' : 'text-amber-400'}>
+                {data.aiConfig.hasGreetingScript ? 'Set' : 'Not set'}
+              </span>
+            </div>
+            {data.aiConfig.greetingScriptPreview && (
+              <p className="text-xs text-muted-foreground/70 italic border-l-2 border-border pl-2">
+                "{data.aiConfig.greetingScriptPreview}"
+              </p>
+            )}
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">FAQs</span>
+              <span className="text-foreground">{data.aiConfig.faqCount} item{data.aiConfig.faqCount !== 1 ? 's' : ''}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Opening hours</span>
+              <span className="text-foreground">{data.aiConfig.openingHours}</span>
+            </div>
+            <div className="flex flex-wrap gap-1 pt-1">
+              {Array.isArray(data.aiConfig.allowedActions) && data.aiConfig.allowedActions.map((a: string) => (
+                <span key={a} className="text-xs px-2 py-0.5 rounded-full bg-primary/10 text-primary font-medium">{a}</span>
+              ))}
+            </div>
+            {data.aiConfig.lastUpdated && (
+              <p className="text-xs text-muted-foreground/60">
+                Last updated: {new Date(data.aiConfig.lastUpdated).toLocaleDateString('en-AU')}
+              </p>
+            )}
+          </div>
+        ) : (
+          <p className="text-muted-foreground/60 text-sm">No AI configuration. Provider must complete Business Setup.</p>
+        )}
+      </div>
+
+      {/* Capabilities */}
+      <div className="bg-secondary rounded-xl border border-border p-4">
+        <p className="text-xs text-muted-foreground uppercase tracking-wide mb-3 font-semibold">Capabilities</p>
+        {data.capabilities ? (
+          <div className="space-y-2 text-sm">
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">AI Receptionist</span>
+              <span className={data.capabilities.aiReceptionist ? 'text-emerald-400' : 'text-muted-foreground'}>
+                {data.capabilities.aiReceptionist ? 'Enabled' : 'Disabled'}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Voice Line</span>
+              <span className={data.capabilities.voiceLine ? 'text-emerald-400' : 'text-muted-foreground'}>
+                {data.capabilities.voiceLine ? 'Enabled' : 'Disabled'}
+              </span>
+            </div>
+          </div>
+        ) : (
+          <p className="text-muted-foreground/60 text-sm">No capabilities record — treated as all disabled.</p>
+        )}
+      </div>
+
+      {/* Admin actions */}
+      <div className="bg-secondary rounded-xl border border-border p-4">
+        <p className="text-xs text-muted-foreground uppercase tracking-wide mb-3 font-semibold">Administration</p>
+        <div className="flex flex-wrap gap-2">
+          {data.voiceLineStatus === 'ACTIVE' && (
+            <button
+              onClick={() => doAction('suspend-line')}
+              disabled={!!actionLoading}
+              className="flex items-center gap-1.5 px-3 py-2 bg-amber-600 hover:bg-amber-700 text-foreground text-xs rounded-lg disabled:opacity-40"
+            >
+              {actionLoading === 'suspend-line' ? <Loader2 className="w-3 h-3 animate-spin" /> : <PhoneOff className="w-3 h-3" />}
+              Suspend voice line
+            </button>
+          )}
+          {data.voiceLineStatus === 'SUSPENDED' && (
+            <button
+              onClick={() => doAction('reactivate-line')}
+              disabled={!!actionLoading}
+              className="flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-foreground text-xs rounded-lg disabled:opacity-40"
+            >
+              {actionLoading === 'reactivate-line' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Phone className="w-3 h-3" />}
+              Reactivate voice line
+            </button>
+          )}
+          <Link
+            href="/admin/voice-lines"
+            className="flex items-center gap-1.5 px-3 py-2 bg-secondary/70 hover:bg-secondary text-foreground text-xs rounded-lg border border-border"
+          >
+            <Settings className="w-3 h-3" /> Voice Lines pool
+          </Link>
+        </div>
+        {data.eligibleForLine && !data.voiceLine && (
+          <p className="text-xs text-amber-400 mt-2">
+            Provider is eligible for a dedicated line ({data.subscriptionTier}). Assign from Voice Lines.
+          </p>
+        )}
+        {!data.eligibleForLine && (
+          <p className="text-xs text-muted-foreground/60 mt-2">
+            Dedicated line requires PRO, STUDIO or PREMIUM subscription.
+          </p>
+        )}
+      </div>
+    </div>
+  )
+}
+
 // ── Admin Documents Tab ───────────────────────────────────────────────────────
 // All document views go through the signed URL API — raw Cloudinary URLs are never
 // rendered in the browser. Each "View" button fetches a 5-min signed URL on demand.
@@ -523,7 +792,7 @@ export default function AdminInstructorProfilePage() {
   
   const [instructor, setInstructor] = useState<InstructorData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'overview' | 'subscription' | 'bookings' | 'documents'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'subscription' | 'bookings' | 'documents' | 'receptionist'>('overview');
   const [nudgeLoading, setNudgeLoading] = useState(false);
   const [nudgeResult, setNudgeResult] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -744,6 +1013,16 @@ export default function AdminInstructorProfilePage() {
                 }`}
               >
                 Documents
+              </button>
+              <button
+                onClick={() => setActiveTab('receptionist')}
+                className={`px-6 py-3 text-sm font-medium border-b-2 ${
+                  activeTab === 'receptionist'
+                    ? 'border-blue-500 text-primary'
+                    : 'border-transparent text-muted-foreground hover:text-foreground hover:border-border'
+                }`}
+              >
+                AI Receptionist
               </button>
             </nav>
           </div>
@@ -1112,6 +1391,10 @@ export default function AdminInstructorProfilePage() {
             {/* Documents Tab */}
             {activeTab === 'documents' && (
               <AdminDocumentsTab providerId={instructor.id} instructor={instructor} licenseStatus={licenseStatus} insuranceStatus={insuranceStatus} policeStatus={policeStatus} wwcStatus={wwcStatus} />
+            )}
+            {/* AI Receptionist Tab */}
+            {activeTab === 'receptionist' && (
+              <AIReceptionistTab providerId={instructor.id} />
             )}
           </div>
         </div>

@@ -251,9 +251,14 @@ export default function VoiceLinesAdminPage() {
                   <td className="px-4 py-3">
                     {num.provider ? (
                       <div>
-                        <div className="text-foreground">{(num.provider ?? num.provider).name}</div>
+                        <a
+                          href={`/admin/instructors/${num.provider.id}`}
+                          className="text-foreground hover:text-primary hover:underline font-medium"
+                        >
+                          {num.provider.name}
+                        </a>
                         <div className="text-xs text-muted-foreground/60">
-                          {(num.provider ?? num.provider).subscriptionTier} · {(num.provider ?? num.provider).voiceLineStatus}
+                          {num.provider.subscriptionTier} · {num.provider.voiceLineStatus}
                         </div>
                         {num.assignedAt && (
                           <div className="text-xs text-muted-foreground">{new Date(num.assignedAt).toLocaleDateString('en-AU')}</div>
