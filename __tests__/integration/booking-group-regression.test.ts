@@ -53,6 +53,8 @@ if (['jflrqxigfiiqednfacuf'].some(h => url.includes(h))) {
 }
 
 const TEST_PREFIX = `sch_reg_${Date.now()}`
+const dateOffset = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+const TEST_BOOKING_DATE = dateOffset(14)
 
 // ── Test state ─────────────────────────────────────────────────────────────────
 let testProviderId: string
@@ -72,7 +74,7 @@ function bookNowRequest(idemKey: string, overrides: Record<string, unknown> = {}
     accountHolderEmail: testEmail,
     accountHolderPhone: '0400000001',
     scheduledBookings: [{
-      date: '2027-08-10',
+      date: TEST_BOOKING_DATE,
       time: '10:00',
       duration: 60,
       pickupLocation: '',
@@ -133,6 +135,15 @@ beforeAll(async () => {
       isActive: true,
       subscriptionTier: 'PRO',
       subscriptionStatus: 'ACTIVE',
+      acceptingBookings: true,
+      timezone: 'Australia/Perth',
+      state: 'WA',
+      minAdvanceHours: 0,
+      allowedDurations: [60],
+      workingHours: Object.fromEntries(
+        ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
+          .map(day => [day, [{ start: '08:00', end: '18:00' }]])
+      ),
     },
   })
   testProviderId = provider.id
@@ -410,7 +421,7 @@ describe('PH5-SCH-37: Replay scope', () => {
     // Same provider+hours+packageType+bookingType, different date
     const r2 = await sendBooking(
       bookNowRequest(idemKey, {
-        scheduledBookings: [{ date: '2027-09-15', time: '10:00', duration: 60, pickupLocation: '', notes: '' }],
+        scheduledBookings: [{ date: dateOffset(15), time: '10:00', duration: 60, pickupLocation: '', notes: '' }],
       }),
       idemKey
     )
@@ -432,7 +443,7 @@ describe('PH5-SCH-37: Replay scope', () => {
     // Same date, different time
     const r2 = await sendBooking(
       bookNowRequest(idemKey, {
-        scheduledBookings: [{ date: '2027-08-10', time: '14:00', duration: 60, pickupLocation: '', notes: '' }],
+        scheduledBookings: [{ date: TEST_BOOKING_DATE, time: '14:00', duration: 60, pickupLocation: '', notes: '' }],
       }),
       idemKey
     )
@@ -448,12 +459,12 @@ describe('PH5-SCH-37: Replay scope', () => {
     await cleanupByIdemKey(idemKey)
 
     const r1 = await sendBooking(bookNowRequest(idemKey, {
-      scheduledBookings: [{ date: '2027-08-10', time: '10:00', duration: 60, pickupLocation: '1 Main St Perth', notes: '' }],
+      scheduledBookings: [{ date: TEST_BOOKING_DATE, time: '10:00', duration: 60, pickupLocation: '1 Main St Perth', notes: '' }],
     }), idemKey)
     expect(r1.status).toBe(201)
 
     const r2 = await sendBooking(bookNowRequest(idemKey, {
-      scheduledBookings: [{ date: '2027-08-10', time: '10:00', duration: 60, pickupLocation: '5 Other St Perth', notes: '' }],
+      scheduledBookings: [{ date: TEST_BOOKING_DATE, time: '10:00', duration: 60, pickupLocation: '5 Other St Perth', notes: '' }],
     }), idemKey)
     expect(r2.status).toBe(409)
     console.log('R14: Changed pickup location correctly rejected with 409 — PASS')
