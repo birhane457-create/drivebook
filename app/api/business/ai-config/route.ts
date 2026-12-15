@@ -31,8 +31,18 @@ export async function GET(req: NextRequest) {
     if (!session?.user?.providerId) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
-    const bizId = `biz_${session!.user!.providerId}`
-    const config = await (prisma as any).businessAIConfig.findUnique({ where: { businessId: bizId } })
+
+    const provider = await prisma.provider.findUnique({
+      where: { id: session!.user!.providerId },
+      select: { businessId: true },
+    })
+    if (!provider?.businessId) {
+      return NextResponse.json({})
+    }
+
+    const config = await (prisma as any).businessAIConfig.findUnique({
+      where: { businessId: provider.businessId },
+    })
     return NextResponse.json(config ?? {})
   } catch (err) {
     console.error('[GET /api/business/ai-config]', err)
@@ -48,16 +58,22 @@ export async function PUT(req: NextRequest) {
     }
 
     // Check subscription — AI receptionist requires PRO+
-    const instructor = await prisma.provider.findUnique({
+    const provider = await prisma.provider.findUnique({
       where: { id: session!.user!.providerId },
-      select: { subscriptionTier: true },
+      select: { subscriptionTier: true, businessId: true },
     })
-    const tier = instructor?.subscriptionTier ?? 'BASIC'
+    const tier = provider?.subscriptionTier ?? 'BASIC'
     if (!['PRO', 'STUDIO', 'PREMIUM'].includes(tier)) {
       return NextResponse.json({
         error: 'AI receptionist configuration requires a Pro subscription or higher.',
         upgrade: true,
       }, { status: 403 })
+    }
+
+    if (!provider?.businessId) {
+      return NextResponse.json({
+        error: 'No Business record found. Complete Business Setup first.',
+      }, { status: 400 })
     }
 
     const body = await req.json()
@@ -66,7 +82,7 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ error: 'Validation failed', details: parsed.error.flatten() }, { status: 400 })
     }
 
-    const bizId = `biz_${session!.user!.providerId}`
+    const bizId = provider.businessId
     const config = await (prisma as any).businessAIConfig.upsert({
       where: { businessId: bizId },
       create: { businessId: bizId, ...parsed.data },
