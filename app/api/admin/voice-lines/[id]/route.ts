@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { z } from 'zod'
-import { assignVoiceLine, releaseVoiceLine, suspendVoiceLine, reactivateVoiceLine } from '@/lib/services/voice-line-service'
+import { assignSpecificVoiceLine, releaseVoiceLine, suspendVoiceLine, reactivateVoiceLine } from '@/lib/services/voice-line-service'
 
 export const dynamic = 'force-dynamic'
 
@@ -54,61 +54,11 @@ export async function PATCH(
         if (!providerId) {
           return NextResponse.json({ error: 'providerId is required for assign' }, { status: 400 })
         }
-        if (number.status !== 'AVAILABLE') {
-          return NextResponse.json(
-            { error: `Number is ${number.status} — release it first before reassigning.` },
-            { status: 409 }
-          )
-        }
         
-        // Check provider exists
-        const provider = await prisma.provider.findUnique({
-          where: { id: providerId },
-          select: { id: true, name: true },
+        // Use the service — all validation and concurrency safety handled there
+        await assignSpecificVoiceLine(numberId, providerId, {
+          adminUserId: session!.user.id,
         })
-        if (!provider) {
-          return NextResponse.json({ error: 'Provider not found' }, { status: 404 })
-        }
-        
-        // Check if provider already has a line
-        const profile = await prisma.drivingProviderProfile.findUnique({
-          where: { providerId },
-          select: { voiceLine: true },
-        })
-        if (profile?.voiceLine) {
-          return NextResponse.json(
-            { error: `${provider.name} already has a voice line: ${profile.voiceLine}. Release it first.` },
-            { status: 409 }
-          )
-        }
-        
-        // Manual assignment: update TwilioPhoneNumber + DrivingProviderProfile
-        const now = new Date()
-        await prisma.$transaction([
-          prisma.twilioPhoneNumber.update({
-            where: { id: numberId },
-            data: {
-              status: 'ASSIGNED',
-              assignedTo: providerId,
-              assignedAt: now,
-              assignedBy: session!.user.id,
-            },
-          }),
-          prisma.drivingProviderProfile.upsert({
-            where: { providerId },
-            update: {
-              voiceLine: number.phoneNumber,
-              voiceLineSid: number.sid,
-              voiceLineStatus: 'ACTIVE',
-            },
-            create: {
-              providerId,
-              voiceLine: number.phoneNumber,
-              voiceLineSid: number.sid,
-              voiceLineStatus: 'ACTIVE',
-            },
-          }),
-        ])
         break
       }
 

@@ -84,7 +84,8 @@ export async function assignVoiceLine(
 
   const now = new Date()
 
-  await Promise.all([
+  // Use $transaction to ensure atomicity and prevent race conditions
+  await prisma.$transaction([
     prisma.twilioPhoneNumber.update({
       where: { id: number.id },
       data: {
@@ -94,14 +95,122 @@ export async function assignVoiceLine(
         assignedBy: options.adminUserId ?? null,
       },
     }),
-    setVoiceProfile(providerId, {
-      voiceLine: number.phoneNumber,
-      voiceLineSid: number.sid,
-      voiceLineStatus: 'ACTIVE',
+    prisma.drivingProviderProfile.upsert({
+      where: { providerId },
+      update: {
+        voiceLine: number.phoneNumber,
+        voiceLineSid: number.sid,
+        voiceLineStatus: 'ACTIVE',
+      },
+      create: {
+        providerId,
+        voiceLine: number.phoneNumber,
+        voiceLineSid: number.sid,
+        voiceLineStatus: 'ACTIVE',
+      },
     }),
   ])
 
   return { phoneNumber: number.phoneNumber, sid: number.sid, friendlyName: number.friendlyName }
+}
+
+/**
+ * Assign a SPECIFIC voice line number to a provider (manual admin assignment).
+ *
+ * Differs from assignVoiceLine() in that the caller specifies which number to assign.
+ * Used by the Voice Lines admin panel when manually assigning a specific number.
+ *
+ * Concurrency safety:
+ * - All validation and updates occur inside a single serializable transaction
+ * - Re-checks number.status and provider.voiceLine inside the transaction
+ * - Prevents race conditions where two admins assign the same number simultaneously
+ *
+ * @throws Error if number is not AVAILABLE, provider not found, or provider already has a line
+ */
+export async function assignSpecificVoiceLine(
+  numberId: string,
+  providerId: string,
+  options: { adminUserId?: string } = {}
+): Promise<{ phoneNumber: string; sid: string; friendlyName: string | null }> {
+  // Perform assignment inside a serializable transaction to prevent race conditions
+  const result = await prisma.$transaction(
+    async (tx) => {
+      // Re-fetch number inside transaction to ensure it's still AVAILABLE
+      const number = await tx.twilioPhoneNumber.findUnique({
+        where: { id: numberId },
+      })
+
+      if (!number) {
+        throw new Error('Number not found')
+      }
+
+      if (number.status !== 'AVAILABLE') {
+        throw new Error(`Number is ${number.status} — release it first before reassigning.`)
+      }
+
+      // Re-check provider exists
+      const provider = await tx.provider.findUnique({
+        where: { id: providerId },
+        select: { id: true, name: true },
+      })
+
+      if (!provider) {
+        throw new Error('Provider not found')
+      }
+
+      // Re-check provider doesn't already have a line (inside transaction)
+      const profile = await tx.drivingProviderProfile.findUnique({
+        where: { providerId },
+        select: { voiceLine: true },
+      })
+
+      if (profile?.voiceLine) {
+        throw new Error(
+          `${provider.name} already has a voice line: ${profile.voiceLine}. Release it first.`
+        )
+      }
+
+      const now = new Date()
+
+      // Update TwilioPhoneNumber
+      await tx.twilioPhoneNumber.update({
+        where: { id: numberId },
+        data: {
+          status: 'ASSIGNED',
+          assignedTo: providerId,
+          assignedAt: now,
+          assignedBy: options.adminUserId ?? null,
+        },
+      })
+
+      // Upsert DrivingProviderProfile
+      await tx.drivingProviderProfile.upsert({
+        where: { providerId },
+        update: {
+          voiceLine: number.phoneNumber,
+          voiceLineSid: number.sid,
+          voiceLineStatus: 'ACTIVE',
+        },
+        create: {
+          providerId,
+          voiceLine: number.phoneNumber,
+          voiceLineSid: number.sid,
+          voiceLineStatus: 'ACTIVE',
+        },
+      })
+
+      return {
+        phoneNumber: number.phoneNumber,
+        sid: number.sid,
+        friendlyName: number.friendlyName,
+      }
+    },
+    {
+      isolationLevel: 'Serializable', // Prevents concurrent assignment race conditions
+    }
+  )
+
+  return result
 }
 
 export async function releaseVoiceLine(

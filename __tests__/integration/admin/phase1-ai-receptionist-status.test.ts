@@ -19,6 +19,7 @@ import {
 
 function fullActive(): ReceptionistStatusInput {
   return {
+    industry: 'driving',
     voiceLineStatus: 'ACTIVE',
     voiceLine: '+61894001234',
     businessIsActive: true,
@@ -31,6 +32,17 @@ function fullActive(): ReceptionistStatusInput {
 // ── Status derivation ─────────────────────────────────────────────────────────
 
 describe('deriveReceptionistStatus', () => {
+  // 0. UNSUPPORTED
+  it('returns UNSUPPORTED when industry is not driving', () => {
+    expect(deriveReceptionistStatus({ ...fullActive(), industry: 'plumbing' }))
+      .toBe('UNSUPPORTED')
+  })
+
+  it('returns UNSUPPORTED for null industry', () => {
+    expect(deriveReceptionistStatus({ ...fullActive(), industry: null }))
+      .toBe('UNSUPPORTED')
+  })
+
   // 1. NO_BUSINESS
   it('returns NO_BUSINESS when businessIsActive is null', () => {
     expect(deriveReceptionistStatus({ ...fullActive(), businessIsActive: null }))
@@ -40,6 +52,7 @@ describe('deriveReceptionistStatus', () => {
   it('returns NO_BUSINESS even when line is ACTIVE if no business', () => {
     expect(
       deriveReceptionistStatus({
+        industry: 'driving',
         voiceLineStatus: 'ACTIVE',
         voiceLine: '+61894001234',
         businessIsActive: null,

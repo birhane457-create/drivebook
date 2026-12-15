@@ -31,6 +31,8 @@ export type ReceptionistStatus =
   | 'UNSUPPORTED'
 
 export interface ReceptionistStatusInput {
+  /** Provider.industry — determines if provider type supports AI Receptionist */
+  industry: string | null
   /** voiceLineStatus from DrivingProviderProfile — null if no profile exists */
   voiceLineStatus: string | null
   /** voiceLine (phone number string) from DrivingProviderProfile — null if no profile */
@@ -58,6 +60,7 @@ export interface ReceptionistStatusInput {
  */
 export function deriveReceptionistStatus(input: ReceptionistStatusInput): ReceptionistStatus {
   const {
+    industry,
     voiceLineStatus,
     voiceLine,
     businessIsActive,
@@ -65,6 +68,13 @@ export function deriveReceptionistStatus(input: ReceptionistStatusInput): Recept
     capabilityAIReceptionist,
     capabilityVoiceLine,
   } = input
+
+  // 0. Provider type must support AI Receptionist
+  //    Currently only driving-industry providers support this feature.
+  //    Check this FIRST so non-driving providers don't proceed through config checks.
+  if (industry !== 'driving') {
+    return 'UNSUPPORTED'
+  }
 
   // 1. No Business record at all
   if (businessIsActive === null) {

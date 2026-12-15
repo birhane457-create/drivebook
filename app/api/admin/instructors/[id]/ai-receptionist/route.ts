@@ -93,18 +93,30 @@ export async function GET(
   }
 
   // ── 2. Driving profile — voice line fields live here ───────────────────────
-  // Not every provider has a DrivingProviderProfile. Treat absence as no line.
-  const drivingProfile = await (prisma as any).drivingProviderProfile.findUnique({
-    where: { providerId },
-    select: {
-      voiceLine: true,
-      voiceLineStatus: true,
-      voiceLineSid: true,
-    },
-  }).catch(() => null)
+  // Not every provider has a DrivingProviderProfile. Distinguish:
+  // - Profile genuinely absent (null) → treat as no line
+  // - Database query failure → return 500
+  let drivingProfile: { voiceLine: string | null; voiceLineStatus: string; voiceLineSid: string | null } | null = null
+  try {
+    drivingProfile = await (prisma as any).drivingProviderProfile.findUnique({
+      where: { providerId },
+      select: {
+        voiceLine: true,
+        voiceLineStatus: true,
+        voiceLineSid: true,
+      },
+    })
+  } catch (dbError: any) {
+    console.error(`[AI Receptionist GET] Database error fetching DrivingProviderProfile for provider ${providerId}:`, dbError)
+    return NextResponse.json(
+      { error: 'Database error fetching provider profile', code: 'DB_ERROR' },
+      { status: 500 }
+    )
+  }
 
   // ── 3. Derive status (pure, no DB calls) ───────────────────────────────────
   const statusInput: ReceptionistStatusInput = {
+    industry: provider.industry ?? null,
     voiceLineStatus: drivingProfile?.voiceLineStatus ?? null,
     voiceLine: drivingProfile?.voiceLine ?? null,
     businessIsActive: provider.business?.isActive ?? null,

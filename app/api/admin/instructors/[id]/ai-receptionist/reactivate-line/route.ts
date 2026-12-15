@@ -84,10 +84,22 @@ export async function POST(
   }
 
   // ── Check DrivingProviderProfile ──────────────────────────────────────────
-  const drivingProfile = await (prisma as any).drivingProviderProfile.findUnique({
-    where: { providerId },
-    select: { voiceLine: true, voiceLineStatus: true },
-  }).catch(() => null)
+  // Not every provider has a DrivingProviderProfile. Distinguish:
+  // - Profile genuinely absent → return 400 (no line to reactivate)
+  // - Database query failure → return 500
+  let drivingProfile: { voiceLine: string | null; voiceLineStatus: string } | null = null
+  try {
+    drivingProfile = await (prisma as any).drivingProviderProfile.findUnique({
+      where: { providerId },
+      select: { voiceLine: true, voiceLineStatus: true },
+    })
+  } catch (dbError: any) {
+    console.error(`[Reactivate Voice Line] Database error fetching DrivingProviderProfile for provider ${providerId}:`, dbError)
+    return NextResponse.json(
+      { error: 'Database error fetching provider profile', code: 'DB_ERROR' },
+      { status: 500 }
+    )
+  }
 
   // Precondition 1: must have an assigned line
   if (!drivingProfile?.voiceLine) {
