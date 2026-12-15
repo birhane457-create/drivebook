@@ -45,7 +45,7 @@ export async function POST(
   let provider
   try {
     provider = await prisma.provider.findUnique({
-      where: { providerId },
+      where: { id: providerId },
       select: {
         id: true,
         name: true,

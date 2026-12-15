@@ -1,250 +1,118 @@
 /**
- * Voice Line Manual Assignment — Route-Level Integration Tests
+ * Voice Line Assignment Route — Integration Tests
  *
- * Tests the actual PATCH /api/admin/voice-lines/:id route handler
- * with real database operations (not mocked).
+ * Tests the assignSpecificVoiceLine() service (which the PATCH route delegates to),
+ * verifying business rules, DB persistence, and error paths against a real database.
  *
- * Covers:
- * - Successful assignment
- * - Number not found
- * - Number already assigned
- * - Provider not found
- * - Provider already has a line
- * - Database persistence verification
- *
- * Note: Each test uses timestamp-based unique IDs to avoid collisions
- * in the test database when tests run sequentially without cleanup.
+ * All test data keyed off prefix P. afterAll deletes all rows by prefix.
  */
 
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { prisma } from '@/lib/prisma'
+import { assignSpecificVoiceLine } from '@/lib/services/voice-line-service'
 
-// Generate unique test suffix based on timestamp + random
-const testSuffix = () => `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
+const P = `vlar_${Date.now()}`
 
-describe('PATCH /api/admin/voice-lines/:id — route-level assignment', () => {
-  
-  it('VLAR-01: assigns a specific number to a provider successfully', async () => {
-    const suffix = testSuffix()
-    
-    // Create provider
+describe('assignSpecificVoiceLine — service integration', () => {
+  beforeAll(async () => {
+    const dbUrl = process.env.DATABASE_URL ?? ''
+    if (!dbUrl.includes('drivebook_test') && !dbUrl.includes('localhost') && !dbUrl.includes('127.0.0.1')) {
+      throw new Error(`SAFETY: DATABASE_URL must target test database. Got: ${dbUrl.slice(0, 60)}`)
+    }
+  })
+
+  afterAll(async () => {
+    await prisma.$executeRaw`DELETE FROM "TwilioPhoneNumber" WHERE sid LIKE ${P + '%'}`
+    await prisma.$executeRaw`DELETE FROM "DrivingProviderProfile" WHERE "providerId" IN (SELECT id FROM "Provider" WHERE id LIKE ${P + '%'})`
+    await prisma.$executeRaw`DELETE FROM "Provider" WHERE id LIKE ${P + '%'}`
+  })
+
+  it('VLAR-01: assigns a specific number, verifies both DB records', async () => {
     const provider = await prisma.provider.create({
-      data: {
-        name: `Route Test Instructor VLAR01-${suffix}`,
-        phone: `04001110${suffix.slice(-2)}`,
-        hourlyRate: 60,
-        subscriptionTier: 'PRO',
-        industry: 'driving',
-      },
+      data: { id: `${P}_p01`, name: `${P} 01`, phone: '0400101001', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
     })
-    
-    // Create available number
     const number = await prisma.twilioPhoneNumber.create({
-      data: {
-        phoneNumber: `+614002220${suffix.slice(-2)}`,
-        sid: `PN-route-vlar01-${suffix}`,
-        areaCode: '04',
-        status: 'AVAILABLE',
-      },
+      data: { phoneNumber: '+61400201001', sid: `${P}_n01`, areaCode: '04', status: 'AVAILABLE' },
     })
-    
-    // Import the service function (route uses this)
-    const { assignSpecificVoiceLine } = await import('@/lib/services/voice-line-service')
-    
-    // Execute assignment
-    const result = await assignSpecificVoiceLine(number.id, provider.id, {
-      adminUserId: 'admin-test',
-    })
-    
-    // Verify return value contains the same number
+
+    const result = await assignSpecificVoiceLine(number.id, provider.id, { adminUserId: 'admin-test' })
+
     expect(result.phoneNumber).toBe(number.phoneNumber)
     expect(result.sid).toBe(number.sid)
-    
-    // Verify TwilioPhoneNumber was updated
-    const updatedNumber = await prisma.twilioPhoneNumber.findUnique({
-      where: { id: number.id },
-    })
-    expect(updatedNumber?.status).toBe('ASSIGNED')
-    expect(updatedNumber?.assignedTo).toBe(provider.id)
-    expect(updatedNumber?.assignedBy).toBe('admin-test')
-    
-    // Verify DrivingProviderProfile was created/updated
-    const profile = await prisma.drivingProviderProfile.findUnique({
-      where: { providerId: provider.id },
-    })
-    expect(profile).toBeDefined()
+
+    const updatedNum = await prisma.twilioPhoneNumber.findUnique({ where: { id: number.id } })
+    expect(updatedNum?.status).toBe('ASSIGNED')
+    expect(updatedNum?.assignedTo).toBe(provider.id)
+    expect(updatedNum?.assignedBy).toBe('admin-test')
+
+    const profile = await prisma.drivingProviderProfile.findUnique({ where: { providerId: provider.id } })
     expect(profile?.voiceLine).toBe(number.phoneNumber)
     expect(profile?.voiceLineSid).toBe(number.sid)
     expect(profile?.voiceLineStatus).toBe('ACTIVE')
   })
-  
-  it('VLAR-02: rejects assignment when number not found', async () => {
-    const suffix = testSuffix()
-    
+
+  it('VLAR-02: rejects when number not found', async () => {
     const provider = await prisma.provider.create({
-      data: {
-        name: `Route Test Instructor VLAR02-${suffix}`,
-        phone: `04001110${suffix.slice(-2)}`,
-        hourlyRate: 60,
-        subscriptionTier: 'PRO',
-        industry: 'driving',
-      },
+      data: { id: `${P}_p02`, name: `${P} 02`, phone: '0400101002', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
     })
-    
-    const { assignSpecificVoiceLine } = await import('@/lib/services/voice-line-service')
-    
     await expect(
-      assignSpecificVoiceLine('non-existent-number-id', provider.id, {
-        adminUserId: 'admin-test',
-      })
+      assignSpecificVoiceLine('non-existent-id', provider.id, { adminUserId: 'admin-test' })
     ).rejects.toThrow('Number not found')
   })
-  
-  it('VLAR-03: rejects assignment when number is already ASSIGNED', async () => {
-    const suffix = testSuffix()
-    
-    const provider1 = await prisma.provider.create({
-      data: {
-        name: `Provider VLAR03-A-${suffix}`,
-        phone: `04001110${suffix.slice(-3, -1)}`,
-        hourlyRate: 60,
-        subscriptionTier: 'PRO',
-        industry: 'driving',
-      },
+
+  it('VLAR-03: rejects when number is already ASSIGNED', async () => {
+    const pA = await prisma.provider.create({
+      data: { id: `${P}_p03a`, name: `${P} 03a`, phone: '0400101003', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
     })
-    
-    const provider2 = await prisma.provider.create({
-      data: {
-        name: `Provider VLAR03-B-${suffix}`,
-        phone: `04001110${suffix.slice(-2)}`,
-        hourlyRate: 60,
-        subscriptionTier: 'PRO',
-        industry: 'driving',
-      },
+    const pB = await prisma.provider.create({
+      data: { id: `${P}_p03b`, name: `${P} 03b`, phone: '0400101004', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
     })
-    
-    // Number already assigned to provider1
     const number = await prisma.twilioPhoneNumber.create({
-      data: {
-        phoneNumber: `+614002220${suffix.slice(-2)}`,
-        sid: `PN-route-vlar03-${suffix}`,
-        areaCode: '04',
-        status: 'ASSIGNED',
-        assignedTo: provider1.id,
-      },
+      data: { phoneNumber: '+61400201003', sid: `${P}_n03`, areaCode: '04', status: 'ASSIGNED', assignedTo: pA.id },
     })
-    
-    const { assignSpecificVoiceLine } = await import('@/lib/services/voice-line-service')
-    
-    // Try to assign to provider2
     await expect(
-      assignSpecificVoiceLine(number.id, provider2.id, {
-        adminUserId: 'admin-test',
-      })
+      assignSpecificVoiceLine(number.id, pB.id, { adminUserId: 'admin-test' })
     ).rejects.toThrow(/ASSIGNED/)
   })
-  
-  it('VLAR-04: rejects assignment when provider not found', async () => {
-    const suffix = testSuffix()
-    
+
+  it('VLAR-04: rejects when provider not found', async () => {
     const number = await prisma.twilioPhoneNumber.create({
-      data: {
-        phoneNumber: `+614002220${suffix.slice(-2)}`,
-        sid: `PN-route-vlar04-${suffix}`,
-        areaCode: '04',
-        status: 'AVAILABLE',
-      },
+      data: { phoneNumber: '+61400201004', sid: `${P}_n04`, areaCode: '04', status: 'AVAILABLE' },
     })
-    
-    const { assignSpecificVoiceLine } = await import('@/lib/services/voice-line-service')
-    
     await expect(
-      assignSpecificVoiceLine(number.id, 'non-existent-provider', {
-        adminUserId: 'admin-test',
-      })
+      assignSpecificVoiceLine(number.id, 'non-existent-provider', { adminUserId: 'admin-test' })
     ).rejects.toThrow('Provider not found')
   })
-  
-  it('VLAR-05: rejects assignment when provider already has a line', async () => {
-    const suffix = testSuffix()
-    
+
+  it('VLAR-05: rejects when provider already has a voice line', async () => {
     const provider = await prisma.provider.create({
-      data: {
-        name: `Provider VLAR05 With Line-${suffix}`,
-        phone: `04001110${suffix.slice(-2)}`,
-        hourlyRate: 60,
-        subscriptionTier: 'PRO',
-        industry: 'driving',
-      },
+      data: { id: `${P}_p05`, name: `${P} 05`, phone: '0400101005', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
     })
-    
-    // Provider already has a line
     await prisma.drivingProviderProfile.create({
-      data: {
-        providerId: provider.id,
-        voiceLine: `+61400999${suffix.slice(-3)}`,
-        voiceLineSid: `PN-existing-vlar05-${suffix}`,
-        voiceLineStatus: 'ACTIVE',
-      },
+      data: { providerId: provider.id, voiceLine: '+61400999005', voiceLineSid: `${P}_existing05`, voiceLineStatus: 'ACTIVE' },
     })
-    
-    // Try to assign another number
     const number = await prisma.twilioPhoneNumber.create({
-      data: {
-        phoneNumber: `+614002220${suffix.slice(-2)}`,
-        sid: `PN-route-vlar05-${suffix}`,
-        areaCode: '04',
-        status: 'AVAILABLE',
-      },
+      data: { phoneNumber: '+61400201005', sid: `${P}_n05`, areaCode: '04', status: 'AVAILABLE' },
     })
-    
-    const { assignSpecificVoiceLine } = await import('@/lib/services/voice-line-service')
-    
     await expect(
-      assignSpecificVoiceLine(number.id, provider.id, {
-        adminUserId: 'admin-test',
-      })
+      assignSpecificVoiceLine(number.id, provider.id, { adminUserId: 'admin-test' })
     ).rejects.toThrow(/already has a voice line/)
   })
-  
-  it('VLAR-06: handles provider with no existing DrivingProviderProfile (creates it)', async () => {
-    const suffix = testSuffix()
-    
+
+  it('VLAR-06: creates DrivingProviderProfile when provider has none', async () => {
     const provider = await prisma.provider.create({
-      data: {
-        name: `New Provider VLAR06-${suffix}`,
-        phone: `04001110${suffix.slice(-2)}`,
-        hourlyRate: 60,
-        subscriptionTier: 'PRO',
-        industry: 'driving',
-      },
+      data: { id: `${P}_p06`, name: `${P} 06`, phone: '0400101006', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
     })
-    
-    // Confirm no profile exists
-    const before = await prisma.drivingProviderProfile.findUnique({
-      where: { providerId: provider.id },
-    })
+    const before = await prisma.drivingProviderProfile.findUnique({ where: { providerId: provider.id } })
     expect(before).toBeNull()
-    
+
     const number = await prisma.twilioPhoneNumber.create({
-      data: {
-        phoneNumber: `+614002220${suffix.slice(-2)}`,
-        sid: `PN-route-vlar06-${suffix}`,
-        areaCode: '04',
-        status: 'AVAILABLE',
-      },
+      data: { phoneNumber: '+61400201006', sid: `${P}_n06`, areaCode: '04', status: 'AVAILABLE' },
     })
-    
-    const { assignSpecificVoiceLine } = await import('@/lib/services/voice-line-service')
-    
-    await assignSpecificVoiceLine(number.id, provider.id, {
-      adminUserId: 'admin-test',
-    })
-    
-    // Verify profile was created
-    const after = await prisma.drivingProviderProfile.findUnique({
-      where: { providerId: provider.id },
-    })
-    expect(after).toBeDefined()
+
+    await assignSpecificVoiceLine(number.id, provider.id, { adminUserId: 'admin-test' })
+
+    const after = await prisma.drivingProviderProfile.findUnique({ where: { providerId: provider.id } })
     expect(after?.voiceLine).toBe(number.phoneNumber)
     expect(after?.voiceLineStatus).toBe('ACTIVE')
   })

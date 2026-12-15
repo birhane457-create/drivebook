@@ -17,6 +17,7 @@
  */
 
 import { prisma } from '@/lib/prisma'
+import { withSerializableRetry } from '@/lib/utils/transaction-retry'
 
 export const DEDICATED_LINE_TIERS = ['PRO', 'STUDIO', 'PREMIUM']
 
@@ -132,85 +133,51 @@ export async function assignSpecificVoiceLine(
   providerId: string,
   options: { adminUserId?: string } = {}
 ): Promise<{ phoneNumber: string; sid: string; friendlyName: string | null }> {
-  // Perform assignment inside a serializable transaction to prevent race conditions
-  const result = await prisma.$transaction(
-    async (tx) => {
-      // Re-fetch number inside transaction to ensure it's still AVAILABLE
-      const number = await tx.twilioPhoneNumber.findUnique({
-        where: { id: numberId },
-      })
+  // withSerializableRetry handles Prisma P2034 (serialization conflict) with
+  // exponential backoff. Business errors (number not found, provider not found,
+  // already has a line) are non-retryable and re-thrown immediately.
+  return withSerializableRetry(
+    () => prisma.$transaction(
+      async (tx) => {
+        const number = await tx.twilioPhoneNumber.findUnique({ where: { id: numberId } })
+        if (!number) throw new Error('Number not found')
+        if (number.status !== 'AVAILABLE') {
+          throw new Error(`Number is ${number.status} — release it first before reassigning.`)
+        }
 
-      if (!number) {
-        throw new Error('Number not found')
-      }
+        const provider = await tx.provider.findUnique({
+          where: { id: providerId },
+          select: { id: true, name: true },
+        })
+        if (!provider) throw new Error('Provider not found')
 
-      if (number.status !== 'AVAILABLE') {
-        throw new Error(`Number is ${number.status} — release it first before reassigning.`)
-      }
+        const profile = await tx.drivingProviderProfile.findUnique({
+          where: { providerId },
+          select: { voiceLine: true },
+        })
+        if (profile?.voiceLine) {
+          throw new Error(
+            `${provider.name} already has a voice line: ${profile.voiceLine}. Release it first.`
+          )
+        }
 
-      // Re-check provider exists
-      const provider = await tx.provider.findUnique({
-        where: { id: providerId },
-        select: { id: true, name: true },
-      })
+        const now = new Date()
+        await tx.twilioPhoneNumber.update({
+          where: { id: numberId },
+          data: { status: 'ASSIGNED', assignedTo: providerId, assignedAt: now, assignedBy: options.adminUserId ?? null },
+        })
+        await tx.drivingProviderProfile.upsert({
+          where: { providerId },
+          update: { voiceLine: number.phoneNumber, voiceLineSid: number.sid, voiceLineStatus: 'ACTIVE' },
+          create: { providerId, voiceLine: number.phoneNumber, voiceLineSid: number.sid, voiceLineStatus: 'ACTIVE' },
+        })
 
-      if (!provider) {
-        throw new Error('Provider not found')
-      }
-
-      // Re-check provider doesn't already have a line (inside transaction)
-      const profile = await tx.drivingProviderProfile.findUnique({
-        where: { providerId },
-        select: { voiceLine: true },
-      })
-
-      if (profile?.voiceLine) {
-        throw new Error(
-          `${provider.name} already has a voice line: ${profile.voiceLine}. Release it first.`
-        )
-      }
-
-      const now = new Date()
-
-      // Update TwilioPhoneNumber
-      await tx.twilioPhoneNumber.update({
-        where: { id: numberId },
-        data: {
-          status: 'ASSIGNED',
-          assignedTo: providerId,
-          assignedAt: now,
-          assignedBy: options.adminUserId ?? null,
-        },
-      })
-
-      // Upsert DrivingProviderProfile
-      await tx.drivingProviderProfile.upsert({
-        where: { providerId },
-        update: {
-          voiceLine: number.phoneNumber,
-          voiceLineSid: number.sid,
-          voiceLineStatus: 'ACTIVE',
-        },
-        create: {
-          providerId,
-          voiceLine: number.phoneNumber,
-          voiceLineSid: number.sid,
-          voiceLineStatus: 'ACTIVE',
-        },
-      })
-
-      return {
-        phoneNumber: number.phoneNumber,
-        sid: number.sid,
-        friendlyName: number.friendlyName,
-      }
-    },
-    {
-      isolationLevel: 'Serializable', // Prevents concurrent assignment race conditions
-    }
+        return { phoneNumber: number.phoneNumber, sid: number.sid, friendlyName: number.friendlyName }
+      },
+      { isolationLevel: 'Serializable' }
+    ),
+    { operationName: 'assign-specific-voice-line' }
   )
-
-  return result
 }
 
 export async function releaseVoiceLine(

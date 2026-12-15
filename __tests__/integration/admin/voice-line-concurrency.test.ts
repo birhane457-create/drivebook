@@ -1,204 +1,140 @@
 /**
  * Voice Line Assignment — Concurrency Tests
  *
- * Tests that serializable transaction isolation prevents race conditions:
- * - Two admins assigning same number to different providers
- * - Two admins assigning different numbers to same provider
+ * Verifies that the serializable transaction in assignSpecificVoiceLine()
+ * prevents race conditions:
+ * - Two admins assigning same number to different providers: exactly one succeeds
+ * - Two admins assigning two numbers to the same provider: exactly one succeeds
  *
- * Uses Promise.all to simulate concurrent operations.
+ * All rows keyed off prefix P. afterAll deletes all by prefix.
  */
 
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { prisma } from '@/lib/prisma'
 import { assignSpecificVoiceLine } from '@/lib/services/voice-line-service'
 
-const testSuffix = () => `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
+const P = `vlcon_${Date.now()}`
 
 describe('Voice Line Assignment — Concurrency Safety', () => {
-  
-  it('VLCON-01: prevents two providers from getting the same number', async () => {
-    const suffix = testSuffix()
-    
-    // Create two providers
-    const provider1 = await prisma.provider.create({
-      data: {
-        name: `Provider VLCON01-A ${suffix}`,
-        phone: `04001${suffix.slice(-5, -3)}01`,
-        hourlyRate: 60,
-        subscriptionTier: 'PRO',
-        industry: 'driving',
-      },
-    })
-    
-    const provider2 = await prisma.provider.create({
-      data: {
-        name: `Provider VLCON01-B ${suffix}`,
-        phone: `04001${suffix.slice(-5, -3)}02`,
-        hourlyRate: 60,
-        subscriptionTier: 'PRO',
-        industry: 'driving',
-      },
-    })
-    
-    // Create one available number
-    const number = await prisma.twilioPhoneNumber.create({
-      data: {
-        phoneNumber: `+6140044${suffix.slice(-4)}`,
-        sid: `PN-vlcon01-${suffix}`,
-        areaCode: '04',
-        status: 'AVAILABLE',
-      },
-    })
-    
-    // Attempt simultaneous assignment of same number to both providers
-    const results = await Promise.allSettled([
-      assignSpecificVoiceLine(number.id, provider1.id, { adminUserId: 'admin-1' }),
-      assignSpecificVoiceLine(number.id, provider2.id, { adminUserId: 'admin-2' }),
-    ])
-    
-    // One should succeed, one should fail
-    const successes = results.filter(r => r.status === 'fulfilled')
-    const failures = results.filter(r => r.status === 'rejected')
-    
-    expect(successes.length).toBe(1)
-    expect(failures.length).toBe(1)
-    
-    // Verify only one provider got the number
-    const updatedNumber = await prisma.twilioPhoneNumber.findUnique({
-      where: { id: number.id },
-    })
-    expect(updatedNumber?.status).toBe('ASSIGNED')
-    expect([provider1.id, provider2.id]).toContain(updatedNumber?.assignedTo)
-    
-    // Verify only one profile has the number
-    const profile1 = await prisma.drivingProviderProfile.findUnique({
-      where: { providerId: provider1.id },
-    })
-    const profile2 = await prisma.drivingProviderProfile.findUnique({
-      where: { providerId: provider2.id },
-    })
-    
-    const profilesWithNumber = [profile1, profile2].filter(p => p?.voiceLine === number.phoneNumber)
-    expect(profilesWithNumber.length).toBe(1)
+  beforeAll(async () => {
+    const dbUrl = process.env.DATABASE_URL ?? ''
+    if (!dbUrl.includes('drivebook_test') && !dbUrl.includes('localhost') && !dbUrl.includes('127.0.0.1')) {
+      throw new Error(`SAFETY: DATABASE_URL must target test database. Got: ${dbUrl.slice(0, 60)}`)
+    }
   })
-  
-  it('VLCON-02: prevents one provider from getting two numbers', async () => {
-    const suffix = testSuffix()
-    
-    // Create one provider
-    const provider = await prisma.provider.create({
-      data: {
-        name: `Provider VLCON02 ${suffix}`,
-        phone: `04001${suffix.slice(-5)}`,
-        hourlyRate: 60,
-        subscriptionTier: 'PRO',
-        industry: 'driving',
-      },
+
+  afterAll(async () => {
+    await prisma.$executeRaw`DELETE FROM "TwilioPhoneNumber" WHERE sid LIKE ${P + '%'}`
+    await prisma.$executeRaw`DELETE FROM "DrivingProviderProfile" WHERE "providerId" IN (SELECT id FROM "Provider" WHERE id LIKE ${P + '%'})`
+    await prisma.$executeRaw`DELETE FROM "Provider" WHERE id LIKE ${P + '%'}`
+  })
+
+  it('VLCON-01: same number, two providers — exactly one succeeds', async () => {
+    const pA = await prisma.provider.create({
+      data: { id: `${P}_pA1`, name: `${P} A1`, phone: '0400501001', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
     })
-    
-    // Create two available numbers
-    const number1 = await prisma.twilioPhoneNumber.create({
-      data: {
-        phoneNumber: `+6140044${suffix.slice(-5, -1)}1`,
-        sid: `PN-vlcon02-a-${suffix}`,
-        areaCode: '04',
-        status: 'AVAILABLE',
-      },
+    const pB = await prisma.provider.create({
+      data: { id: `${P}_pB1`, name: `${P} B1`, phone: '0400501002', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
     })
-    
-    const number2 = await prisma.twilioPhoneNumber.create({
-      data: {
-        phoneNumber: `+6140044${suffix.slice(-5, -1)}2`,
-        sid: `PN-vlcon02-b-${suffix}`,
-        areaCode: '04',
-        status: 'AVAILABLE',
-      },
+    const number = await prisma.twilioPhoneNumber.create({
+      data: { phoneNumber: '+61400501001', sid: `${P}_n1`, areaCode: '04', status: 'AVAILABLE' },
     })
-    
-    // Attempt simultaneous assignment of both numbers to same provider
+
     const results = await Promise.allSettled([
-      assignSpecificVoiceLine(number1.id, provider.id, { adminUserId: 'admin-1' }),
-      assignSpecificVoiceLine(number2.id, provider.id, { adminUserId: 'admin-2' }),
+      assignSpecificVoiceLine(number.id, pA.id, { adminUserId: 'admin-1' }),
+      assignSpecificVoiceLine(number.id, pB.id, { adminUserId: 'admin-2' }),
     ])
-    
-    // One should succeed, one should fail (provider already has a line)
+
+    // Exactly one must succeed
     const successes = results.filter(r => r.status === 'fulfilled')
-    const failures = results.filter(r => r.status === 'rejected')
-    
+    const failures  = results.filter(r => r.status === 'rejected')
     expect(successes.length).toBe(1)
     expect(failures.length).toBe(1)
-    
-    // Verify provider only has one number
-    const profile = await prisma.drivingProviderProfile.findUnique({
-      where: { providerId: provider.id },
+
+    // Number is ASSIGNED to exactly one provider
+    const finalNum = await prisma.twilioPhoneNumber.findUnique({ where: { id: number.id } })
+    expect(finalNum?.status).toBe('ASSIGNED')
+    expect([pA.id, pB.id]).toContain(finalNum?.assignedTo)
+
+    // Exactly one DrivingProviderProfile holds this number
+    const profilesWithNum = await prisma.drivingProviderProfile.findMany({
+      where: { voiceLine: number.phoneNumber },
     })
+    expect(profilesWithNum.length).toBe(1)
+  })
+
+  it('VLCON-02: same provider, two numbers — exactly one succeeds', async () => {
+    const provider = await prisma.provider.create({
+      data: { id: `${P}_p2`, name: `${P} P2`, phone: '0400502001', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
+    })
+    const n1 = await prisma.twilioPhoneNumber.create({
+      data: { phoneNumber: '+61400502001', sid: `${P}_n2a`, areaCode: '04', status: 'AVAILABLE' },
+    })
+    const n2 = await prisma.twilioPhoneNumber.create({
+      data: { phoneNumber: '+61400502002', sid: `${P}_n2b`, areaCode: '04', status: 'AVAILABLE' },
+    })
+
+    const results = await Promise.allSettled([
+      assignSpecificVoiceLine(n1.id, provider.id, { adminUserId: 'admin-1' }),
+      assignSpecificVoiceLine(n2.id, provider.id, { adminUserId: 'admin-2' }),
+    ])
+
+    // Exactly one must succeed
+    expect(results.filter(r => r.status === 'fulfilled').length).toBe(1)
+    expect(results.filter(r => r.status === 'rejected').length).toBe(1)
+
+    // Provider has exactly one number
+    const profile = await prisma.drivingProviderProfile.findUnique({ where: { providerId: provider.id } })
     expect(profile?.voiceLine).toBeDefined()
-    expect([number1.phoneNumber, number2.phoneNumber]).toContain(profile?.voiceLine)
-    
-    // Verify only one number is assigned to this provider
-    const assignedNumbers = await prisma.twilioPhoneNumber.findMany({
+    expect([n1.phoneNumber, n2.phoneNumber]).toContain(profile?.voiceLine)
+
+    // No orphaned ASSIGNED records for this provider
+    const assigned = await prisma.twilioPhoneNumber.findMany({
       where: { assignedTo: provider.id, status: 'ASSIGNED' },
     })
-    expect(assignedNumbers.length).toBe(1)
+    expect(assigned.length).toBe(1)
   })
-  
-  it('VLCON-03: handles Prisma serialization conflict gracefully', async () => {
-    const suffix = testSuffix()
-    
-    const provider1 = await prisma.provider.create({
-      data: {
-        name: `Provider VLCON03-A ${suffix}`,
-        phone: `04001${suffix.slice(-5, -3)}01`,
-        hourlyRate: 60,
-        subscriptionTier: 'PRO',
-        industry: 'driving',
-      },
+
+  it('VLCON-03: rejected transaction leaves DB in consistent state', async () => {
+    const pA = await prisma.provider.create({
+      data: { id: `${P}_pA3`, name: `${P} A3`, phone: '0400503001', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
     })
-    
-    const provider2 = await prisma.provider.create({
-      data: {
-        name: `Provider VLCON03-B ${suffix}`,
-        phone: `04001${suffix.slice(-5, -3)}02`,
-        hourlyRate: 60,
-        subscriptionTier: 'PRO',
-        industry: 'driving',
-      },
+    const pB = await prisma.provider.create({
+      data: { id: `${P}_pB3`, name: `${P} B3`, phone: '0400503002', hourlyRate: 60, subscriptionTier: 'PRO', industry: 'driving' },
     })
-    
     const number = await prisma.twilioPhoneNumber.create({
-      data: {
-        phoneNumber: `+6140044${suffix.slice(-4)}`,
-        sid: `PN-vlcon03-${suffix}`,
-        areaCode: '04',
-        status: 'AVAILABLE',
-      },
+      data: { phoneNumber: '+61400503001', sid: `${P}_n3`, areaCode: '04', status: 'AVAILABLE' },
     })
-    
-    // Concurrent assignment attempts
+
     const results = await Promise.allSettled([
-      assignSpecificVoiceLine(number.id, provider1.id, { adminUserId: 'admin-1' }),
-      assignSpecificVoiceLine(number.id, provider2.id, { adminUserId: 'admin-2' }),
+      assignSpecificVoiceLine(number.id, pA.id, { adminUserId: 'admin-1' }),
+      assignSpecificVoiceLine(number.id, pB.id, { adminUserId: 'admin-2' }),
     ])
-    
-    // The failed one should have a meaningful error message
+
     const failed = results.find(r => r.status === 'rejected') as PromiseRejectedResult | undefined
     if (failed) {
-      expect(failed.reason).toBeDefined()
-      // Could be: serialization conflict, already assigned, or provider not found
-      expect(failed.reason.message).toMatch(/already|ASSIGNED|not found|conflict|deadlock|Transaction failed/i)
+      // Error must be a recognized failure mode — not a silent data corruption
+      expect(failed.reason?.message).toMatch(
+        /already|ASSIGNED|not found|conflict|deadlock|Transaction failed|serialize/i
+      )
     }
-    
-    // Database should be in a consistent state (no partial writes)
-    const finalNumber = await prisma.twilioPhoneNumber.findUnique({
-      where: { id: number.id },
-    })
-    
-    if (finalNumber?.status === 'ASSIGNED' && finalNumber.assignedTo) {
-      // If assigned, the profile must exist
+
+    // The winning provider's profile must be consistent with the number record
+    const finalNum = await prisma.twilioPhoneNumber.findUnique({ where: { id: number.id } })
+    if (finalNum?.status === 'ASSIGNED' && finalNum.assignedTo) {
       const profile = await prisma.drivingProviderProfile.findUnique({
-        where: { providerId: finalNumber.assignedTo },
+        where: { providerId: finalNum.assignedTo },
       })
-      expect(profile?.voiceLine).toBe(finalNumber.phoneNumber)
+      // Profile must exist and reference the same phone number
+      expect(profile?.voiceLine).toBe(finalNum.phoneNumber)
       expect(profile?.voiceLineStatus).toBe('ACTIVE')
     }
+
+    // The losing provider must not have a profile with this number
+    const otherProviderId = finalNum?.assignedTo === pA.id ? pB.id : pA.id
+    const loserProfile = await prisma.drivingProviderProfile.findUnique({
+      where: { providerId: otherProviderId },
+    })
+    expect(loserProfile?.voiceLine ?? null).not.toBe(number.phoneNumber)
   })
 })
