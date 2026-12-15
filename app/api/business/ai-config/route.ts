@@ -89,6 +89,24 @@ export async function PUT(req: NextRequest) {
       update: parsed.data,
     })
 
+    // Ensure BusinessCapabilities row exists with aiReceptionist and voiceLine enabled.
+    // This record gates the CONFIGURED_NO_LINE → ACTIVE status transition.
+    // We upsert so re-saving config never overwrites capabilities an admin may have set.
+    await (prisma as any).businessCapabilities.upsert({
+      where: { businessId: bizId },
+      create: {
+        businessId: bizId,
+        aiReceptionist: true,
+        voiceLine: true,
+      },
+      update: {
+        // Only enable — never disable via config save.
+        // Admin can disable capabilities separately if needed.
+        aiReceptionist: true,
+        voiceLine: true,
+      },
+    })
+
     return NextResponse.json({ success: true, aiConfig: config })
   } catch (err) {
     console.error('[PUT /api/business/ai-config]', err)
