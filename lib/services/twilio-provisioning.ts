@@ -111,7 +111,17 @@ function isPurchasedRow(row: { sid: string | null; provisioningStatus: string })
 
 /** True for rows representing an in-flight purchase attempt. */
 function isPendingRow(row: { sid: string | null; provisioningStatus: string }): boolean {
-  return row.sid?.startsWith('pending-') === true || row.provisioningStatus === 'PROVISIONING'
+  // Lifecycle status is authoritative. Terminal FAILED/RELEASED rows must be
+  // retryable even when they still carry a legacy `pending-` placeholder SID
+  // from the attempt that failed — otherwise a definitive rejection looks like
+  // an in-progress purchase and blocks its own safe retry.
+  if (row.provisioningStatus === 'FAILED' || row.provisioningStatus === 'RELEASED') return false
+  return (
+    row.provisioningStatus === 'PURCHASING' ||
+    row.provisioningStatus === 'PROVISIONING' ||
+    row.provisioningStatus === 'CLAIMED' ||
+    row.sid?.startsWith('pending-') === true
+  )
 }
 
 function sleep(ms: number) {
@@ -142,56 +152,80 @@ function sanitizeError(err: unknown): Error {
 }
 
 /**
+ * Thrown when a Twilio call's outcome is UNKNOWN: network failure, timeout,
+ * 429 or 5xx. For purchases this means the number may or may not have been
+ * bought — callers must reconcile inventory before any retry.
+ */
+class TwilioUncertainError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'TwilioUncertainError'
+  }
+}
+
+/** Single Twilio REST attempt. No retry — classification only. */
+async function twilioRequestOnce(
+  path: string,
+  init: RequestInit,
+  creds: TwilioCreds,
+): Promise<any> {
+  const base = `https://api.twilio.com/2010-04-01/Accounts/${creds.accountSid}`
+  let res: Response
+  try {
+    res = await fetchWithTimeout(base + path, {
+      ...init,
+      headers: {
+        authorization: 'Basic ' + Buffer.from(`${creds.accountSid}:${creds.authToken}`).toString('base64'),
+        'content-type': 'application/x-www-form-urlencoded',
+        ...(init.headers ?? {}),
+      },
+    })
+  } catch (err: any) {
+    if (err?.name === 'AbortError') throw new TwilioUncertainError('Twilio request timed out')
+    throw new TwilioUncertainError(sanitizeError(err).message)
+  }
+
+  if (res.ok) {
+    if (res.status === 204) return null
+    const text = await res.text()
+    return text ? JSON.parse(text) : null
+  }
+
+  if (isRetryableStatus(res.status)) {
+    throw new TwilioUncertainError(`Twilio HTTP ${res.status}`)
+  }
+
+  // Definitive Twilio rejection — safe to surface and record as FAILED.
+  const bodyText = await res.text()
+  let twilioMessage = `Twilio HTTP ${res.status}`
+  try {
+    const parsed = JSON.parse(bodyText)
+    if (parsed?.message) twilioMessage = String(parsed.message)
+  } catch {
+    /* non-JSON body — keep HTTP status message */
+  }
+  throw new Error(twilioMessage)
+}
+
+/**
  * Performs a Twilio REST call with timeout and bounded retry.
- * Retries only network errors, 429 and 5xx responses.
+ * Used ONLY for idempotent operations (GET searches, GET verification,
+ * DELETE releases). Purchase POSTs never use this path — they go through
+ * purchaseWithReconciliation() so an uncertain purchase is never blindly
+ * repeated.
  */
 async function twilioRequest(
   path: string,
   init: RequestInit,
   creds: TwilioCreds,
 ): Promise<any> {
-  const base = `https://api.twilio.com/2010-04-01/Accounts/${creds.accountSid}`
   let lastError: Error | null = null
-
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     try {
-      const res = await fetchWithTimeout(base + path, {
-        ...init,
-        headers: {
-          authorization: 'Basic ' + Buffer.from(`${creds.accountSid}:${creds.authToken}`).toString('base64'),
-          'content-type': 'application/x-www-form-urlencoded',
-          ...(init.headers ?? {}),
-        },
-      })
-
-      if (res.ok) {
-        if (res.status === 204) return null
-        const text = await res.text()
-        return text ? JSON.parse(text) : null
-      }
-
-      const bodyText = await res.text()
-      if (isRetryableStatus(res.status) && attempt < MAX_RETRIES) {
-        await sleep(200 * Math.pow(3, attempt))
-        continue
-      }
-
-      // Surface Twilio's error message without credentials.
-      let twilioMessage = `Twilio HTTP ${res.status}`
-      try {
-        const parsed = JSON.parse(bodyText)
-        if (parsed?.message) twilioMessage = String(parsed.message)
-      } catch {
-        /* non-JSON body — keep HTTP status message */
-      }
-      throw new Error(twilioMessage)
+      return await twilioRequestOnce(path, init, creds)
     } catch (err: any) {
-      if (err?.name === 'AbortError') {
-        lastError = new Error('Twilio request timed out')
-      } else {
-        lastError = sanitizeError(err)
-      }
-      // Network-level failure (fetch rejected) — retryable.
+      lastError = err instanceof Error ? err : sanitizeError(err)
+      if (!(err instanceof TwilioUncertainError)) throw lastError
       if (attempt < MAX_RETRIES) {
         await sleep(200 * Math.pow(3, attempt))
         continue
@@ -200,6 +234,173 @@ async function twilioRequest(
     }
   }
   throw lastError ?? new Error('Twilio request failed')
+}
+
+/**
+ * Reconciliation read: does the shared subaccount already own the exact
+ * requested number? Returns the owning Twilio Phone Number SID, or null when
+ * a successful inventory query confirms the number is NOT owned.
+ */
+async function fetchOwnedNumberSid(phoneNumber: string, creds: TwilioCreds): Promise<string | null> {
+  const query = new URLSearchParams({ PhoneNumber: phoneNumber, PageSize: '1' })
+  const data: any = await twilioRequest(
+    `/IncomingPhoneNumbers.json?${query.toString()}`,
+    { method: 'GET' },
+    creds,
+  )
+  const owned: any[] = Array.isArray(data?.incoming_phone_numbers) ? data.incoming_phone_numbers : []
+  const sid = owned.find((n) => String(n?.phone_number) === phoneNumber)?.sid
+  return sid ? String(sid) : null
+}
+
+/**
+ * Purchase with safe-retry semantics:
+ *   1. Single POST attempt.
+ *   2. Uncertain outcome (network/timeout/429/5xx) → reconcile inventory.
+ *        owned  → recover the real SID; NO second purchase.
+ *        absent → previous attempt confirmed unsuccessful; ONE retry POST.
+ *   3. Still uncertain after retry → reconcile once more; owned recovers,
+ *      otherwise fail with an explicit uncertainty error. Never a third POST.
+ */
+async function purchaseWithReconciliation(
+  form: URLSearchParams,
+  creds: TwilioCreds,
+): Promise<{ sid: string; e164: string; accountSid: string; recovered: boolean }> {
+  const target = '/IncomingPhoneNumbers/AU/Local.json'
+
+  const attemptPurchase = async (): Promise<any> =>
+    twilioRequestOnce(target, { method: 'POST', body: form.toString() }, creds)
+
+  const reconcile = async (): Promise<'owned' | 'absent' | 'unknown'> => {
+    try {
+      const sid = await fetchOwnedNumberSid(form.get('PhoneNumber') ?? '', creds)
+      return sid ? 'owned' : 'absent'
+    } catch {
+      return 'unknown'
+    }
+  }
+
+  const readSid = async (data: any): Promise<{ sid: string; e164: string; accountSid: string }> => {
+    const sid = String(data?.sid ?? '')
+    if (!sid) throw new Error('Twilio purchase response missing sid.')
+    return {
+      sid,
+      e164: String(data?.phone_number ?? form.get('PhoneNumber') ?? ''),
+      accountSid: String(data?.account_sid ?? creds.accountSid),
+    }
+  }
+
+  try {
+    const data = await attemptPurchase()
+    return { ...(await readSid(data)), recovered: false }
+  } catch (err: any) {
+    if (!(err instanceof TwilioUncertainError)) throw err
+  }
+
+  // First uncertain outcome — reconcile before any retry.
+  const first = await reconcile()
+  if (first === 'owned') {
+    const sid = (await fetchOwnedNumberSid(form.get('PhoneNumber') ?? '', creds))!
+    return { sid, e164: String(form.get('PhoneNumber')), accountSid: creds.accountSid, recovered: true }
+  }
+  if (first === 'unknown') {
+    throw new TwilioUncertainError(
+      'Purchase outcome uncertain and reconciliation unavailable — no retry attempted. Reconcile before retrying.'
+    )
+  }
+
+  // Reconcile confirmed the number was NOT purchased — one safe retry.
+  try {
+    const data = await attemptPurchase()
+    return { ...(await readSid(data)), recovered: false }
+  } catch (err: any) {
+    if (!(err instanceof TwilioUncertainError)) throw err
+  }
+
+  const second = await reconcile()
+  if (second === 'owned') {
+    const sid = (await fetchOwnedNumberSid(form.get('PhoneNumber') ?? '', creds))!
+    return { sid, e164: String(form.get('PhoneNumber')), accountSid: creds.accountSid, recovered: true }
+  }
+  throw new TwilioUncertainError(
+    second === 'unknown'
+      ? 'Purchase retry outcome uncertain and reconciliation unavailable — no further purchase attempted.'
+      : 'Purchase attempts did not complete; reconciliation confirms the number is not owned. Safe to retry later.'
+  )
+}
+
+/**
+ * Atomically claims an inventory row for a purchase attempt. Only the request
+ * whose conditional UPDATE matches proceeds to Twilio.
+ *
+ * The claim works by STATE TRANSITION, never by re-matching the destination
+ * state: the winner flips provisioningStatus to PROVISIONING with a fresh
+ * updatedAt, which is outside every claimable predicate, so a concurrent
+ * claimant of the same row necessarily matches zero rows and backs off.
+ *
+ * Pending-style rows (PURCHASING or legacy PROVISIONING) are claimable ONLY
+ * when their updatedAt is at or before requireStaleBefore — fresh attempts
+ * stay unclaimable and surface as already-in-progress instead. FAILED and
+ * RELEASED rows are claimable immediately for in-place retries.
+ */
+/**
+ * Atomically claims an inventory row for a purchase attempt. Only the request
+ * whose conditional UPDATE matches proceeds to Twilio.
+ *
+ * The claim is a STATE TRANSITION, never a re-match of the destination state:
+ * the winner flips provisioningStatus to CLAIMED — a value absent from every
+ * claimable predicate — so a concurrent claimant of the same row necessarily
+ * matches zero rows regardless of database/JS clock skew and backs off with an
+ * explicit in-progress error.
+ *
+ * Pending-style rows (PURCHASING or legacy PROVISIONING) are additionally
+ * claimable only when their updatedAt proves the attempt is stale; FAILED and
+ * RELEASED rows are claimable immediately for in-place retries.
+ */
+async function claimRowForPurchase(
+  poolRowId: string,
+  expectedStatuses: string[],
+  requireStaleBefore?: Date,
+): Promise<boolean> {
+  const rows = requireStaleBefore
+    ? await prisma.$queryRaw<Array<{ id: string }>>`
+        UPDATE "TwilioPhoneNumber"
+           SET "status" = 'PROVISIONING',
+               "provisioningStatus" = 'CLAIMED',
+               "provisioningError" = NULL,
+               "updatedAt" = NOW()
+         WHERE "id" = ${poolRowId}
+           AND "provisioningStatus" = ANY(${expectedStatuses}::text[])
+           AND "updatedAt" <= ${requireStaleBefore}
+        RETURNING "id"`
+    : await prisma.$queryRaw<Array<{ id: string }>>`
+        UPDATE "TwilioPhoneNumber"
+           SET "status" = 'PROVISIONING',
+               "provisioningStatus" = 'CLAIMED',
+               "provisioningError" = NULL,
+               "updatedAt" = NOW()
+         WHERE "id" = ${poolRowId}
+           AND "provisioningStatus" = ANY(${expectedStatuses}::text[])
+        RETURNING "id"`
+  return Array.isArray(rows) && rows.length === 1
+}
+
+/** Loser-of-claim path: report the row's current state as an explicit error. */
+async function throwRowClaimLost(poolRowId: string): Promise<never> {
+  const row = await prisma.twilioPhoneNumber.findUnique({
+    where: { id: poolRowId },
+    select: { provisioningStatus: true, updatedAt: true },
+  })
+  const inFlight =
+    row?.provisioningStatus === 'CLAIMED' ||
+    row?.provisioningStatus === 'PURCHASING' ||
+    row?.provisioningStatus === 'PROVISIONING'
+  if (inFlight) {
+    throw new Error('A purchase for this number is already in progress — retry in a moment.')
+  }
+  throw new Error(
+    `Provisioning row changed state during claim (now ${row?.provisioningStatus ?? 'unknown'}) — retry.`
+  )
 }
 
 // ── Public API ─────────────────────────────────────────────────────────────────
@@ -296,27 +497,32 @@ export async function provisionVoiceNumber(options: ProvisionOptions): Promise<P
         `A purchase for this number is already in progress — retry in a moment. (attempt row age ${Math.round(staleFor / 1000)}s)`
       )
     }
-    // Stale in-flight row from a crashed attempt: take it over in place.
+    // Stale in-flight row from a crashed attempt — claim it atomically so
+    // exactly one concurrent takeover proceeds to Twilio. The claim matches
+    // only rows whose updatedAt proves the attempt is stale, and flips the
+    // lifecycle state so a second concurrent claimant cannot re-match it.
     poolRowId = existing.id
-    await prisma.twilioPhoneNumber.update({
-      where: { id: existing.id },
-      data: {
-        status: 'PROVISIONING',
-        provisioningStatus: 'PROVISIONING',
-        provisioningError: null,
-        friendlyName: options.friendlyName ?? existing.friendlyName,
-      },
-    })
+    const claimed = await claimRowForPurchase(
+      existing.id,
+      ['PURCHASING', 'PROVISIONING'],
+      new Date(Date.now() - PENDING_STALE_MS),
+    )
+    if (!claimed) await throwRowClaimLost(existing.id)
+    if (options.friendlyName ?? existing.friendlyName) {
+      await prisma.twilioPhoneNumber.update({
+        where: { id: existing.id },
+        data: { friendlyName: options.friendlyName ?? existing.friendlyName },
+      })
+    }
   } else if (existing) {
-    // FAILED / RELEASED row for the same number — retry in place so the unique
-    // phoneNumber is reused rather than duplicated.
+    // FAILED / RELEASED row for the same number — retry in place under the
+    // same atomic claim so the unique phoneNumber is reused exactly once.
     poolRowId = existing.id
+    const claimed = await claimRowForPurchase(existing.id, ['FAILED', 'RELEASED'])
+    if (!claimed) await throwRowClaimLost(existing.id)
     await prisma.twilioPhoneNumber.update({
       where: { id: existing.id },
       data: {
-        status: 'PROVISIONING',
-        provisioningStatus: 'PROVISIONING',
-        provisioningError: null,
         purchasedAt: null,
         releasedAt: null,
         friendlyName: options.friendlyName ?? existing.friendlyName,
@@ -333,7 +539,7 @@ export async function provisionVoiceNumber(options: ProvisionOptions): Promise<P
         friendlyName: options.friendlyName ?? null,
         areaCode: options.areaCode ?? null,
         status: 'PROVISIONING',
-        provisioningStatus: 'PROVISIONING',
+        provisioningStatus: 'PURCHASING',
         accountSid: creds.accountSid,
       },
     })
@@ -350,16 +556,14 @@ export async function provisionVoiceNumber(options: ProvisionOptions): Promise<P
     const addressSid = process.env.TWILIO_PROVISION_ADDRESS_SID?.trim()
     if (addressSid) form.set('AddressSid', addressSid)
 
-    const purchased: any = await twilioRequest(
-      '/IncomingPhoneNumbers/AU/Local.json',
-      { method: 'POST', body: form.toString() },
-      creds,
-    )
+    // Purchase with reconciliation — an uncertain outcome is never blindly
+    // re-POSTed; ownership is confirmed from Twilio inventory first and the
+    // real SID recovered onto this same row when the purchase did land.
+    const purchased = await purchaseWithReconciliation(form, creds)
 
-    const sid = String(purchased?.sid ?? '')
-    const e164 = String(purchased?.phone_number ?? options.phoneNumber)
-    const accountSid = String(purchased?.account_sid ?? creds.accountSid)
-    if (!sid) throw new Error('Twilio purchase response missing sid.')
+    const sid = purchased.sid
+    const e164 = purchased.e164
+    const accountSid = purchased.accountSid
 
     // Duplicate protection at commit time: unique sid/phoneNumber constraints.
     try {

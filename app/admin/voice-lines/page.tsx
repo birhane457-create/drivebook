@@ -252,7 +252,7 @@ export default function VoiceLinesAdminPage() {
     const tone =
       ps === 'VAPI_LINKED' ? 'text-emerald-400 bg-green-900/30'
       : ps === 'PROVISIONED' ? 'text-sky-400 bg-sky-900/30'
-      : ps === 'PROVISIONING' ? 'text-yellow-400 bg-yellow-900/30'
+      : ps === 'PROVISIONING' || ps === 'PURCHASING' || ps === 'CLAIMED' ? 'text-yellow-400 bg-yellow-900/30'
       : ps === 'FAILED' ? 'text-red-400 bg-red-900/30'
       : ps === 'RELEASED' ? 'text-muted-foreground bg-secondary/60'
       : 'text-muted-foreground bg-secondary/60'

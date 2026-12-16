@@ -99,6 +99,9 @@ describe('Twilio provisioning service', () => {
 
   afterAll(async () => {
     await prisma.$executeRaw`DELETE FROM "TwilioPhoneNumber" WHERE sid LIKE ${P + '%'} OR "phoneNumber" LIKE '+6140000000%'`
+    // Attempt rows minted under this run's subaccount (including PURCHASING
+    // placeholders for run-unique phones) are swept by account ownership.
+    await prisma.$executeRaw`DELETE FROM "TwilioPhoneNumber" WHERE "accountSid" = ${ENV.TWILIO_SUBACCOUNT_SID}`
     for (const k of Object.keys(ENV)) delete (process.env as any)[k]
   })
 
@@ -175,7 +178,7 @@ describe('Twilio provisioning service', () => {
     const canonical = await prisma.twilioPhoneNumber.create({
       data: {
         sid: `${P}_PN_dup`,
-        phoneNumber: '+61499990003',
+        phoneNumber: cp05,
         status: 'AVAILABLE',
         provisioningStatus: 'PROVISIONED',
         accountSid: ENV.TWILIO_SUBACCOUNT_SID,
@@ -186,17 +189,17 @@ describe('Twilio provisioning service', () => {
     vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(
       jsonResponse(201, {
         sid: `${P}_PN_dup`,
-        phone_number: '+61400000003',
+        phone_number: ap05,
         account_sid: ENV.TWILIO_SUBACCOUNT_SID,
       })
     )))
 
-    const result = await provisionVoiceNumber({ phoneNumber: '+61400000003' })
+    const result = await provisionVoiceNumber({ phoneNumber: ap05 })
     expect(result.poolId).toBe(canonical.id)
 
     // Attempted duplicate rows are marked FAILED with an explanatory error.
     const failed = await prisma.twilioPhoneNumber.findMany({
-      where: { phoneNumber: '+61400000003', provisioningStatus: 'FAILED' },
+      where: { phoneNumber: ap05, provisioningStatus: 'FAILED' },
     })
     expect(failed.length).toBeGreaterThan(0)
     expect(failed[0].provisioningError).toMatch(/Duplicate purchase suppressed/)
@@ -335,5 +338,186 @@ describe('Twilio provisioning service', () => {
     expect(row?.sid).toBe(`${P}_PN_retry10`)
     expect(row?.provisioningError).toBeNull()
     expect(row?.purchasedAt).not.toBeNull()
+  })
+
+  // ── Uncertain-outcome reconciliation and atomic claim (final corrections) ────
+
+  /** Routes Twilio REST mock calls, counting purchase POSTs. */
+  function uncertainFetch(opts: {
+    postFailuresBeforeSuccess: number
+    ownedSid?: string | null
+    purchaseSid?: string
+    phoneNumber: string
+    abortFirst?: boolean
+    postDelayMs?: number
+  }): { fetch: ReturnType<typeof vi.fn>; purchases: () => number } {
+    let purchaseAttempts = 0
+    const fn = vi.fn(async (_url: string, init?: RequestInit) => {
+      const url = String(_url)
+      const method = init?.method ?? 'GET'
+
+      if (method === 'POST' && url.includes('/IncomingPhoneNumbers/AU/Local.json')) {
+        purchaseAttempts += 1
+        // Optional in-flight window so a second caller observes the row in its
+        // CLAIMED attempt state — a genuinely overlapping takeover race.
+        if (opts.postDelayMs) await new Promise((r) => setTimeout(r, opts.postDelayMs))
+        if (purchaseAttempts <= opts.postFailuresBeforeSuccess) {
+          if (opts.abortFirst) {
+            const aborted: any = new Error('The operation was aborted')
+            aborted.name = 'AbortError'
+            return Promise.reject(aborted)
+          }
+          return Promise.resolve(new Response(null, { status: 500 }))
+        }
+        return Promise.resolve(jsonResponse(201, {
+          sid: opts.purchaseSid,
+          phone_number: opts.phoneNumber,
+          account_sid: ENV.TWILIO_SUBACCOUNT_SID,
+        }))
+      }
+
+      if (method === 'GET' && url.includes('/IncomingPhoneNumbers.json?')) {
+        const owned = opts.ownedSid
+          ? [{ sid: opts.ownedSid, phone_number: opts.phoneNumber }]
+          : []
+        return Promise.resolve(jsonResponse(200, { incoming_phone_numbers: owned }))
+      }
+
+      return Promise.resolve(jsonResponse(404, { message: 'unmatched' }))
+    })
+    return { fetch: fn, purchases: () => purchaseAttempts }
+  }
+
+  // Run-unique phones for the safety tests — static literals collide with
+  // leftover rows from aborted runs because phoneNumber is unique in the pool.
+  const uniqTail = String(Date.now()).slice(-7)
+  const ph11 = `+614${uniqTail}1`
+  const ph12 = `+614${uniqTail}2`
+  const ph13 = `+614${uniqTail}3`
+  const ph14 = `+614${uniqTail}4`
+  // TWPR-05 run-unique pair: canonical-stored number vs purchased number.
+  const cp05 = `+614${uniqTail}5`
+  const ap05 = `+614${uniqTail}6`
+
+  it('TWPR-11: purchase succeeds but the response is lost — SID recovered from inventory', async () => {
+    const phone = ph11
+    const mock = uncertainFetch({
+      postFailuresBeforeSuccess: 99, // POST always "fails" uncertainly
+      ownedSid: `${P}_PN_rec11`,
+      phoneNumber: phone,
+    })
+    vi.stubGlobal('fetch', mock.fetch)
+
+    const result = await provisionVoiceNumber({ phoneNumber: phone })
+
+    // Recovery, not a second purchase.
+    expect(result.sid).toBe(`${P}_PN_rec11`)
+    expect(mock.purchases()).toBe(1)
+
+    const row = await prisma.twilioPhoneNumber.findFirst({
+      where: { phoneNumber: phone, provisioningStatus: 'PROVISIONED' },
+    })
+    expect(row).not.toBeNull()
+    expect(row?.sid).toBe(`${P}_PN_rec11`)
+    expect(row?.purchasedAt).not.toBeNull()
+  })
+
+  it('TWPR-12: purchase timeout followed by successful inventory reconciliation', async () => {
+    const phone = ph12
+    const mock = uncertainFetch({
+      postFailuresBeforeSuccess: 99,
+      ownedSid: `${P}_PN_rec12`,
+      phoneNumber: phone,
+      abortFirst: true, // timeout-shaped uncertain failure
+    })
+    vi.stubGlobal('fetch', mock.fetch)
+
+    const result = await provisionVoiceNumber({ phoneNumber: phone })
+    expect(result.sid).toBe(`${P}_PN_rec12`)
+    expect(mock.purchases()).toBe(1)
+
+    const row = await prisma.twilioPhoneNumber.findFirst({
+      where: { phoneNumber: phone, provisioningStatus: 'PROVISIONED' },
+    })
+    expect(row?.sid).toBe(`${P}_PN_rec12`)
+  })
+
+  it('TWPR-13: confirmed unsuccessful purchase, then a safe in-place retry succeeds', async () => {
+    const phone = ph13
+
+    // Definitive rejection — regulatory bundle missing.
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(
+      jsonResponse(400, { message: 'Regulatory bundle missing for this number' })
+    )))
+    await expect(provisionVoiceNumber({ phoneNumber: phone })).rejects.toThrow(/Regulatory bundle missing/)
+
+    const failedRow = await prisma.twilioPhoneNumber.findFirst({
+      where: { phoneNumber: phone, provisioningStatus: 'FAILED' },
+    })
+    expect(failedRow).not.toBeNull()
+
+    // Safe retry: reconciliation confirms absence, then the POST succeeds.
+    const mock = uncertainFetch({
+      postFailuresBeforeSuccess: 0,
+      purchaseSid: `${P}_PN_retry13`,
+      ownedSid: null,
+      phoneNumber: phone,
+    })
+    vi.stubGlobal('fetch', mock.fetch)
+
+    const result = await provisionVoiceNumber({ phoneNumber: phone })
+    expect(result.poolId).toBe(failedRow!.id) // same row — no second record
+    expect(result.sid).toBe(`${P}_PN_retry13`)
+    expect(mock.purchases()).toBe(1)
+
+    const row = await prisma.twilioPhoneNumber.findUnique({ where: { id: failedRow!.id } })
+    expect(row?.provisioningStatus).toBe('PROVISIONED')
+    expect(row?.provisioningError).toBeNull()
+  })
+
+  it('TWPR-14: two simultaneous stale-row takeovers produce exactly one Twilio purchase', async () => {
+    const phone = ph14
+    const stale = await prisma.twilioPhoneNumber.create({
+      data: {
+        sid: `pending-${Date.now()}-take14`,
+        phoneNumber: phone,
+        status: 'PROVISIONING',
+        provisioningStatus: 'PROVISIONING',
+        accountSid: ENV.TWILIO_SUBACCOUNT_SID,
+      },
+    })
+    await prisma.$executeRaw`UPDATE "TwilioPhoneNumber" SET "updatedAt" = NOW() - INTERVAL '15 minutes' WHERE id = ${stale.id}`
+
+    const mock = uncertainFetch({
+      postFailuresBeforeSuccess: 0,
+      purchaseSid: `${P}_PN_take14`,
+      ownedSid: null,
+      phoneNumber: phone,
+      postDelayMs: 60, // keep the purchase in flight while the second caller races
+    })
+    vi.stubGlobal('fetch', mock.fetch)
+
+    const outcomes = await Promise.allSettled([
+      provisionVoiceNumber({ phoneNumber: phone }),
+      // Stagger the second caller just past the first claim so it observes the
+      // row in its CLAIMED attempt state — deterministic overlap, not a
+      // post-success idempotent fast-path.
+      new Promise((resolve) => setTimeout(resolve, 25)).then(() =>
+        provisionVoiceNumber({ phoneNumber: phone })
+      ),
+    ])
+
+    // Exactly one takeover may reach Twilio; the overlapping caller is
+    // rejected with the explicit in-progress error.
+    expect(outcomes.filter(o => o.status === 'fulfilled').length).toBe(1)
+    const loser = outcomes.find(o => o.status === 'rejected') as PromiseRejectedResult
+    expect(String(loser?.reason?.message)).toMatch(/already in progress/)
+
+    // Exactly one purchase POST reached Twilio.
+    expect(mock.purchases()).toBe(1)
+
+    const row = await prisma.twilioPhoneNumber.findUnique({ where: { id: stale.id } })
+    expect(row?.provisioningStatus).toBe('PROVISIONED')
+    expect(row?.sid).toBe(`${P}_PN_take14`)
   })
 })
