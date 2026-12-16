@@ -4,23 +4,14 @@
  * Tests the GET, suspend-line and reactivate-line route handlers using
  * Vitest mocks for session and Prisma. No real DB connections.
  *
- * Coverage:
- *  GET  — RBAC, provider not found, NO_BUSINESS, NO_CONFIG, ACTIVE,
- *         no DrivingProviderProfile, BUSINESS_INACTIVE, missing capabilities,
- *         greeting script preview truncation
- *  POST suspend-line   — RBAC, provider not found, no profile, no line,
- *                        already suspended, happy path
- *  POST reactivate-line — RBAC, provider not found, no business, inactive
- *                         business, no aiConfig, no line, already ACTIVE,
- *                         happy path, no profile
- *
- * All mocks use Vitest (vi.*) — no Jest syntax.
+ * Voice line state is provided via the Provider.voiceLine relation
+ * (ProviderVoiceLine is the canonical source of truth).
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-// ── Mocks (must be declared before any import of the mocked module) ─────────
+// ── Mocks (declared before any import of the mocked module) ─────────────────
 
 vi.mock('next-auth', () => ({ getServerSession: vi.fn() }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
@@ -33,15 +24,14 @@ vi.mock('@/lib/services/voice-line-service', () => ({
   DEDICATED_LINE_TIERS: ['PRO', 'STUDIO', 'PREMIUM'],
 }))
 
-// Prisma mock — returns undefined for every method unless overridden per-test
+// Prisma mock — provider.findUnique returns the fixture; routes read
+// provider.voiceLine (ProviderVoiceLine relation) from that fixture.
 const mockProvider = { findUnique: vi.fn() }
-const mockDrivingProfile = { findUnique: vi.fn() }
 
 vi.mock('@/lib/prisma', () => ({
   prisma: new Proxy({} as any, {
     get(_: any, prop: string) {
-      if (prop === 'provider')              return mockProvider
-      if (prop === 'drivingProviderProfile') return mockDrivingProfile
+      if (prop === 'provider') return mockProvider
       return vi.fn()
     },
   }),
@@ -52,15 +42,15 @@ vi.mock('@/lib/prisma', () => ({
 import { getServerSession } from 'next-auth'
 import { requirePermission } from '@/lib/auth/requireRole'
 import { suspendVoiceLine, reactivateVoiceLine } from '@/lib/services/voice-line-service'
-import { GET }                from '@/app/api/admin/instructors/[id]/ai-receptionist/route'
+import { GET }                    from '@/app/api/admin/instructors/[id]/ai-receptionist/route'
 import { POST as suspendPOST }    from '@/app/api/admin/instructors/[id]/ai-receptionist/suspend-line/route'
 import { POST as reactivatePOST } from '@/app/api/admin/instructors/[id]/ai-receptionist/reactivate-line/route'
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
 const adminSession = { user: { id: 'admin-1', role: 'ADMIN', email: 'admin@test.com' } }
-const permAllow  = null                      // requirePermission returns null = allowed
-const permDeny   = { status: 403 } as any   // non-null = denied
+const permAllow = null
+const permDeny  = { status: 403 } as any
 
 function makeReq(id: string, body?: object): NextRequest {
   const url = `http://localhost/api/admin/instructors/${id}/ai-receptionist`
@@ -74,7 +64,7 @@ function makeReq(id: string, body?: object): NextRequest {
   return new NextRequest(url)
 }
 
-/** Full provider fixture — override individual fields per test */
+/** Provider fixture — voiceLine mirrors the ProviderVoiceLine relation */
 function fullProvider(overrides: Record<string, any> = {}) {
   return {
     id: 'prov-1',
@@ -87,6 +77,10 @@ function fullProvider(overrides: Record<string, any> = {}) {
     voiceLineRecord: {
       id: 'num-1', phoneNumber: '+61894001234', friendlyName: 'Perth Line',
       status: 'ASSIGNED', assignedAt: new Date('2026-01-01'), assignedBy: 'admin-1',
+    },
+    voiceLine: {
+      phoneNumber: '+61894001234',
+      voiceLineStatus: 'ACTIVE',
     },
     business: {
       id: 'biz-1', name: 'Test Business', templateSlug: 'driving',
@@ -105,9 +99,9 @@ function fullProvider(overrides: Record<string, any> = {}) {
   }
 }
 
-/** Full DrivingProviderProfile fixture */
-function fullDrivingProfile(overrides: Record<string, any> = {}) {
-  return { voiceLine: '+61894001234', voiceLineStatus: 'ACTIVE', voiceLineSid: 'PN123', ...overrides }
+/** Voice line state fixture (ProviderVoiceLine relation shape) */
+function voiceLineState(overrides: Record<string, any> = {}) {
+  return { phoneNumber: '+61894001234', voiceLineStatus: 'ACTIVE', ...overrides }
 }
 
 // ── Setup ────────────────────────────────────────────────────────────────────
@@ -118,9 +112,9 @@ beforeEach(() => {
   vi.mocked(requirePermission).mockResolvedValue(permAllow)
 })
 
-// ═══════════════════════════════════════════════════════════════════════════════
+// ═════════════════════════════════════════════════════════════════════════════
 // GET /api/admin/instructors/[id]/ai-receptionist
-// ═══════════════════════════════════════════════════════════════════════════════
+// ═════════════════════════════════════════════════════════════════════════════
 
 describe('GET /api/admin/instructors/[id]/ai-receptionist', () => {
   it('R-01: returns 403 without AI_RECEPTIONIST_VIEW permission', async () => {
@@ -137,9 +131,8 @@ describe('GET /api/admin/instructors/[id]/ai-receptionist', () => {
 
   it('R-03: returns NO_BUSINESS when provider has no business', async () => {
     mockProvider.findUnique.mockResolvedValue(
-      fullProvider({ businessId: null, business: null, voiceLineRecord: null })
+      fullProvider({ businessId: null, business: null, voiceLineRecord: null, voiceLine: null })
     )
-    mockDrivingProfile.findUnique.mockResolvedValue(null)
     const res = await GET(makeReq('prov-1'), { params: { id: 'prov-1' } })
     expect(res.status).toBe(200)
     expect((await res.json()).receptionistStatus).toBe('NO_BUSINESS')
@@ -154,10 +147,8 @@ describe('GET /api/admin/instructors/[id]/ai-receptionist', () => {
           aiConfig: null,
           capabilities: { aiReceptionist: true, voiceLine: true },
         },
+        voiceLine: voiceLineState({ phoneNumber: null, voiceLineStatus: 'NONE' }),
       })
-    )
-    mockDrivingProfile.findUnique.mockResolvedValue(
-      fullDrivingProfile({ voiceLineStatus: 'NONE', voiceLine: null })
     )
     const res = await GET(makeReq('prov-1'), { params: { id: 'prov-1' } })
     expect((await res.json()).receptionistStatus).toBe('NO_CONFIG')
@@ -165,7 +156,6 @@ describe('GET /api/admin/instructors/[id]/ai-receptionist', () => {
 
   it('R-05: returns ACTIVE when all conditions met', async () => {
     mockProvider.findUnique.mockResolvedValue(fullProvider())
-    mockDrivingProfile.findUnique.mockResolvedValue(fullDrivingProfile())
     const res = await GET(makeReq('prov-1'), { params: { id: 'prov-1' } })
     expect(res.status).toBe(200)
     const body = await res.json()
@@ -174,11 +164,10 @@ describe('GET /api/admin/instructors/[id]/ai-receptionist', () => {
     expect(body.eligibleForLine).toBe(true)
   })
 
-  it('R-06: handles provider with no DrivingProviderProfile gracefully', async () => {
+  it('R-06: handles provider with no ProviderVoiceLine row — voiceLineStatus defaults to NONE', async () => {
     mockProvider.findUnique.mockResolvedValue(
-      fullProvider({ business: { ...fullProvider().business, aiConfig: null } })
+      fullProvider({ voiceLine: null, business: { ...fullProvider().business, aiConfig: null } })
     )
-    mockDrivingProfile.findUnique.mockResolvedValue(null)
     const res = await GET(makeReq('prov-1'), { params: { id: 'prov-1' } })
     expect(res.status).toBe(200)
     expect((await res.json()).voiceLineStatus).toBe('NONE')
@@ -186,10 +175,10 @@ describe('GET /api/admin/instructors/[id]/ai-receptionist', () => {
 
   it('R-07: returns BUSINESS_INACTIVE when business.isActive is false', async () => {
     mockProvider.findUnique.mockResolvedValue(
-      fullProvider({ business: { ...fullProvider().business, isActive: false } })
-    )
-    mockDrivingProfile.findUnique.mockResolvedValue(
-      fullDrivingProfile({ voiceLineStatus: 'SUSPENDED' })
+      fullProvider({
+        business: { ...fullProvider().business, isActive: false },
+        voiceLine: voiceLineState({ voiceLineStatus: 'SUSPENDED' }),
+      })
     )
     const res = await GET(makeReq('prov-1'), { params: { id: 'prov-1' } })
     expect((await res.json()).receptionistStatus).toBe('BUSINESS_INACTIVE')
@@ -199,7 +188,6 @@ describe('GET /api/admin/instructors/[id]/ai-receptionist', () => {
     mockProvider.findUnique.mockResolvedValue(
       fullProvider({ business: { ...fullProvider().business, capabilities: null } })
     )
-    mockDrivingProfile.findUnique.mockResolvedValue(fullDrivingProfile())
     const res = await GET(makeReq('prov-1'), { params: { id: 'prov-1' } })
     const body = await res.json()
     expect(body.receptionistStatus).toBe('CONFIGURED_NO_LINE')
@@ -216,17 +204,16 @@ describe('GET /api/admin/instructors/[id]/ai-receptionist', () => {
         },
       })
     )
-    mockDrivingProfile.findUnique.mockResolvedValue(fullDrivingProfile())
     const res = await GET(makeReq('prov-1'), { params: { id: 'prov-1' } })
     const body = await res.json()
-    expect(body.aiConfig.greetingScriptPreview.length).toBeLessThanOrEqual(124) // 120 + '…'
+    expect(body.aiConfig.greetingScriptPreview.length).toBeLessThanOrEqual(124)
     expect(JSON.stringify(body)).not.toContain('A'.repeat(150))
   })
 })
 
-// ═══════════════════════════════════════════════════════════════════════════════
+// ═════════════════════════════════════════════════════════════════════════════
 // POST suspend-line
-// ═══════════════════════════════════════════════════════════════════════════════
+// ═════════════════════════════════════════════════════════════════════════════
 
 describe('POST suspend-line', () => {
   it('S-01: returns 403 without AI_RECEPTIONIST_MANAGE permission', async () => {
@@ -243,18 +230,16 @@ describe('POST suspend-line', () => {
     expect(vi.mocked(suspendVoiceLine)).not.toHaveBeenCalled()
   })
 
-  it('S-03: returns 400 when provider has no DrivingProviderProfile', async () => {
-    mockProvider.findUnique.mockResolvedValue(fullProvider())
-    mockDrivingProfile.findUnique.mockResolvedValue(null)
+  it('S-03: returns 400 when provider has no ProviderVoiceLine row', async () => {
+    mockProvider.findUnique.mockResolvedValue(fullProvider({ voiceLine: null }))
     const res = await suspendPOST(makeReq('prov-1'), { params: { id: 'prov-1' } })
     expect(res.status).toBe(400)
     expect(vi.mocked(suspendVoiceLine)).not.toHaveBeenCalled()
   })
 
   it('S-04: returns 400 when no voice line is assigned', async () => {
-    mockProvider.findUnique.mockResolvedValue(fullProvider())
-    mockDrivingProfile.findUnique.mockResolvedValue(
-      fullDrivingProfile({ voiceLine: null, voiceLineStatus: 'NONE' })
+    mockProvider.findUnique.mockResolvedValue(
+      fullProvider({ voiceLine: voiceLineState({ phoneNumber: null, voiceLineStatus: 'NONE' }) })
     )
     const res = await suspendPOST(makeReq('prov-1'), { params: { id: 'prov-1' } })
     expect(res.status).toBe(400)
@@ -262,9 +247,8 @@ describe('POST suspend-line', () => {
   })
 
   it('S-05: returns 409 when line is already suspended', async () => {
-    mockProvider.findUnique.mockResolvedValue(fullProvider())
-    mockDrivingProfile.findUnique.mockResolvedValue(
-      fullDrivingProfile({ voiceLineStatus: 'SUSPENDED' })
+    mockProvider.findUnique.mockResolvedValue(
+      fullProvider({ voiceLine: voiceLineState({ voiceLineStatus: 'SUSPENDED' }) })
     )
     const res = await suspendPOST(makeReq('prov-1'), { params: { id: 'prov-1' } })
     expect(res.status).toBe(409)
@@ -273,7 +257,6 @@ describe('POST suspend-line', () => {
 
   it('S-06: suspends an ACTIVE line successfully', async () => {
     mockProvider.findUnique.mockResolvedValue(fullProvider())
-    mockDrivingProfile.findUnique.mockResolvedValue(fullDrivingProfile())
     const res = await suspendPOST(makeReq('prov-1'), { params: { id: 'prov-1' } })
     expect(res.status).toBe(200)
     expect(vi.mocked(suspendVoiceLine)).toHaveBeenCalledWith('prov-1')
@@ -281,9 +264,9 @@ describe('POST suspend-line', () => {
   })
 })
 
-// ═══════════════════════════════════════════════════════════════════════════════
+// ═════════════════════════════════════════════════════════════════════════════
 // POST reactivate-line
-// ═══════════════════════════════════════════════════════════════════════════════
+// ═════════════════════════════════════════════════════════════════════════════
 
 describe('POST reactivate-line', () => {
   it('RA-01: returns 403 without AI_RECEPTIONIST_MANAGE permission', async () => {
@@ -300,9 +283,8 @@ describe('POST reactivate-line', () => {
   })
 
   it('RA-03: returns 400 when provider has no Business', async () => {
-    mockProvider.findUnique.mockResolvedValue(fullProvider({ business: null }))
-    mockDrivingProfile.findUnique.mockResolvedValue(
-      fullDrivingProfile({ voiceLineStatus: 'SUSPENDED' })
+    mockProvider.findUnique.mockResolvedValue(
+      fullProvider({ business: null, voiceLine: voiceLineState({ voiceLineStatus: 'SUSPENDED' }) })
     )
     const res = await reactivatePOST(makeReq('prov-1'), { params: { id: 'prov-1' } })
     expect(res.status).toBe(400)
@@ -311,10 +293,10 @@ describe('POST reactivate-line', () => {
 
   it('RA-04: returns 400 when business is inactive', async () => {
     mockProvider.findUnique.mockResolvedValue(
-      fullProvider({ business: { ...fullProvider().business, isActive: false } })
-    )
-    mockDrivingProfile.findUnique.mockResolvedValue(
-      fullDrivingProfile({ voiceLineStatus: 'SUSPENDED' })
+      fullProvider({
+        business: { ...fullProvider().business, isActive: false },
+        voiceLine: voiceLineState({ voiceLineStatus: 'SUSPENDED' }),
+      })
     )
     const res = await reactivatePOST(makeReq('prov-1'), { params: { id: 'prov-1' } })
     expect(res.status).toBe(400)
@@ -324,10 +306,10 @@ describe('POST reactivate-line', () => {
 
   it('RA-05: returns 400 when aiConfig is missing', async () => {
     mockProvider.findUnique.mockResolvedValue(
-      fullProvider({ business: { ...fullProvider().business, aiConfig: null } })
-    )
-    mockDrivingProfile.findUnique.mockResolvedValue(
-      fullDrivingProfile({ voiceLineStatus: 'SUSPENDED' })
+      fullProvider({
+        business: { ...fullProvider().business, aiConfig: null },
+        voiceLine: voiceLineState({ voiceLineStatus: 'SUSPENDED' }),
+      })
     )
     const res = await reactivatePOST(makeReq('prov-1'), { params: { id: 'prov-1' } })
     expect(res.status).toBe(400)
@@ -336,9 +318,8 @@ describe('POST reactivate-line', () => {
   })
 
   it('RA-06: returns 400 when no voice line is assigned', async () => {
-    mockProvider.findUnique.mockResolvedValue(fullProvider())
-    mockDrivingProfile.findUnique.mockResolvedValue(
-      fullDrivingProfile({ voiceLine: null, voiceLineStatus: 'NONE' })
+    mockProvider.findUnique.mockResolvedValue(
+      fullProvider({ voiceLine: voiceLineState({ phoneNumber: null, voiceLineStatus: 'NONE' }) })
     )
     const res = await reactivatePOST(makeReq('prov-1'), { params: { id: 'prov-1' } })
     expect(res.status).toBe(400)
@@ -347,16 +328,14 @@ describe('POST reactivate-line', () => {
 
   it('RA-07: returns 409 when line is already ACTIVE', async () => {
     mockProvider.findUnique.mockResolvedValue(fullProvider())
-    mockDrivingProfile.findUnique.mockResolvedValue(fullDrivingProfile())
     const res = await reactivatePOST(makeReq('prov-1'), { params: { id: 'prov-1' } })
     expect(res.status).toBe(409)
     expect(vi.mocked(reactivateVoiceLine)).not.toHaveBeenCalled()
   })
 
   it('RA-08: reactivates a SUSPENDED line when all eligibility checks pass', async () => {
-    mockProvider.findUnique.mockResolvedValue(fullProvider())
-    mockDrivingProfile.findUnique.mockResolvedValue(
-      fullDrivingProfile({ voiceLineStatus: 'SUSPENDED' })
+    mockProvider.findUnique.mockResolvedValue(
+      fullProvider({ voiceLine: voiceLineState({ voiceLineStatus: 'SUSPENDED' }) })
     )
     const res = await reactivatePOST(makeReq('prov-1'), { params: { id: 'prov-1' } })
     expect(res.status).toBe(200)
@@ -364,9 +343,8 @@ describe('POST reactivate-line', () => {
     expect((await res.json()).voiceLineStatus).toBe('ACTIVE')
   })
 
-  it('RA-09: returns 400 when no DrivingProviderProfile exists', async () => {
-    mockProvider.findUnique.mockResolvedValue(fullProvider())
-    mockDrivingProfile.findUnique.mockResolvedValue(null)
+  it('RA-09: returns 400 when no ProviderVoiceLine row exists', async () => {
+    mockProvider.findUnique.mockResolvedValue(fullProvider({ voiceLine: null }))
     const res = await reactivatePOST(makeReq('prov-1'), { params: { id: 'prov-1' } })
     expect(res.status).toBe(400)
     expect(vi.mocked(reactivateVoiceLine)).not.toHaveBeenCalled()

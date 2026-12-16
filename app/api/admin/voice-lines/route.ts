@@ -26,20 +26,21 @@ export async function GET(req: NextRequest) {
     }),
   ])
 
-  // Fetch voiceLineStatus for all assigned providers in a single query
+  // Fetch voiceLineStatus for all assigned providers in a single query.
+  // Canonical source: ProviderVoiceLine (industry-agnostic).
   const assignedProviderIds = numbers
     .map((n) => n.assignedTo)
     .filter((id): id is string => !!id)
 
-  const drivingProfiles = assignedProviderIds.length > 0
-    ? await (prisma as any).drivingProviderProfile.findMany({
+  const voiceLines = assignedProviderIds.length > 0
+    ? await prisma.providerVoiceLine.findMany({
         where: { providerId: { in: assignedProviderIds } },
         select: { providerId: true, voiceLineStatus: true },
       })
     : []
 
-  const profileByProvider = new Map<string, string>(
-    drivingProfiles.map((p: { providerId: string; voiceLineStatus: string }) => [p.providerId, p.voiceLineStatus])
+  const statusByProvider = new Map<string, string>(
+    voiceLines.map((v: { providerId: string; voiceLineStatus: string }) => [v.providerId, v.voiceLineStatus])
   )
 
   // Flatten voiceLineStatus onto the provider object for the UI
@@ -48,7 +49,7 @@ export async function GET(req: NextRequest) {
     provider: n.provider
       ? {
           ...n.provider,
-          voiceLineStatus: (n.assignedTo ? profileByProvider.get(n.assignedTo) : undefined) ?? 'NONE',
+          voiceLineStatus: (n.assignedTo ? statusByProvider.get(n.assignedTo) : undefined) ?? 'NONE',
         }
       : null,
   }))

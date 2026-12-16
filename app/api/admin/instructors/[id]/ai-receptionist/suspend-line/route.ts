@@ -8,7 +8,7 @@
  * Permission: AI_RECEPTIONIST_MANAGE
  *
  * Preconditions:
- * - Provider must have a DrivingProviderProfile with an assigned voiceLine.
+ * - Provider must have an assigned voice line (ProviderVoiceLine.phoneNumber).
  * - voiceLineStatus must be ACTIVE (suspending an already-suspended line is a no-op error).
  *
  * Audit: logs actor, provider, action and outcome. Does NOT log phone number,
@@ -42,7 +42,12 @@ export async function POST(
   try {
     provider = await prisma.provider.findUnique({
       where: { id: providerId },
-      select: { id: true, name: true },
+      select: {
+        id: true,
+        name: true,
+        // Canonical voice line state — industry-agnostic
+        voiceLine: { select: { phoneNumber: true, voiceLineStatus: true } },
+      },
     })
   } catch (dbError: any) {
     console.error(`[Suspend Voice Line] Database error fetching Provider ${providerId}:`, dbError)
@@ -56,41 +61,26 @@ export async function POST(
     return NextResponse.json({ error: 'Provider not found' }, { status: 404 })
   }
 
-  // ── Check DrivingProviderProfile ──────────────────────────────────────────
-  // Not every provider has a DrivingProviderProfile. Distinguish:
-  // - Profile genuinely absent → return 400 (no line to suspend)
-  // - Database query failure → return 500
-  let drivingProfile: { voiceLine: string | null; voiceLineStatus: string } | null = null
-  try {
-    drivingProfile = await (prisma as any).drivingProviderProfile.findUnique({
-      where: { providerId },
-      select: { voiceLine: true, voiceLineStatus: true },
-    })
-  } catch (dbError: any) {
-    console.error(`[Suspend Voice Line] Database error fetching DrivingProviderProfile for provider ${providerId}:`, dbError)
-    return NextResponse.json(
-      { error: 'Database error fetching provider profile', code: 'DB_ERROR' },
-      { status: 500 }
-    )
-  }
+  // ── Check voice line state (canonical source: ProviderVoiceLine) ──────────
+  const providerVoiceLine = provider.voiceLine
 
-  if (!drivingProfile?.voiceLine) {
+  if (!providerVoiceLine?.phoneNumber) {
     return NextResponse.json(
       { error: 'Provider has no assigned voice line to suspend.' },
       { status: 400 }
     )
   }
 
-  if (drivingProfile.voiceLineStatus === 'SUSPENDED') {
+  if (providerVoiceLine.voiceLineStatus === 'SUSPENDED') {
     return NextResponse.json(
       { error: 'Voice line is already suspended.' },
       { status: 409 }
     )
   }
 
-  if (drivingProfile.voiceLineStatus !== 'ACTIVE') {
+  if (providerVoiceLine.voiceLineStatus !== 'ACTIVE') {
     return NextResponse.json(
-      { error: `Cannot suspend a line with status: ${drivingProfile.voiceLineStatus}` },
+      { error: `Cannot suspend a line with status: ${providerVoiceLine.voiceLineStatus}` },
       { status: 400 }
     )
   }
@@ -110,7 +100,7 @@ export async function POST(
     metadata: {
       providerName: provider.name,
       // previousStatus recorded so audit trail is self-contained
-      previousStatus: drivingProfile.voiceLineStatus,
+      previousStatus: providerVoiceLine.voiceLineStatus,
       newStatus: 'SUSPENDED',
       // phoneNumber intentionally omitted from audit log
     },

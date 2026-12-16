@@ -1,14 +1,12 @@
 /**
  * Voice Line PATCH Route — Actual HTTP Handler Tests
  *
- * Tests the real PATCH /api/admin/voice-lines/:id route handler
- * including authentication, authorization, Zod validation, service errors,
- * and DB persistence.
- *
- * All DB rows keyed off prefix P. afterAll deletes all rows by prefix.
+ * Invokes the real PATCH /api/admin/voice-lines/:id handler and verifies
+ * authentication, authorization, Zod validation, service error propagation,
+ * and persistence to ProviderVoiceLine + TwilioPhoneNumber.
  */
 
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 import { prisma } from '@/lib/prisma'
 
@@ -29,6 +27,25 @@ function makeReq(numberId: string, body: object): NextRequest {
   })
 }
 
+async function makeBizAndProvider(suffix: string) {
+  const biz = await prisma.business.create({
+    data: { id: `${P}_biz_${suffix}`, name: `${P} Biz ${suffix}`, supportEmail: `${P}${suffix}@test.com` },
+  })
+  const provider = await prisma.provider.create({
+    data: {
+      id: `${P}_p_${suffix}`,
+      name: `${P} ${suffix}`,
+      phone: `04003${suffix.padStart(4, '0')}`,
+      hourlyRate: 60,
+      subscriptionTier: 'PRO',
+      approvalStatus: 'APPROVED',
+      businessId: biz.id,
+      industry: 'driving',
+    },
+  })
+  return provider
+}
+
 describe('PATCH /api/admin/voice-lines/:id — actual route handler', () => {
   beforeAll(async () => {
     const dbUrl = process.env.DATABASE_URL ?? ''
@@ -39,6 +56,7 @@ describe('PATCH /api/admin/voice-lines/:id — actual route handler', () => {
 
   afterAll(async () => {
     await prisma.$executeRaw`DELETE FROM "TwilioPhoneNumber" WHERE sid LIKE ${P + '%'}`
+    await prisma.$executeRaw`DELETE FROM "ProviderVoiceLine" WHERE "providerId" IN (SELECT id FROM "Provider" WHERE id LIKE ${P + '%'})`
     await prisma.$executeRaw`DELETE FROM "DrivingProviderProfile" WHERE "providerId" IN (SELECT id FROM "Provider" WHERE id LIKE ${P + '%'})`
     await prisma.$executeRaw`DELETE FROM "Provider" WHERE id LIKE ${P + '%'}`
     await prisma.$executeRaw`DELETE FROM "Business" WHERE id LIKE ${P + '%'}`
@@ -83,22 +101,8 @@ describe('PATCH /api/admin/voice-lines/:id — actual route handler', () => {
     expect((await res.json()).error).toMatch(/providerId is required/i)
   })
 
-  it('VLR-06: assigns successfully and verifies both DB records', async () => {
-    const biz = await prisma.business.create({
-      data: { id: `${P}_biz_vlr06`, name: `${P} VLR06 Biz`, supportEmail: `${P}vlr06@test.com` },
-    })
-    const provider = await prisma.provider.create({
-      data: {
-        id: `${P}_p_vlr06`,
-        name: `${P} VLR06`,
-        phone: '0400306006',
-        hourlyRate: 60,
-        subscriptionTier: 'PRO',
-        approvalStatus: 'APPROVED',
-        businessId: biz.id,
-        industry: 'driving',
-      },
-    })
+  it('VLR-06: assigns successfully — writes pool + ProviderVoiceLine', async () => {
+    const provider = await makeBizAndProvider('vlr06')
     const number = await prisma.twilioPhoneNumber.create({
       data: { phoneNumber: '+61400306001', sid: `${P}_n_vlr06`, areaCode: '04', status: 'AVAILABLE' },
     })
@@ -113,9 +117,9 @@ describe('PATCH /api/admin/voice-lines/:id — actual route handler', () => {
     const num = await prisma.twilioPhoneNumber.findUnique({ where: { id: number.id } })
     expect(num?.status).toBe('ASSIGNED')
 
-    const profile = await prisma.drivingProviderProfile.findUnique({ where: { providerId: provider.id } })
-    expect(profile?.voiceLine).toBe(number.phoneNumber)
-    expect(profile?.voiceLineStatus).toBe('ACTIVE')
+    const pvl = await prisma.providerVoiceLine.findUnique({ where: { providerId: provider.id } })
+    expect(pvl?.phoneNumber).toBe(number.phoneNumber)
+    expect(pvl?.voiceLineStatus).toBe('ACTIVE')
   })
 
   it('VLR-07: returns 400 when service throws — provider not found', async () => {
@@ -128,23 +132,9 @@ describe('PATCH /api/admin/voice-lines/:id — actual route handler', () => {
   })
 
   it('VLR-08: returns 400 when provider already has a line', async () => {
-    const biz = await prisma.business.create({
-      data: { id: `${P}_biz_vlr08`, name: `${P} VLR08 Biz`, supportEmail: `${P}vlr08@test.com` },
-    })
-    const provider = await prisma.provider.create({
-      data: {
-        id: `${P}_p_vlr08`,
-        name: `${P} VLR08`,
-        phone: '0400308008',
-        hourlyRate: 60,
-        subscriptionTier: 'PRO',
-        approvalStatus: 'APPROVED',
-        businessId: biz.id,
-        industry: 'driving',
-      },
-    })
-    await prisma.drivingProviderProfile.create({
-      data: { providerId: provider.id, voiceLine: '+61400999308', voiceLineSid: `${P}_existing08`, voiceLineStatus: 'ACTIVE' },
+    const provider = await makeBizAndProvider('vlr08')
+    await prisma.providerVoiceLine.create({
+      data: { providerId: provider.id, phoneNumber: '+61400999308', voiceLineSid: `${P}_existing08`, voiceLineStatus: 'ACTIVE' },
     })
     const number = await prisma.twilioPhoneNumber.create({
       data: { phoneNumber: '+61400308001', sid: `${P}_n_vlr08`, areaCode: '04', status: 'AVAILABLE' },
@@ -152,5 +142,58 @@ describe('PATCH /api/admin/voice-lines/:id — actual route handler', () => {
     const res = await PATCH(makeReq(number.id, { action: 'assign', providerId: provider.id }), { params: { id: number.id } })
     expect(res.status).toBe(400)
     expect((await res.json()).error).toMatch(/already has a voice line/i)
+  })
+
+  it('VLR-09: release action clears ProviderVoiceLine and returns number to pool', async () => {
+    const provider = await makeBizAndProvider('vlr09')
+    const number = await prisma.twilioPhoneNumber.create({
+      data: { phoneNumber: '+61400309001', sid: `${P}_n_vlr09`, areaCode: '04', status: 'ASSIGNED', assignedTo: provider.id },
+    })
+    await prisma.providerVoiceLine.create({
+      data: { providerId: provider.id, phoneNumber: number.phoneNumber, voiceLineSid: number.sid, voiceLineStatus: 'ACTIVE' },
+    })
+
+    const res = await PATCH(makeReq(number.id, { action: 'release' }), { params: { id: number.id } })
+    expect(res.status).toBe(200)
+
+    const num = await prisma.twilioPhoneNumber.findUnique({ where: { id: number.id } })
+    expect(num?.status).toBe('AVAILABLE')
+    expect(num?.assignedTo).toBeNull()
+
+    const pvl = await prisma.providerVoiceLine.findUnique({ where: { providerId: provider.id } })
+    expect(pvl?.phoneNumber).toBeNull()
+    expect(pvl?.voiceLineStatus).toBe('NONE')
+  })
+
+  it('VLR-10: suspend and reactivate actions update ProviderVoiceLine status', async () => {
+    const provider = await makeBizAndProvider('vlr10')
+    const number = await prisma.twilioPhoneNumber.create({
+      data: { phoneNumber: '+61400310001', sid: `${P}_n_vlr10`, areaCode: '04', status: 'ASSIGNED', assignedTo: provider.id },
+    })
+    await prisma.providerVoiceLine.create({
+      data: { providerId: provider.id, phoneNumber: number.phoneNumber, voiceLineSid: number.sid, voiceLineStatus: 'ACTIVE' },
+    })
+
+    const suspendRes = await PATCH(makeReq(number.id, { action: 'suspend' }), { params: { id: number.id } })
+    expect(suspendRes.status).toBe(200)
+
+    let pvl = await prisma.providerVoiceLine.findUnique({ where: { providerId: provider.id } })
+    expect(pvl?.voiceLineStatus).toBe('SUSPENDED')
+
+    const reactivateRes = await PATCH(makeReq(number.id, { action: 'reactivate' }), { params: { id: number.id } })
+    expect(reactivateRes.status).toBe(200)
+
+    pvl = await prisma.providerVoiceLine.findUnique({ where: { providerId: provider.id } })
+    expect(pvl?.voiceLineStatus).toBe('ACTIVE')
+  })
+
+  it('VLR-11: rejects assignment of a quarantined number', async () => {
+    const provider = await makeBizAndProvider('vlr11')
+    const number = await prisma.twilioPhoneNumber.create({
+      data: { phoneNumber: '+61400311001', sid: `${P}_n_vlr11`, areaCode: '04', status: 'AVAILABLE', isQuarantined: true },
+    })
+    const res = await PATCH(makeReq(number.id, { action: 'assign', providerId: provider.id }), { params: { id: number.id } })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/quarantined/i)
   })
 })

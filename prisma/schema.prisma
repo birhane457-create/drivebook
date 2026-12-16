@@ -193,6 +193,7 @@ model Provider {
   subscriptions             Subscription[]
   cardOrders                CardOrder[]
   voiceLineRecord           TwilioPhoneNumber? @relation("AssignedToProvider")
+  voiceLine                 ProviderVoiceLine?
   quotes                    Quote[]
   // WLA-012: optional relation to Business
   // Industry / business type — persisted at registration so the session can
@@ -256,7 +257,34 @@ model TwilioPhoneNumber {
   phoneNumber  String    @unique
   friendlyName String?
   areaCode     String?
+
+  /// Pool status: AVAILABLE | ASSIGNED | PROVISIONING | FAILED | QUARANTINE
   status       String    @default("AVAILABLE")
+
+  /// Twilio Account SID that owns this number (shared DriveBook subaccount).
+  /// Null for numbers entered manually from the Twilio console.
+  accountSid   String?
+
+  /// Vapi phone-number ID (PhoneNumber.id in the Vapi API).
+  /// Set after the number is registered in Vapi and linked to an assistant.
+  vapiPhoneNumberId     String?   @unique
+
+  /// Provisioning lifecycle: MANUAL | PROVISIONING | PROVISIONED | VAPI_LINKED | FAILED | RELEASED
+  provisioningStatus    String    @default("MANUAL")
+
+  /// Last error from Twilio or Vapi provisioning or health-check attempt.
+  provisioningError     String?
+
+  /// When this number was purchased via the Twilio API. Null for manual entries.
+  purchasedAt           DateTime? @db.Timestamptz(6)
+
+  /// Timestamp of the last successful operational health verification.
+  lastVerifiedAt        DateTime? @db.Timestamptz(6)
+
+  /// True when the number is held in quarantine pending admin review.
+  /// Quarantined numbers cannot be assigned.
+  isQuarantined         Boolean   @default(false)
+
   assignedTo   String?   @unique
   assignedAt   DateTime? @db.Timestamptz(6)
   assignedBy   String?
@@ -268,7 +296,40 @@ model TwilioPhoneNumber {
   provider     Provider? @relation("AssignedToProvider", fields: [assignedTo], references: [id], onUpdate: NoAction)
 
   @@index([status])
+  @@index([provisioningStatus])
   @@index([assignedTo])
+}
+
+/// Industry-agnostic voice line assignment state for a provider.
+/// This is the canonical source of truth for all industries.
+/// DrivingProviderProfile.voiceLine / voiceLineSid / voiceLineStatus remain as a
+/// denormalised mirror for the driving dashboard only — do not write to them
+/// directly for assignment decisions.
+model ProviderVoiceLine {
+  id                String    @id @default(cuid())
+  providerId        String    @unique
+
+  /// E.164 phone number — mirrored from TwilioPhoneNumber.phoneNumber on assignment.
+  phoneNumber       String?
+
+  /// Twilio PN... SID — mirrored from TwilioPhoneNumber.sid.
+  voiceLineSid      String?
+
+  /// NONE | ACTIVE | SUSPENDED
+  voiceLineStatus   String    @default("NONE")
+
+  /// Vapi phone-number ID — mirrored from TwilioPhoneNumber.vapiPhoneNumberId.
+  vapiPhoneNumberId String?
+
+  /// When this number was most recently assigned to this provider.
+  assignedAt        DateTime? @db.Timestamptz(6)
+
+  createdAt         DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime  @updatedAt @db.Timestamptz(6)
+
+  provider          Provider  @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@index([voiceLineStatus])
 }
 
 model ProviderExpense {

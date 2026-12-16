@@ -7,7 +7,7 @@
  * Permission: AI_RECEPTIONIST_MANAGE
  *
  * Preconditions (all must pass):
- * 1. Provider has a DrivingProviderProfile with an assigned voiceLine.
+ * 1. Provider has an assigned voice line (ProviderVoiceLine.phoneNumber).
  * 2. voiceLineStatus is SUSPENDED (not NONE, not ACTIVE).
  * 3. Provider's linked Business is active (isActive: true).
  *    Reactivating a line for an inactive business would create a misleading
@@ -55,6 +55,8 @@ export async function POST(
             aiConfig: { select: { id: true } },
           },
         },
+        // Canonical voice line state — industry-agnostic
+        voiceLine: { select: { phoneNumber: true, voiceLineStatus: true } },
       },
     })
   } catch (dbError: any) {
@@ -92,26 +94,11 @@ export async function POST(
     )
   }
 
-  // ── Check DrivingProviderProfile ──────────────────────────────────────────
-  // Not every provider has a DrivingProviderProfile. Distinguish:
-  // - Profile genuinely absent → return 400 (no line to reactivate)
-  // - Database query failure → return 500
-  let drivingProfile: { voiceLine: string | null; voiceLineStatus: string } | null = null
-  try {
-    drivingProfile = await (prisma as any).drivingProviderProfile.findUnique({
-      where: { providerId },
-      select: { voiceLine: true, voiceLineStatus: true },
-    })
-  } catch (dbError: any) {
-    console.error(`[Reactivate Voice Line] Database error fetching DrivingProviderProfile for provider ${providerId}:`, dbError)
-    return NextResponse.json(
-      { error: 'Database error fetching provider profile', code: 'DB_ERROR' },
-      { status: 500 }
-    )
-  }
+  // ── Check voice line state (canonical source: ProviderVoiceLine) ──────────
+  const providerVoiceLine = provider.voiceLine
 
   // Precondition 1: must have an assigned line
-  if (!drivingProfile?.voiceLine) {
+  if (!providerVoiceLine?.phoneNumber) {
     return NextResponse.json(
       { error: 'Provider has no assigned voice line. Assign a number from Voice Lines first.' },
       { status: 400 }
@@ -119,16 +106,16 @@ export async function POST(
   }
 
   // Precondition 2: must be currently suspended
-  if (drivingProfile.voiceLineStatus === 'ACTIVE') {
+  if (providerVoiceLine.voiceLineStatus === 'ACTIVE') {
     return NextResponse.json(
       { error: 'Voice line is already active.' },
       { status: 409 }
     )
   }
 
-  if (drivingProfile.voiceLineStatus !== 'SUSPENDED') {
+  if (providerVoiceLine.voiceLineStatus !== 'SUSPENDED') {
     return NextResponse.json(
-      { error: `Cannot reactivate a line with status: ${drivingProfile.voiceLineStatus}` },
+      { error: `Cannot reactivate a line with status: ${providerVoiceLine.voiceLineStatus}` },
       { status: 400 }
     )
   }
@@ -147,7 +134,7 @@ export async function POST(
     userAgent: req.headers.get('user-agent'),
     metadata: {
       providerName: provider.name,
-      previousStatus: drivingProfile.voiceLineStatus,
+      previousStatus: providerVoiceLine.voiceLineStatus,
       newStatus: 'ACTIVE',
       // phoneNumber intentionally omitted from audit log
     },

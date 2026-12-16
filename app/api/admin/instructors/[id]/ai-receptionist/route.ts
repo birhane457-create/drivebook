@@ -61,6 +61,13 @@ export async function GET(
             assignedBy: true,
           },
         },
+        // Canonical voice line state (industry-agnostic, all providers)
+        voiceLine: {
+          select: {
+            phoneNumber: true,
+            voiceLineStatus: true,
+          },
+        },
         // Business and all receptionist-relevant sub-records
         business: {
           select: {
@@ -101,33 +108,18 @@ export async function GET(
     return NextResponse.json({ error: 'Provider not found' }, { status: 404 })
   }
 
-  // ── 2. Driving profile — voice line fields live here ───────────────────────
-  // Not every provider has a DrivingProviderProfile. Distinguish:
-  // - Profile genuinely absent (null) → treat as no line
-  // - Database query failure → return 500
-  let drivingProfile: { voiceLine: string | null; voiceLineStatus: string; voiceLineSid: string | null } | null = null
-  try {
-    drivingProfile = await (prisma as any).drivingProviderProfile.findUnique({
-      where: { providerId },
-      select: {
-        voiceLine: true,
-        voiceLineStatus: true,
-        voiceLineSid: true,
-      },
-    })
-  } catch (dbError: any) {
-    console.error(`[AI Receptionist GET] Database error fetching DrivingProviderProfile for provider ${providerId}:`, dbError)
-    return NextResponse.json(
-      { error: 'Database error fetching provider profile', code: 'DB_ERROR' },
-      { status: 500 }
-    )
-  }
+  // ── 2. Voice line state — canonical source is ProviderVoiceLine ─────────────
+  // ProviderVoiceLine exists for every provider regardless of industry.
+  // The relation returns null when no row exists — treated as no line assigned.
+  // Database failures bubble to the catch above on the provider query; this
+  // relation is fetched in the same query so no separate error path is needed.
+  const providerVoiceLine = provider.voiceLine
 
   // ── 3. Derive status (pure, no DB calls) ───────────────────────────────────
   const statusInput: ReceptionistStatusInput = {
     industry: provider.industry ?? null,
-    voiceLineStatus: drivingProfile?.voiceLineStatus ?? null,
-    voiceLine: drivingProfile?.voiceLine ?? null,
+    voiceLineStatus: providerVoiceLine?.voiceLineStatus ?? null,
+    voiceLine: providerVoiceLine?.phoneNumber ?? null,
     businessIsActive: provider.business?.isActive ?? null,
     hasAIConfig: !!provider.business?.aiConfig,
     capabilityAIReceptionist: provider.business?.capabilities?.aiReceptionist ?? null,
@@ -156,9 +148,9 @@ export async function GET(
         }
       : null,
 
-    // Voice line profile (from DrivingProviderProfile)
-    voiceLine: drivingProfile?.voiceLine ?? null,
-    voiceLineStatus: drivingProfile?.voiceLineStatus ?? 'NONE',
+    // Voice line state (canonical source: ProviderVoiceLine)
+    voiceLine: providerVoiceLine?.phoneNumber ?? null,
+    voiceLineStatus: providerVoiceLine?.voiceLineStatus ?? 'NONE',
     // voiceLineSid intentionally omitted — Twilio credential, not needed in UI
 
     // Business
