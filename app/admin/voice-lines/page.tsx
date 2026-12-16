@@ -10,7 +10,7 @@ interface TwilioNumber {
   phoneNumber: string
   friendlyName: string | null
   areaCode: string | null
-  status: 'AVAILABLE' | 'ASSIGNED' | 'RELEASED'
+  status: 'AVAILABLE' | 'ASSIGNED' | 'PROVISIONING' | 'FAILED' | 'QUARANTINE'
   assignedTo: string | null
   assignedAt: string | null
   provider?: {
@@ -121,9 +121,12 @@ export default function VoiceLinesAdminPage() {
   }
 
   function statusBadge(status: string) {
-    if (status === 'AVAILABLE') return <span className="rounded-full bg-green-900/40 px-2 py-0.5 text-xs font-medium text-emerald-400">Available</span>
-    if (status === 'ASSIGNED') return <span className="rounded-full bg-blue-900/40 px-2 py-0.5 text-xs font-medium text-primary">Assigned</span>
-    return <span className="rounded-full bg-secondary/70 px-2 py-0.5 text-xs font-medium text-muted-foreground">Released</span>
+    if (status === 'AVAILABLE')    return <span className="rounded-full bg-green-900/40 px-2 py-0.5 text-xs font-medium text-emerald-400">Available</span>
+    if (status === 'ASSIGNED')     return <span className="rounded-full bg-blue-900/40 px-2 py-0.5 text-xs font-medium text-primary">Assigned</span>
+    if (status === 'PROVISIONING') return <span className="rounded-full bg-yellow-900/40 px-2 py-0.5 text-xs font-medium text-yellow-400">Provisioning</span>
+    if (status === 'FAILED')       return <span className="rounded-full bg-red-900/40 px-2 py-0.5 text-xs font-medium text-red-400">Failed</span>
+    if (status === 'QUARANTINE')   return <span className="rounded-full bg-orange-900/40 px-2 py-0.5 text-xs font-medium text-orange-400">Quarantine</span>
+    return <span className="rounded-full bg-secondary/70 px-2 py-0.5 text-xs font-medium text-muted-foreground">{status}</span>
   }
 
   return (

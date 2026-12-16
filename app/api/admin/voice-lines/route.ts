@@ -26,7 +26,34 @@ export async function GET(req: NextRequest) {
     }),
   ])
 
-  return NextResponse.json({ stats, numbers })
+  // Fetch voiceLineStatus for all assigned providers in a single query
+  const assignedProviderIds = numbers
+    .map((n) => n.assignedTo)
+    .filter((id): id is string => !!id)
+
+  const drivingProfiles = assignedProviderIds.length > 0
+    ? await (prisma as any).drivingProviderProfile.findMany({
+        where: { providerId: { in: assignedProviderIds } },
+        select: { providerId: true, voiceLineStatus: true },
+      })
+    : []
+
+  const profileByProvider = new Map<string, string>(
+    drivingProfiles.map((p: { providerId: string; voiceLineStatus: string }) => [p.providerId, p.voiceLineStatus])
+  )
+
+  // Flatten voiceLineStatus onto the provider object for the UI
+  const flatNumbers = numbers.map((n) => ({
+    ...n,
+    provider: n.provider
+      ? {
+          ...n.provider,
+          voiceLineStatus: (n.assignedTo ? profileByProvider.get(n.assignedTo) : undefined) ?? 'NONE',
+        }
+      : null,
+  }))
+
+  return NextResponse.json({ stats, numbers: flatNumbers })
 }
 
 const addNumberSchema = z.object({
