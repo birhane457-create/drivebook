@@ -161,7 +161,14 @@ export async function importTwilioNumberIntoVapi(poolId: string): Promise<Import
         number: row.phoneNumber,
         twilioAccountSid: creds.sid,
         twilioAuthToken: creds.token,
+        // Property compatibility: current Vapi surfaces configure the inbound
+        // assistant-resolution server either as `assistantRequestUrl` (legacy
+        // phone-number property) or via a `server: { url }` object. Both are
+        // sent so whichever surface accepts the import wires the webhook; the
+        // verify path accepts either representation. Live-API confirmation
+        // with a real imported number remains a deployment prerequisite.
         assistantRequestUrl: requestUrl,
+        server: { url: requestUrl },
       }),
     })
 
@@ -210,7 +217,11 @@ export async function verifyVapiRouting(poolId: string): Promise<{
   }
 
   const data: any = await vapiRequest(`/phone-number/${row.vapiPhoneNumberId}`, { method: 'GET' })
-  const configured = data?.assistantRequestUrl ? String(data.assistantRequestUrl) : null
+  // Accept either representation of the assistant-resolution server URL:
+  // legacy `assistantRequestUrl` or the current `server: { url }` object.
+  const configured =
+    (data?.assistantRequestUrl ? String(data.assistantRequestUrl) : null) ??
+    (data?.server?.url ? String(data.server.url) : null)
   const expected = assistantRequestUrl()
 
   const ok = !!configured && !!expected && configured === expected

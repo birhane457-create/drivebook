@@ -94,6 +94,26 @@ export interface ProvisionOptions {
 const REQUEST_TIMEOUT_MS = 15_000
 const MAX_RETRIES = 2
 
+/**
+ * A pending purchase row is considered stale (crashed attempt) after this long,
+ * allowing a retry to take the row over instead of blocking on a zombie record.
+ */
+const PENDING_STALE_MS = 10 * 60 * 1000
+
+/** True only for rows whose purchase genuinely completed. */
+function isPurchasedRow(row: { sid: string | null; provisioningStatus: string }): boolean {
+  return (
+    !!row.sid &&
+    !row.sid.startsWith('pending-') &&
+    (row.provisioningStatus === 'PROVISIONED' || row.provisioningStatus === 'VAPI_LINKED')
+  )
+}
+
+/** True for rows representing an in-flight purchase attempt. */
+function isPendingRow(row: { sid: string | null; provisioningStatus: string }): boolean {
+  return row.sid?.startsWith('pending-') === true || row.provisioningStatus === 'PROVISIONING'
+}
+
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -233,35 +253,92 @@ export async function provisionVoiceNumber(options: ProvisionOptions): Promise<P
     throw new Error('phoneNumber must be an Australian E.164 number starting with +61.')
   }
 
-  // Fast duplicate guard — a previously purchased number is already inventory.
+  // ── Idempotency and retry semantics ──────────────────────────────────────────
+  // phoneNumber is unique in the pool, so at most one row per number exists.
+  // Distinguish purchased / in-progress / failed states explicitly:
+  //   purchased   → return the canonical row (no second purchase)
+  //   in-progress → fresh attempt rejects with an explicit in-progress error;
+  //                 a stale (crashed) attempt is taken over and retried on the
+  //                 same row so the unique phone number is not orphaned
+  //   failed      → retried in place on the same row, clearing the prior error
   const existing = await prisma.twilioPhoneNumber.findFirst({
-    where: { OR: [{ phoneNumber: options.phoneNumber }, { provisioningStatus: 'PROVISIONING', notes: `pending:${options.phoneNumber}` }] },
-    select: { id: true, sid: true, phoneNumber: true, accountSid: true, friendlyName: true },
+    where: { phoneNumber: options.phoneNumber },
+    select: {
+      id: true,
+      sid: true,
+      phoneNumber: true,
+      accountSid: true,
+      friendlyName: true,
+      areaCode: true,
+      provisioningStatus: true,
+      status: true,
+      updatedAt: true,
+    },
   })
-  if (existing && existing.phoneNumber === options.phoneNumber && existing.sid) {
+
+  let poolRowId: string
+
+  if (existing && isPurchasedRow(existing)) {
+    // Completed purchase — true idempotency, no Twilio call.
     return {
       poolId: existing.id,
-      phoneNumber: existing.phoneNumber,
-      sid: existing.sid,
+      phoneNumber: existing.phoneNumber!,
+      sid: existing.sid!,
       accountSid: existing.accountSid ?? creds.accountSid,
       friendlyName: existing.friendlyName,
     }
   }
 
-  // Create the provisioning record before touching Twilio — the row doubles as
-  // the retry marker (notes = pending:<number>) for idempotent reruns.
-  const pendingRow = await prisma.twilioPhoneNumber.create({
-    data: {
-      sid: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-      phoneNumber: options.phoneNumber,
-      friendlyName: options.friendlyName ?? null,
-      areaCode: options.areaCode ?? null,
-      status: 'PROVISIONING',
-      provisioningStatus: 'PROVISIONING',
-      accountSid: creds.accountSid,
-      notes: `pending:${options.phoneNumber}`,
-    },
-  })
+  if (existing && isPendingRow(existing)) {
+    const staleFor = Date.now() - existing.updatedAt.getTime()
+    if (staleFor < PENDING_STALE_MS) {
+      throw new Error(
+        `A purchase for this number is already in progress — retry in a moment. (attempt row age ${Math.round(staleFor / 1000)}s)`
+      )
+    }
+    // Stale in-flight row from a crashed attempt: take it over in place.
+    poolRowId = existing.id
+    await prisma.twilioPhoneNumber.update({
+      where: { id: existing.id },
+      data: {
+        status: 'PROVISIONING',
+        provisioningStatus: 'PROVISIONING',
+        provisioningError: null,
+        friendlyName: options.friendlyName ?? existing.friendlyName,
+      },
+    })
+  } else if (existing) {
+    // FAILED / RELEASED row for the same number — retry in place so the unique
+    // phoneNumber is reused rather than duplicated.
+    poolRowId = existing.id
+    await prisma.twilioPhoneNumber.update({
+      where: { id: existing.id },
+      data: {
+        status: 'PROVISIONING',
+        provisioningStatus: 'PROVISIONING',
+        provisioningError: null,
+        purchasedAt: null,
+        releasedAt: null,
+        friendlyName: options.friendlyName ?? existing.friendlyName,
+        areaCode: options.areaCode ?? existing.areaCode ?? null,
+      },
+    })
+  } else {
+    // No row yet — create the provisioning record before touching Twilio so
+    // every attempt is visible in the inventory listing.
+    const created = await prisma.twilioPhoneNumber.create({
+      data: {
+        sid: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        phoneNumber: options.phoneNumber,
+        friendlyName: options.friendlyName ?? null,
+        areaCode: options.areaCode ?? null,
+        status: 'PROVISIONING',
+        provisioningStatus: 'PROVISIONING',
+        accountSid: creds.accountSid,
+      },
+    })
+    poolRowId = created.id
+  }
 
   try {
     const form = new URLSearchParams({
@@ -287,7 +364,7 @@ export async function provisionVoiceNumber(options: ProvisionOptions): Promise<P
     // Duplicate protection at commit time: unique sid/phoneNumber constraints.
     try {
       const updated = await prisma.twilioPhoneNumber.update({
-        where: { id: pendingRow.id },
+        where: { id: poolRowId },
         data: {
           sid,
           phoneNumber: e164,
@@ -316,7 +393,7 @@ export async function provisionVoiceNumber(options: ProvisionOptions): Promise<P
           select: { id: true, sid: true, phoneNumber: true, accountSid: true, friendlyName: true },
         })
         await prisma.twilioPhoneNumber.update({
-          where: { id: pendingRow.id },
+          where: { id: poolRowId },
           data: {
             status: 'FAILED',
             provisioningStatus: 'FAILED',
@@ -340,7 +417,7 @@ export async function provisionVoiceNumber(options: ProvisionOptions): Promise<P
     // Record the failure (message only — never credentials) on the row.
     const safe = sanitizeError(err)
     await prisma.twilioPhoneNumber.update({
-      where: { id: pendingRow.id },
+      where: { id: poolRowId },
       data: {
         status: 'FAILED',
         provisioningStatus: 'FAILED',

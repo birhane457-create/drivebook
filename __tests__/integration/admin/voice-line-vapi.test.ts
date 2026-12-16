@@ -55,6 +55,7 @@ interface FixtureOpts {
   businessActive?: boolean
   capabilities?: { aiReceptionist: boolean; voiceLine: boolean } | null
   withAiConfig?: boolean
+  allowedActions?: string[]
   phoneNumber: string
   sidSuffix: string
 }
@@ -77,7 +78,7 @@ async function buildFixture(o: FixtureOpts) {
         businessDescription: `Description for ${o.sidSuffix}`,
         openingHours: 'Mon-Fri 9am-5pm',
         personality: 'friendly',
-        allowedActions: ['book', 'message'],
+        allowedActions: o.allowedActions ?? ['book', 'message'],
         faq: [{ question: `FAQ ${o.sidSuffix}?`, answer: 'Answer' }],
       },
     })
@@ -265,6 +266,19 @@ describe('Vapi integration and assistant resolution', () => {
     expect(systemContent).toContain('FAQ res6?')
     expect(systemContent).toContain('Mon-Fri 9am-5pm')
     expect(body.assistant.analysisPlan.summaryPlan.messages[0].content).toContain('book')
+
+    // Executable tools are declared for the hybrid tool layer — names must
+    // match the drivebook-hybrid TOOL_DISPATCH registry, gated by the
+    // provider's allowedActions ('book' + 'message' here).
+    const toolNames = (body.assistant.model.tools as any[]).map(t => t.function.name)
+    expect(toolNames).toContain('requestCallback')
+    expect(toolNames).toContain('createBooking')
+    expect(toolNames).toContain('lookupBookings')
+    expect(toolNames).not.toContain('cancelBooking')
+    expect(toolNames).not.toContain('rescheduleBooking')
+    const createBooking = (body.assistant.model.tools as any[]).find(t => t.function.name === 'createBooking')
+    expect(createBooking.type).toBe('function')
+    expect(createBooking.function.parameters.required).toContain('studentPhone')
   })
 
   it('VAPI-07: declines suspended lines', async () => {
@@ -328,5 +342,92 @@ describe('Vapi integration and assistant resolution', () => {
 
     const body = await res.json()
     expect(body.assistant.firstMessage).toBe('Greeting for res13')
+  })
+
+  // ── Documented Vapi payload shapes (production-readiness corrections) ────
+
+  it('VAPI-14: resolves from the documented message.phoneNumber.number shape', async () => {
+    const phone = '+61400600014'
+    await buildFixture({ phoneNumber: phone, sidSuffix: 'res14' })
+
+    const req = new NextRequest('http://localhost/api/voice/assistant-request', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': ENV.VOICE_SERVICE_API_KEY },
+      body: JSON.stringify({
+        message: {
+          type: 'assistant-request',
+          phoneNumber: { number: phone },
+          call: { id: 'test-call' },
+        },
+      }),
+    })
+    const res = await assistantRequestPOST(req)
+    expect(res.status).toBe(200)
+    expect((await res.json()).assistant.firstMessage).toBe('Greeting for res14')
+  })
+
+  it('VAPI-15: resolves from the documented message.call.to shape', async () => {
+    const phone = '+61400600015'
+    await buildFixture({ phoneNumber: phone, sidSuffix: 'res15' })
+
+    const req = new NextRequest('http://localhost/api/voice/assistant-request', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': ENV.VOICE_SERVICE_API_KEY },
+      body: JSON.stringify({
+        message: {
+          type: 'assistant-request',
+          call: { id: 'test-call', to: { number: phone } },
+        },
+      }),
+    })
+    const res = await assistantRequestPOST(req)
+    expect(res.status).toBe(200)
+    expect((await res.json()).assistant.firstMessage).toBe('Greeting for res15')
+  })
+
+  it('VAPI-16: executable tools are restricted to the provider\'s allowed actions', async () => {
+    const phone = '+61400600016'
+    await buildFixture({ phoneNumber: phone, sidSuffix: 'res16', allowedActions: ['message'] })
+
+    const res = await assistantRequestPOST(makeAssistantReq(phone))
+    expect(res.status).toBe(200)
+
+    const body = await res.json()
+    const toolNames = (body.assistant.model.tools as any[]).map(t => t.function.name)
+    expect(toolNames).toContain('requestCallback')
+    expect(toolNames).not.toContain('createBooking')
+    expect(toolNames).not.toContain('cancelBooking')
+    expect(toolNames).not.toContain('rescheduleBooking')
+  })
+
+  it('VAPI-17: import payload wires both assistantRequestUrl and server.url; server.url verifies', async () => {
+    const { number } = await buildFixture({
+      phoneNumber: '+61400600017',
+      sidSuffix: 'imp17',
+      numberStatus: 'AVAILABLE',
+      provisioningStatus: 'PROVISIONED',
+    })
+
+    let capturedBody: any = null
+    vi.stubGlobal('fetch', vi.fn((_u: string, init?: RequestInit) => {
+      if (init?.method === 'POST') capturedBody = JSON.parse(String(init.body))
+      return Promise.resolve(jsonResponse(201, { id: `vpn_${P}_17` }))
+    }))
+
+    const imported = await importTwilioNumberIntoVapi(number.id)
+    expect(imported.vapiPhoneNumberId).toBe(`vpn_${P}_17`)
+    expect(capturedBody?.assistantRequestUrl).toBe(ENV.VOICE_ASSISTANT_REQUEST_URL)
+    expect(capturedBody?.server?.url).toBe(ENV.VOICE_ASSISTANT_REQUEST_URL)
+
+    // Verification accepts the current server.url representation.
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(
+      jsonResponse(200, { server: { url: ENV.VOICE_ASSISTANT_REQUEST_URL } })
+    )))
+    const check = await verifyVapiRouting(number.id)
+    expect(check.ok).toBe(true)
+    expect(check.assistantRequestUrl).toBe(ENV.VOICE_ASSISTANT_REQUEST_URL)
+
+    const row = await prisma.twilioPhoneNumber.findUnique({ where: { id: number.id } })
+    expect(row?.lastVerifiedAt).not.toBeNull()
   })
 })

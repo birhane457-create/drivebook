@@ -242,4 +242,98 @@ describe('Twilio provisioning service', () => {
       process.env.TWILIO_AUTH_TOKEN = savedMainTok
     }
   })
+
+  // ── Pending / failed retry semantics (production-readiness correction) ──────
+
+  it('TWPR-08: a fresh in-progress purchase is never mistaken for a completed one', async () => {
+    // Fresh pending row — a second request arrives while the first is mid-flight.
+    const pending = await prisma.twilioPhoneNumber.create({
+      data: {
+        sid: `pending-${Date.now()}-fresh`,
+        phoneNumber: '+61400000006',
+        status: 'PROVISIONING',
+        provisioningStatus: 'PROVISIONING',
+        accountSid: ENV.TWILIO_SUBACCOUNT_SID,
+      },
+    })
+
+    const callsBefore = purchaseCalls
+    await expect(
+      provisionVoiceNumber({ phoneNumber: '+61400000006' })
+    ).rejects.toThrow(/already in progress/)
+    expect(purchaseCalls).toBe(callsBefore) // no second Twilio purchase attempt
+
+    // The pending row is untouched — still PROVISIONING with its placeholder SID.
+    const row = await prisma.twilioPhoneNumber.findUnique({ where: { id: pending.id } })
+    expect(row?.provisioningStatus).toBe('PROVISIONING')
+    expect(row?.sid?.startsWith('pending-')).toBe(true)
+  })
+
+  it('TWPR-09: a stale crashed purchase is taken over and completed on the same row', async () => {
+    const stale = await prisma.twilioPhoneNumber.create({
+      data: {
+        sid: `pending-${Date.now()}-stale`,
+        phoneNumber: '+61400000007',
+        status: 'PROVISIONING',
+        provisioningStatus: 'PROVISIONING',
+        accountSid: ENV.TWILIO_SUBACCOUNT_SID,
+      },
+    })
+    // Force the attempt row to look 15 minutes old.
+    await prisma.$executeRaw`UPDATE "TwilioPhoneNumber" SET "updatedAt" = NOW() - INTERVAL '15 minutes' WHERE id = ${stale.id}`
+
+    // Unique purchase response so the takeover completes without colliding
+    // with SIDs recorded by earlier tests.
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(
+      jsonResponse(201, {
+        sid: `${P}_PN_stale9`,
+        phone_number: '+61400000007',
+        account_sid: ENV.TWILIO_SUBACCOUNT_SID,
+      })
+    )))
+
+    const result = await provisionVoiceNumber({ phoneNumber: '+61400000007' })
+
+    expect(result.poolId).toBe(stale.id) // same row reused — unique phoneNumber intact
+    expect(result.sid).toBe(`${P}_PN_stale9`)
+
+    const row = await prisma.twilioPhoneNumber.findUnique({ where: { id: stale.id } })
+    expect(row?.status).toBe('AVAILABLE')
+    expect(row?.provisioningStatus).toBe('PROVISIONED')
+    expect(row?.sid).toBe(`${P}_PN_stale9`)
+    expect(row?.provisioningError).toBeNull()
+  })
+
+  it('TWPR-10: a FAILED purchase is retried in place on the same row', async () => {
+    const failed = await prisma.twilioPhoneNumber.create({
+      data: {
+        sid: `${P}_PN_failed10`,
+        phoneNumber: '+61400000008',
+        status: 'FAILED',
+        provisioningStatus: 'FAILED',
+        accountSid: ENV.TWILIO_SUBACCOUNT_SID,
+        provisioningError: 'Regulatory bundle missing for this number',
+      },
+    })
+
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(
+      jsonResponse(201, {
+        sid: `${P}_PN_retry10`,
+        phone_number: '+61400000008',
+        account_sid: ENV.TWILIO_SUBACCOUNT_SID,
+      })
+    )))
+
+    const result = await provisionVoiceNumber({ phoneNumber: '+61400000008' })
+
+    expect(result.poolId).toBe(failed.id) // retried in place, not duplicated
+    expect(result.sid).toBe(`${P}_PN_retry10`)
+
+    const row = await prisma.twilioPhoneNumber.findUnique({ where: { id: failed.id } })
+    expect(row?.status).toBe('AVAILABLE')
+    expect(row?.provisioningStatus).toBe('PROVISIONED')
+    expect(row?.sid).toBe(`${P}_PN_retry10`)
+    expect(row?.provisioningError).toBeNull()
+    expect(row?.purchasedAt).not.toBeNull()
+  })
 })

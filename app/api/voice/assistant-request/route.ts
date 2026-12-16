@@ -34,19 +34,39 @@ import { prisma } from '@/lib/prisma'
 
 export const dynamic = 'force-dynamic'
 
-/** Extracts the dialled DriveBook number from Vapi's assistant-request payload. */
+/**
+ * Extracts the dialled DriveBook number from a Vapi assistant-request payload.
+ *
+ * Vapi's documented server-event body nests the call context inside a
+ * `message` object — e.g. { message: { phoneNumber: { number: '+61…' } } } or
+ * { message: { call: { to: '+61…' } } } — while some API surfaces also emit
+ * top-level shorthand. Every candidate below accepts either a plain string or
+ * an object carrying { number } / { phoneNumber }, matching the shapes the
+ * hybrid voice service already reads (message.phoneNumber?.number,
+ * message.call?.phoneNumber?.number).
+ */
+function normalizeNumberValue(v: any): string | null {
+  if (typeof v === 'string' && v.trim()) return v.trim()
+  if (v && typeof v === 'object') {
+    const nested = v.number ?? v.phoneNumber
+    if (typeof nested === 'string' && nested.trim()) return nested.trim()
+  }
+  return null
+}
+
 function extractDialedNumber(body: any): string | null {
-  const candidates = [
+  // Destination fields only — `from` identifies the caller, never the line.
+  const candidates: any[] = [
     body?.phoneNumber,
     body?.to,
+    body?.message?.phoneNumber,
     body?.message?.to,
-    body?.message?.to?.number,
-    body?.call?.to,
-    body?.call?.to?.number,
-    body?.number,
+    body?.message?.call?.to,
+    body?.message?.call?.phoneNumber,
   ]
   for (const c of candidates) {
-    if (typeof c === 'string' && c.trim()) return c.trim()
+    const n = normalizeNumberValue(c)
+    if (n) return n
   }
   return null
 }
@@ -68,6 +88,126 @@ function buildSystemPrompt(cfg: {
   }
   lines.push('Answer concisely, stay factual, and never invent policies or prices not stated above.')
   return lines.join('\n')
+}
+
+// ── Executable receptionist tools ─────────────────────────────────────────────
+//
+// Tool names below match the drivebook-hybrid TOOL_DISPATCH registry exactly —
+// the hybrid service executes tool-calls against DriveBook's existing booking,
+// callback and payment endpoints (with provider-line resolution, argument
+// sanitisation, idempotency keys and per-line action gating). This endpoint
+// declares the schemas so Vapi can invoke them; it does NOT reimplement any
+// booking, cancellation, rescheduling or callback logic.
+//
+// Provider-specific authorisation is layered:
+//   1. Here: only the provider's enabled BusinessAIConfig.allowedActions expose
+//      their matching tools to the model — disallowed actions have no callable
+//      tool at all.
+//   2. Hybrid-side: the dedicated-line resolver injects providerId/instructorId
+//      into every dispatch and rejects actions unavailable on the line.
+//
+// requestCallback is always exposed so callers can always leave a message.
+
+interface VapiFunctionTool {
+  type: 'function'
+  function: {
+    name: string
+    description: string
+    parameters: Record<string, unknown>
+  }
+}
+
+function tool(name: string, description: string, properties: Record<string, unknown>, required: string[]): VapiFunctionTool {
+  return {
+    type: 'function',
+    function: {
+      name,
+      description,
+      parameters: { type: 'object', properties, required, additionalProperties: false },
+    },
+  }
+}
+
+const REQUEST_CALLBACK_TOOL: VapiFunctionTool = tool(
+  'requestCallback',
+  'Lodge a callback request after confirming the caller\'s details. Report success only when the result contains saved: true.',
+  {
+    callerName: { type: 'string', maxLength: 120 },
+    callbackNumber: { type: 'string', description: 'The confirmed number to call back.' },
+    reason: { type: 'string', maxLength: 600 },
+    preferredTime: { type: 'string', maxLength: 120 },
+  },
+  ['callerName', 'callbackNumber', 'reason']
+)
+
+const LOOKUP_BOOKINGS_TOOL: VapiFunctionTool = tool(
+  'lookupBookings',
+  'Look up an existing booking for the caller using their phone number.',
+  { studentPhone: { type: 'string' } },
+  ['studentPhone']
+)
+
+const CREATE_BOOKING_TOOL: VapiFunctionTool = tool(
+  'createBooking',
+  'Create a new booking for the caller after confirming their name, contact number and the requested date and time.',
+  {
+    studentName: { type: 'string' },
+    studentPhone: { type: 'string' },
+    studentEmail: { type: 'string' },
+    date: { type: 'string', description: 'YYYY-MM-DD' },
+    time: { type: 'string', description: 'HH:mm (24-hour)' },
+    durationMinutes: { type: 'number' },
+    notes: { type: 'string' },
+  },
+  ['studentName', 'studentPhone', 'date', 'time']
+)
+
+const RESCHEDULE_BOOKING_TOOL: VapiFunctionTool = tool(
+  'rescheduleBooking',
+  'Reschedule an existing booking to a new date and time after confirming the booking identity with the caller.',
+  {
+    id: { type: 'string', description: 'Booking identifier from lookupBookings.' },
+    newDate: { type: 'string', description: 'YYYY-MM-DD' },
+    newTime: { type: 'string', description: 'HH:mm (24-hour)' },
+  },
+  ['id', 'newDate', 'newTime']
+)
+
+const CANCEL_BOOKING_TOOL: VapiFunctionTool = tool(
+  'cancelBooking',
+  'Cancel an existing booking after confirming the booking identity and the cancellation reason with the caller.',
+  { id: { type: 'string', description: 'Booking identifier from lookupBookings.' }, reason: { type: 'string' } },
+  ['id']
+)
+
+const GET_CANCELLATION_POLICY_TOOL: VapiFunctionTool = tool(
+  'getCancellationPolicy',
+  'Read the applicable cancellation policy before cancelling a booking.',
+  { id: { type: 'string' } },
+  ['id']
+)
+
+const GET_PAYMENT_STATUS_TOOL: VapiFunctionTool = tool(
+  'getPaymentStatus',
+  'Read the payment status of an existing booking.',
+  { id: { type: 'string' } },
+  ['id']
+)
+
+/** Maps a provider's allowed actions to the executable hybrid tools to expose. */
+function buildExecutableTools(allowedActions: string[]): VapiFunctionTool[] {
+  const tools: VapiFunctionTool[] = [REQUEST_CALLBACK_TOOL]
+  const has = (a: string) => allowedActions.includes(a)
+
+  if (has('book')) tools.push(CREATE_BOOKING_TOOL, LOOKUP_BOOKINGS_TOOL)
+  if (has('reschedule')) tools.push(RESCHEDULE_BOOKING_TOOL, LOOKUP_BOOKINGS_TOOL)
+  if (has('cancel')) tools.push(CANCEL_BOOKING_TOOL, GET_CANCELLATION_POLICY_TOOL, LOOKUP_BOOKINGS_TOOL)
+  if (has('payment')) tools.push(GET_PAYMENT_STATUS_TOOL)
+  // 'quote' and 'message' surface through requestCallback: the callback record
+  // captures quote details or a message; no separate quote tool exists in the
+  // hybrid registry, and none is invented here.
+
+  return tools
 }
 
 export async function POST(req: NextRequest) {
@@ -208,10 +348,15 @@ export async function POST(req: NextRequest) {
         model: 'gpt-4o-mini',
         messages: [{ role: 'system', content: systemPrompt }],
         temperature: personality === 'concise' ? 0.3 : 0.6,
+        // Executable receptionist actions — schemas for the hybrid tool layer.
+        // Tool names match the drivebook-hybrid TOOL_DISPATCH registry; the
+        // hybrid service executes them against existing DriveBook endpoints
+        // with provider-line authorisation. Only actions the provider enabled
+        // are exposed here, so disallowed operations have no callable tool.
+        tools: buildExecutableTools(allowedActions),
       },
       voice: { provider: '11labs', voiceId: 'australian_female_warm' },
-      // Action permissions are surfaced to the model so tool use stays inside
-      // what the provider enabled (book / reschedule / cancel / quote / message / payment).
+      // Secondary guardrail: restates permitted actions alongside the tools.
       analysisPlan: {
         summaryPlan: {
           messages: [
