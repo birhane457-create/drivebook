@@ -43,16 +43,31 @@ export async function GET(req: NextRequest) {
     voiceLines.map((v: { providerId: string; voiceLineStatus: string }) => [v.providerId, v.voiceLineStatus])
   )
 
-  // Flatten voiceLineStatus onto the provider object for the UI
-  const flatNumbers = numbers.map((n) => ({
-    ...n,
-    provider: n.provider
-      ? {
-          ...n.provider,
-          voiceLineStatus: (n.assignedTo ? statusByProvider.get(n.assignedTo) : undefined) ?? 'NONE',
-        }
-      : null,
-  }))
+  // Flatten voiceLineStatus onto the provider object for the UI, expose
+  // inventory lifecycle fields plus masked identifier tails, and strip the full
+  // Twilio/Vapi identifiers from the dashboard payload — the UI needs only
+  // recognisable tails, keeping full identifiers server-side.
+  const flatNumbers = numbers.map((n) => {
+    const { sid, vapiPhoneNumberId, accountSid, ...rest } = n as any
+    return {
+      ...rest,
+      provider: n.provider
+        ? {
+            ...n.provider,
+            voiceLineStatus: (n.assignedTo ? statusByProvider.get(n.assignedTo) : undefined) ?? 'NONE',
+          }
+        : null,
+      provisioningStatus: n.provisioningStatus,
+      provisioningError: n.provisioningError,
+      purchasedAt: n.purchasedAt,
+      lastVerifiedAt: n.lastVerifiedAt,
+      isQuarantined: n.isQuarantined,
+      hasTwilioSid: !!sid && !String(sid).startsWith('pending-'),
+      sidTail: sid && !String(sid).startsWith('pending-') ? String(sid).slice(-6) : null,
+      vapiIdTail: vapiPhoneNumberId ? String(vapiPhoneNumberId).slice(-6) : null,
+      accountSidTail: accountSid ? String(accountSid).slice(-4) : null,
+    }
+  })
 
   return NextResponse.json({ stats, numbers: flatNumbers })
 }

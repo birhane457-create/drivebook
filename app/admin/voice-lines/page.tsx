@@ -2,7 +2,19 @@
 import { AdminPageLayout } from '@/components/ui'
 
 import { useState, useEffect, useCallback } from 'react'
-import { Phone, Plus, Trash2, CheckCircle, AlertCircle, RefreshCw, UserCheck, UserX } from 'lucide-react'
+import {
+  Phone,
+  Plus,
+  Trash2,
+  CheckCircle,
+  AlertCircle,
+  RefreshCw,
+  UserCheck,
+  UserX,
+  ShieldAlert,
+  ShieldCheck,
+  Search as SearchIcon,
+} from 'lucide-react'
 
 interface TwilioNumber {
   id: string
@@ -13,6 +25,7 @@ interface TwilioNumber {
   status: 'AVAILABLE' | 'ASSIGNED' | 'PROVISIONING' | 'FAILED' | 'QUARANTINE'
   assignedTo: string | null
   assignedAt: string | null
+  releasedAt?: string | null
   provider?: {
     id: string
     name: string
@@ -21,13 +34,39 @@ interface TwilioNumber {
   } | null
   notes: string | null
   createdAt: string
+  // Inventory lifecycle fields (Stage 5)
+  provisioningStatus: string
+  provisioningError: string | null
+  purchasedAt: string | null
+  lastVerifiedAt: string | null
+  isQuarantined: boolean
+  hasTwilioSid: boolean
+  sidTail: string | null
+  vapiIdTail: string | null
+  accountSidTail: string | null
 }
 
 interface PoolStats {
   available: number
   assigned: number
+  provisioning: number
+  failed: number
+  quarantine: number
   total: number
-  released: number
+}
+
+interface EligibleProvider {
+  id: string
+  name: string
+  subscriptionTier: string
+  businessName: string | null
+  hasVoiceLine: boolean
+}
+
+interface SearchableNumber {
+  phoneNumber: string
+  friendlyName: string | null
+  locality: string | null
 }
 
 export default function VoiceLinesAdminPage() {
@@ -40,6 +79,16 @@ export default function VoiceLinesAdminPage() {
   const [addForm, setAddForm] = useState({ sid: '', phoneNumber: '', friendlyName: '', areaCode: '', notes: '' })
   const [assignForm, setAssignForm] = useState<{ numberId: string; providerId: string } | null>(null)
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
+
+  // Purchase flow state
+  const [showPurchase, setShowPurchase] = useState(false)
+  const [purchaseAreaCode, setPurchaseAreaCode] = useState('')
+  const [searchResults, setSearchResults] = useState<SearchableNumber[] | null>(null)
+  const [purchaseBusy, setPurchaseBusy] = useState<string | null>(null)
+
+  // Provider picker state (replaces free-text provider ID entry)
+  const [providerOptions, setProviderOptions] = useState<EligibleProvider[]>([])
+  const [providerQuery, setProviderQuery] = useState('')
 
   const showToast = (type: 'success' | 'error', message: string) => {
     setToast({ type, message })
@@ -62,6 +111,17 @@ export default function VoiceLinesAdminPage() {
   }, [])
 
   useEffect(() => { load() }, [load])
+
+  // Load eligible providers whenever the assign picker opens.
+  useEffect(() => {
+    if (!assignForm) return
+    const q = providerQuery.trim()
+    fetch(`/api/admin/voice-lines/providers${q ? `?q=${encodeURIComponent(q)}` : ''}`)
+      .then(r => r.ok ? r.json() : { providers: [] })
+      .then(d => setProviderOptions(d.providers ?? []))
+      .catch(() => setProviderOptions([]))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [assignForm?.numberId, providerQuery])
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault()
@@ -94,9 +154,28 @@ export default function VoiceLinesAdminPage() {
         body: JSON.stringify({ action, providerId }),
       })
       const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Action failed')
+      if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : 'Action failed')
       showToast('success', `Action "${action}" completed`)
       setAssignForm(null)
+      await load()
+    } catch (err: any) {
+      showToast('error', err.message)
+    } finally {
+      setActionLoading(null)
+    }
+  }
+
+  async function handleVerify(numberId: string) {
+    setActionLoading(numberId + 'verify')
+    try {
+      const res = await fetch(`/api/admin/voice-lines/${numberId}/verify`, { method: 'POST' })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Verification failed')
+      if (data.ok) {
+        showToast('success', 'Routing endpoints verified — configuration-level check only')
+      } else {
+        showToast('error', `Routing mismatch: ${(data.errors ?? []).join('; ') || 'see inventory error'}`)
+      }
       await load()
     } catch (err: any) {
       showToast('error', err.message)
@@ -120,19 +199,73 @@ export default function VoiceLinesAdminPage() {
     }
   }
 
+  async function handleSearch() {
+    setPurchaseBusy('search')
+    try {
+      const qs = purchaseAreaCode.trim() ? `?areaCode=${encodeURIComponent(purchaseAreaCode.trim())}` : ''
+      const res = await fetch(`/api/admin/voice-lines/search${qs}`)
+      const data = await res.json()
+      if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : 'Search failed')
+      setSearchResults(data.numbers ?? [])
+    } catch (err: any) {
+      showToast('error', err.message)
+      setSearchResults(null)
+    } finally {
+      setPurchaseBusy(null)
+    }
+  }
+
+  async function handlePurchase(phoneNumber: string) {
+    setPurchaseBusy(phoneNumber)
+    try {
+      const res = await fetch('/api/admin/voice-lines/provision', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phoneNumber,
+          friendlyName: purchaseAreaCode.trim() ? `AU ${purchaseAreaCode.trim()} line` : 'AU line',
+          areaCode: purchaseAreaCode.trim() || undefined,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : 'Purchase failed')
+      showToast('success', `Purchased ${phoneNumber} into inventory`)
+      setSearchResults(prev => (prev ?? []).filter(n => n.phoneNumber !== phoneNumber))
+      await load()
+    } catch (err: any) {
+      showToast('error', err.message)
+    } finally {
+      setPurchaseBusy(null)
+    }
+  }
+
   function statusBadge(status: string) {
     if (status === 'AVAILABLE')    return <span className="rounded-full bg-green-900/40 px-2 py-0.5 text-xs font-medium text-emerald-400">Available</span>
     if (status === 'ASSIGNED')     return <span className="rounded-full bg-blue-900/40 px-2 py-0.5 text-xs font-medium text-primary">Assigned</span>
     if (status === 'PROVISIONING') return <span className="rounded-full bg-yellow-900/40 px-2 py-0.5 text-xs font-medium text-yellow-400">Provisioning</span>
     if (status === 'FAILED')       return <span className="rounded-full bg-red-900/40 px-2 py-0.5 text-xs font-medium text-red-400">Failed</span>
-    if (status === 'QUARANTINE')   return <span className="rounded-full bg-orange-900/40 px-2 py-0.5 text-xs font-medium text-orange-400">Quarantine</span>
+    if (status === 'QUARANTINE')  return <span className="rounded-full bg-orange-900/40 px-2 py-0.5 text-xs font-medium text-orange-400">Quarantine</span>
     return <span className="rounded-full bg-secondary/70 px-2 py-0.5 text-xs font-medium text-muted-foreground">{status}</span>
   }
 
+  function provisioningBadge(ps: string) {
+    const tone =
+      ps === 'VAPI_LINKED' ? 'text-emerald-400 bg-green-900/30'
+      : ps === 'PROVISIONED' ? 'text-sky-400 bg-sky-900/30'
+      : ps === 'PROVISIONING' ? 'text-yellow-400 bg-yellow-900/30'
+      : ps === 'FAILED' ? 'text-red-400 bg-red-900/30'
+      : ps === 'RELEASED' ? 'text-muted-foreground bg-secondary/60'
+      : 'text-muted-foreground bg-secondary/60'
+    return <span className={`rounded-full px-2 py-0.5 text-[10px] font-mono ${tone}`}>{ps}</span>
+  }
+
+  const fmtDate = (v: string | null | undefined) =>
+    v ? new Date(v).toLocaleDateString('en-AU', { day: '2-digit', month: 'short', year: '2-digit' }) : '—'
+
   return (
     <div className="min-h-screen bg-background text-foreground">
-      <AdminPageLayout title="Voice Lines" breadcrumbs={[{ label: 'Admin', href: '/admin' }, { label: 'S' }]}>
-      <div className="max-w-5xl mx-auto px-4 py-8">
+      <AdminPageLayout title="Voice Lines" breadcrumbs={[{ label: 'Admin', href: '/admin' }, { label: 'Voice Lines' }]}>
+      <div className="max-w-6xl mx-auto px-4 py-8">
       {toast && (
         <div className={`fixed top-5 right-5 z-50 flex items-center gap-3 px-4 py-3 rounded-xl shadow-lg text-foreground text-sm font-medium
           ${toast.type === 'success' ? 'bg-emerald-600' : 'bg-destructive'}`}>
@@ -145,10 +278,10 @@ export default function VoiceLinesAdminPage() {
         <div>
           <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
             <Phone className="h-6 w-6" />
-            AI Receptionist — Voice Lines
+            AI Receptionist — Voice Lines Inventory
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Manage the Twilio number pool. PRO+ instructors are automatically assigned a number on upgrade.
+            Central DriveBook-owned Twilio number pool. Purchases, provisioning state and assignments are managed here.
           </p>
         </div>
         <div className="flex gap-2">
@@ -156,34 +289,87 @@ export default function VoiceLinesAdminPage() {
             <RefreshCw className="h-4 w-4" /> Refresh
           </button>
           <button
-            onClick={() => setShowAddForm(true)}
+            onClick={() => { setShowPurchase(v => !v); setSearchResults(null) }}
+            className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-sm text-foreground hover:bg-secondary"
+          >
+            <SearchIcon className="h-4 w-4" /> Purchase Number
+          </button>
+          <button
+            onClick={() => setShowAddForm(v => !v)}
             className="flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-foreground hover:bg-primary/90"
           >
-            <Plus className="h-4 w-4" /> Add Number
+            <Plus className="h-4 w-4" /> Add Existing
           </button>
         </div>
       </div>
 
-      {/* Pool Stats */}
+      {/* Inventory Stats */}
       {stats && (
-        <div className="grid grid-cols-3 gap-4 mb-6">
+        <div className="grid grid-cols-6 gap-3 mb-6">
           {[
             { label: 'Available', value: stats.available, color: 'text-emerald-400' },
             { label: 'Assigned', value: stats.assigned, color: 'text-primary' },
-            { label: 'Total in Pool', value: stats.total, color: 'text-foreground' },
+            { label: 'Provisioning', value: stats.provisioning, color: 'text-yellow-400' },
+            { label: 'Failed', value: stats.failed, color: 'text-red-400' },
+            { label: 'Quarantined', value: stats.quarantine, color: 'text-orange-400' },
+            { label: 'Total', value: stats.total, color: 'text-foreground' },
           ].map(s => (
-            <div key={s.label} className="rounded-xl border border-border bg-card p-4 text-center">
-              <div className={`text-3xl font-bold ${s.color}`}>{s.value}</div>
-              <div className="text-xs text-muted-foreground/60 mt-1">{s.label}</div>
+            <div key={s.label} className="rounded-xl border border-border bg-card p-3 text-center">
+              <div className={`text-2xl font-bold ${s.color}`}>{s.value}</div>
+              <div className="text-[10px] text-muted-foreground/60 mt-1 uppercase tracking-wide">{s.label}</div>
             </div>
           ))}
         </div>
       )}
 
-      {/* Add Number Form */}
+      {/* Purchase panel */}
+      {showPurchase && (
+        <div className="mb-6 rounded-xl border border-blue-700 bg-card p-5 space-y-4">
+          <h2 className="font-semibold text-foreground flex items-center gap-2">
+            <SearchIcon className="h-4 w-4" /> Purchase from Twilio (shared subaccount)
+          </h2>
+          <div className="flex items-end gap-3">
+            <div className="flex-1">
+              <label className="block text-xs font-medium text-foreground mb-1">Area code (optional)</label>
+              <input value={purchaseAreaCode} onChange={e => setPurchaseAreaCode(e.target.value)}
+                placeholder="08" className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm font-mono text-foreground" />
+            </div>
+            <button onClick={handleSearch} disabled={purchaseBusy === 'search'}
+              className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-foreground hover:bg-primary/90 disabled:opacity-50">
+              {purchaseBusy === 'search' ? 'Searching…' : 'Search numbers'}
+            </button>
+          </div>
+          {searchResults && (
+            <div className="rounded-lg border border-border divide-y divide-border max-h-64 overflow-auto">
+              {searchResults.length === 0 ? (
+                <div className="px-4 py-3 text-sm text-muted-foreground">No purchasable numbers matched.</div>
+              ) : searchResults.map(n => (
+                <div key={n.phoneNumber} className="flex items-center justify-between px-4 py-2">
+                  <div>
+                    <div className="font-mono text-sm text-foreground">{n.phoneNumber}</div>
+                    <div className="text-xs text-muted-foreground/70">{n.friendlyName ?? '—'} · {n.locality ?? 'AU'}</div>
+                  </div>
+                  <button
+                    onClick={() => handlePurchase(n.phoneNumber)}
+                    disabled={purchaseBusy === n.phoneNumber}
+                    className="rounded bg-primary px-3 py-1 text-xs font-medium text-foreground hover:bg-primary/90 disabled:opacity-50"
+                  >
+                    {purchaseBusy === n.phoneNumber ? 'Purchasing…' : 'Purchase'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <p className="text-xs text-muted-foreground/70">
+            Australian purchases may require a Twilio regulatory bundle; failures are recorded per number in the inventory below.
+          </p>
+        </div>
+      )}
+
+      {/* Add Existing (console-purchased) */}
       {showAddForm && (
         <form onSubmit={handleAdd} className="mb-6 rounded-xl border border-blue-700 bg-card p-5 space-y-4">
-          <h2 className="font-semibold text-foreground">Add Number to Pool</h2>
+          <h2 className="font-semibold text-foreground">Add Existing Number to Inventory</h2>
           <p className="text-xs text-muted-foreground">Enter the SID and phone number from your Twilio console. The webhook URL must already be configured in Twilio.</p>
           <div className="grid grid-cols-2 gap-4">
             <div>
@@ -215,20 +401,20 @@ export default function VoiceLinesAdminPage() {
           <div className="flex gap-2 justify-end">
             <button type="button" onClick={() => setShowAddForm(false)} className="rounded-lg border border-border px-4 py-2 text-sm text-muted-foreground hover:text-foreground">Cancel</button>
             <button type="submit" disabled={actionLoading === 'add'} className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-foreground hover:bg-primary/90 disabled:opacity-50">
-              {actionLoading === 'add' ? 'Adding…' : 'Add to Pool'}
+              {actionLoading === 'add' ? 'Adding…' : 'Add to Inventory'}
             </button>
           </div>
         </form>
       )}
 
-      {/* Numbers Table */}
+      {/* Inventory Table */}
       {loading ? (
         <div className="text-center text-muted-foreground py-12">Loading…</div>
       ) : numbers.length === 0 ? (
         <div className="text-center text-muted-foreground py-12 rounded-xl border border-dashed border-border">
           <Phone className="h-8 w-8 mx-auto mb-2 opacity-30" />
-          <p>No numbers in the pool yet.</p>
-          <p className="text-sm mt-1">Add Twilio numbers via the button above to get started.</p>
+          <p>No numbers in the inventory yet.</p>
+          <p className="text-sm mt-1">Purchase a number or add an existing Twilio number to get started.</p>
         </div>
       ) : (
         <div className="rounded-xl border border-border overflow-hidden">
@@ -236,21 +422,41 @@ export default function VoiceLinesAdminPage() {
             <thead className="bg-secondary text-muted-foreground text-xs uppercase">
               <tr>
                 <th className="px-4 py-3 text-left">Number</th>
-                <th className="px-4 py-3 text-left">Status</th>
-                <th className="px-4 py-3 text-left">Assigned To</th>
-                <th className="px-4 py-3 text-left">Area</th>
+                <th className="px-4 py-3 text-left">Pool</th>
+                <th className="px-4 py-3 text-left">Provisioning</th>
+                <th className="px-4 py-3 text-left">Identifiers</th>
+                <th className="px-4 py-3 text-left">Provider</th>
+                <th className="px-4 py-3 text-left">Dates</th>
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {numbers.map(num => (
-                <tr key={num.id} className="bg-card hover:bg-secondary/50">
+                <tr key={num.id} className="bg-card hover:bg-secondary/50 align-top">
                   <td className="px-4 py-3">
                     <div className="font-mono font-medium text-foreground">{num.friendlyName || num.phoneNumber}</div>
                     {num.friendlyName && <div className="font-mono text-xs text-muted-foreground/60">{num.phoneNumber}</div>}
-                    {num.notes && <div className="text-xs text-muted-foreground/60 mt-0.5">{num.notes}</div>}
+                    {num.areaCode && <div className="text-[10px] text-muted-foreground/60 mt-0.5">area {num.areaCode}</div>}
+                    {num.provisioningError && (
+                      <div className="mt-1 max-w-xs rounded border border-red-900/60 bg-red-950/40 px-2 py-1 text-[10px] text-red-300 break-words">
+                        {num.provisioningError}
+                      </div>
+                    )}
                   </td>
                   <td className="px-4 py-3">{statusBadge(num.status)}</td>
+                  <td className="px-4 py-3">
+                    <div className="flex flex-col gap-1">
+                      {provisioningBadge(num.provisioningStatus)}
+                      {num.isQuarantined && (
+                        <span className="rounded-full bg-orange-900/40 px-2 py-0.5 text-[10px] text-orange-400">held for review</span>
+                      )}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 font-mono text-[10px] text-muted-foreground/80 space-y-0.5">
+                    <div title="Twilio phone-number SID tail">Twilio …{num.sidTail ?? '——'}</div>
+                    <div title="Vapi phone-number ID tail">Vapi …{num.vapiIdTail ?? '——'}</div>
+                    <div title="Twilio account SID tail">Acct …{num.accountSidTail ?? '——'}</div>
+                  </td>
                   <td className="px-4 py-3">
                     {num.provider ? (
                       <div>
@@ -263,40 +469,55 @@ export default function VoiceLinesAdminPage() {
                         <div className="text-xs text-muted-foreground/60">
                           {num.provider.subscriptionTier} · {num.provider.voiceLineStatus}
                         </div>
-                        {num.assignedAt && (
-                          <div className="text-xs text-muted-foreground">{new Date(num.assignedAt).toLocaleDateString('en-AU')}</div>
-                        )}
                       </div>
                     ) : (
                       <span className="text-muted-foreground">—</span>
                     )}
                   </td>
-                  <td className="px-4 py-3 text-muted-foreground font-mono">{num.areaCode || '—'}</td>
+                  <td className="px-4 py-3 text-[10px] text-muted-foreground/80 space-y-0.5">
+                    <div>assigned {fmtDate(num.assignedAt)}</div>
+                    <div>purchased {fmtDate(num.purchasedAt)}</div>
+                    <div title="Last successful routing verification">verified {fmtDate(num.lastVerifiedAt)}</div>
+                  </td>
                   <td className="px-4 py-3">
-                    <div className="flex items-center justify-end gap-2">
-                      {num.status === 'AVAILABLE' && (
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      {num.status === 'AVAILABLE' && !num.isQuarantined && (
                         <>
                           {assignForm?.numberId === num.id ? (
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-col gap-1.5 min-w-56">
                               <input
                                 autoFocus
-                                placeholder="Instructor ID"
-                                className="rounded border border-border bg-background px-2 py-1 text-xs text-foreground font-mono w-36"
+                                placeholder="Search providers…"
+                                className="rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
+                                value={providerQuery}
+                                onChange={e => setProviderQuery(e.target.value)}
+                              />
+                              <select
+                                className="rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
                                 value={assignForm.providerId}
                                 onChange={e => setAssignForm(f => f ? { ...f, providerId: e.target.value } : null)}
-                              />
-                              <button
-                                onClick={() => handleAction(num.id, 'assign', assignForm.providerId)}
-                                disabled={!assignForm.providerId || actionLoading === num.id + 'assign'}
-                                className="rounded bg-primary px-2 py-1 text-xs text-foreground hover:bg-primary/90 disabled:opacity-50"
                               >
-                                {actionLoading === num.id + 'assign' ? '…' : 'Assign'}
-                              </button>
-                              <button onClick={() => setAssignForm(null)} className="text-muted-foreground/60 hover:text-foreground text-xs">Cancel</button>
+                                <option value="">Select eligible provider…</option>
+                                {providerOptions.map(p => (
+                                  <option key={p.id} value={p.id} disabled={p.hasVoiceLine}>
+                                    {p.name} · {p.subscriptionTier}{p.hasVoiceLine ? ' · has line' : ''}
+                                  </option>
+                                ))}
+                              </select>
+                              <div className="flex gap-1.5">
+                                <button
+                                  onClick={() => handleAction(num.id, 'assign', assignForm.providerId)}
+                                  disabled={!assignForm.providerId || actionLoading === num.id + 'assign'}
+                                  className="rounded bg-primary px-2 py-1 text-xs text-foreground hover:bg-primary/90 disabled:opacity-50"
+                                >
+                                  {actionLoading === num.id + 'assign' ? '…' : 'Assign'}
+                                </button>
+                                <button onClick={() => setAssignForm(null)} className="text-muted-foreground/60 hover:text-foreground text-xs">Cancel</button>
+                              </div>
                             </div>
                           ) : (
                             <button
-                              onClick={() => setAssignForm({ numberId: num.id, providerId: '' })}
+                              onClick={() => { setAssignForm({ numberId: num.id, providerId: '' }); setProviderQuery(''); setProviderOptions([]) }}
                               className="flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-secondary"
                             >
                               <UserCheck className="h-3 w-3" /> Assign
@@ -319,7 +540,7 @@ export default function VoiceLinesAdminPage() {
                             <button
                               onClick={() => setDeleteConfirmId(num.id)}
                               className="rounded border border-red-900 px-2 py-1 text-xs text-destructive hover:bg-red-900/20"
-                              title="Remove from pool — does NOT cancel in Twilio"
+                              title="Remove from inventory — does NOT cancel in Twilio"
                             >
                               <Trash2 className="h-3 w-3" />
                             </button>
@@ -354,6 +575,32 @@ export default function VoiceLinesAdminPage() {
                           </button>
                         </>
                       )}
+                      {num.isQuarantined ? (
+                        <button
+                          onClick={() => handleAction(num.id, 'unquarantine')}
+                          disabled={actionLoading === num.id + 'unquarantine'}
+                          className="flex items-center gap-1 rounded border border-green-700 px-2 py-1 text-xs text-emerald-400 hover:bg-green-900/20"
+                        >
+                          <ShieldCheck className="h-3 w-3" /> Unquarantine
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => handleAction(num.id, 'quarantine')}
+                          disabled={actionLoading === num.id + 'quarantine'}
+                          className="flex items-center gap-1 rounded border border-orange-700 px-2 py-1 text-xs text-orange-400 hover:bg-orange-900/20"
+                          title="Hold the number for admin review — assignment and live routing decline while held"
+                        >
+                          <ShieldAlert className="h-3 w-3" /> Quarantine
+                        </button>
+                      )}
+                      <button
+                        onClick={() => handleVerify(num.id)}
+                        disabled={actionLoading === num.id + 'verify' || !num.hasTwilioSid}
+                        className="flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-40"
+                        title="Verify Twilio webhook and Vapi assistant-request routing endpoints"
+                      >
+                        <ShieldCheck className="h-3 w-3" /> Verify routing
+                      </button>
                     </div>
                   </td>
                 </tr>
@@ -363,10 +610,11 @@ export default function VoiceLinesAdminPage() {
         </div>
       )}
 
-      <div className="mt-6 rounded-xl border border-border bg-card/50 p-4 text-xs text-muted-foreground/60 space-y-1">
+      <div className="mt-6 rounded-xl border border-border bg-card/50 p-4 text-xs text-muted-foreground/70 space-y-1">
         <p><strong className="text-muted-foreground">Webhook URL to set in Twilio:</strong> <code className="bg-secondary px-1.5 py-0.5 rounded font-mono">https://voice.drivebook.com.au/api/voice/incoming</code></p>
-        <p>All numbers must point to this webhook. Assignment is automatic on PRO upgrade via the subscription webhook.</p>
-        <p>Manual assignment is for edge cases (e.g. existing PRO instructors before auto-assignment was added).</p>
+        <p>All purchased numbers receive this webhook automatically; imported console numbers must already carry it.</p>
+        <p><strong className="text-muted-foreground">Verification caveat:</strong> “Verify routing” confirms configured Twilio and Vapi endpoints only. It is not proof that a live call will connect or that a provider’s assistant is operationally healthy.</p>
+        <p>Manual assignment is an audited administrative override; normal eligibility remains PRO+ tier, approved provider, completed Business Setup.</p>
       </div>
       </div>
       </AdminPageLayout>
