@@ -13,8 +13,10 @@ import { prisma } from '@/lib/prisma'
 const P = `vlr_${Date.now()}`
 
 vi.mock('next-auth', () => ({ getServerSession: vi.fn() }))
+vi.mock('@/lib/services/audit', () => ({ writeAuditLogSafe: vi.fn().mockResolvedValue(undefined) }))
 
 const { getServerSession } = await import('next-auth')
+const { writeAuditLogSafe } = await import('@/lib/services/audit')
 const { PATCH } = await import('@/app/api/admin/voice-lines/[id]/route')
 
 const adminSession = { user: { id: `${P}_admin`, role: 'ADMIN', email: 'admin@test.com' } }
@@ -65,6 +67,7 @@ describe('PATCH /api/admin/voice-lines/:id — actual route handler', () => {
 
   beforeEach(() => {
     vi.mocked(getServerSession).mockResolvedValue(adminSession as any)
+    vi.mocked(writeAuditLogSafe).mockClear()
   })
 
   it('VLR-01: returns 401 when not authenticated', async () => {
@@ -101,7 +104,7 @@ describe('PATCH /api/admin/voice-lines/:id — actual route handler', () => {
     expect((await res.json()).error).toMatch(/providerId is required/i)
   })
 
-  it('VLR-06: assigns successfully — writes pool + ProviderVoiceLine', async () => {
+  it('VLR-06: assigns successfully — writes pool + ProviderVoiceLine, audit-logged', async () => {
     const provider = await makeBizAndProvider('vlr06')
     const number = await prisma.twilioPhoneNumber.create({
       data: { phoneNumber: '+61400306001', sid: `${P}_n_vlr06`, areaCode: '04', status: 'AVAILABLE' },
@@ -120,6 +123,14 @@ describe('PATCH /api/admin/voice-lines/:id — actual route handler', () => {
     const pvl = await prisma.providerVoiceLine.findUnique({ where: { providerId: provider.id } })
     expect(pvl?.phoneNumber).toBe(number.phoneNumber)
     expect(pvl?.voiceLineStatus).toBe('ACTIVE')
+
+    // Manual override is audit-logged without phone numbers or SIDs.
+    expect(vi.mocked(writeAuditLogSafe)).toHaveBeenCalled()
+    const auditCall = vi.mocked(writeAuditLogSafe).mock.calls.at(-1)?.[0] as any
+    expect(auditCall.action).toBe('ASSIGN_VOICE_LINE')
+    expect(auditCall.success).toBe(true)
+    expect(JSON.stringify(auditCall)).not.toContain(number.phoneNumber)
+    expect(JSON.stringify(auditCall)).not.toContain(number.sid)
   })
 
   it('VLR-07: returns 400 when service throws — provider not found', async () => {
@@ -195,5 +206,67 @@ describe('PATCH /api/admin/voice-lines/:id — actual route handler', () => {
     const res = await PATCH(makeReq(number.id, { action: 'assign', providerId: provider.id }), { params: { id: number.id } })
     expect(res.status).toBe(400)
     expect((await res.json()).error).toMatch(/quarantined/i)
+  })
+
+  it('VLR-12: quarantine and unquarantine actions flip the hold safely', async () => {
+    const number = await prisma.twilioPhoneNumber.create({
+      data: { phoneNumber: '+61400312001', sid: `${P}_n_vlr12`, areaCode: '04', status: 'AVAILABLE' },
+    })
+
+    const q = await PATCH(makeReq(number.id, { action: 'quarantine' }), { params: { id: number.id } })
+    expect(q.status).toBe(200)
+    let row = await prisma.twilioPhoneNumber.findUnique({ where: { id: number.id } })
+    expect(row?.isQuarantined).toBe(true)
+    expect(row?.status).toBe('QUARANTINE')
+
+    // Quarantined numbers cannot be assigned while held.
+    const provider = await makeBizAndProvider('vlr12')
+    const denied = await PATCH(makeReq(number.id, { action: 'assign', providerId: provider.id }), { params: { id: number.id } })
+    expect(denied.status).toBe(400)
+
+    const uq = await PATCH(makeReq(number.id, { action: 'unquarantine' }), { params: { id: number.id } })
+    expect(uq.status).toBe(200)
+    row = await prisma.twilioPhoneNumber.findUnique({ where: { id: number.id } })
+    expect(row?.isQuarantined).toBe(false)
+    expect(row?.status).toBe('AVAILABLE')
+
+    // Both holds are audit-logged.
+    const actions = vi.mocked(writeAuditLogSafe).mock.calls.map((c: any[]) => c[0]?.action)
+    expect(actions).toContain('QUARANTINE_VOICE_LINE')
+    expect(actions).toContain('UNQUARANTINE_VOICE_LINE')
+  })
+
+  it('VLR-13: unquarantine restores ASSIGNED status for assigned numbers', async () => {
+    const provider = await makeBizAndProvider('vlr13')
+    const number = await prisma.twilioPhoneNumber.create({
+      data: {
+        phoneNumber: '+61400313001', sid: `${P}_n_vlr13`, areaCode: '04',
+        status: 'ASSIGNED', assignedTo: provider.id,
+      },
+    })
+    await PATCH(makeReq(number.id, { action: 'quarantine' }), { params: { id: number.id } })
+
+    await PATCH(makeReq(number.id, { action: 'unquarantine' }), { params: { id: number.id } })
+    const row = await prisma.twilioPhoneNumber.findUnique({ where: { id: number.id } })
+    expect(row?.status).toBe('ASSIGNED')
+    expect(row?.isQuarantined).toBe(false)
+  })
+
+  it('VLR-14: failed override attempts are audit-logged with success false', async () => {
+    const number = await prisma.twilioPhoneNumber.create({
+      data: {
+        phoneNumber: '+61400314001', sid: `${P}_n_vlr14`, areaCode: '04',
+        status: 'AVAILABLE', provisioningStatus: 'FAILED',
+      },
+    })
+    const provider = await makeBizAndProvider('vlr14')
+
+    const res = await PATCH(makeReq(number.id, { action: 'assign', providerId: provider.id }), { params: { id: number.id } })
+    expect(res.status).toBe(400)
+
+    const auditCall = vi.mocked(writeAuditLogSafe).mock.calls.at(-1)?.[0] as any
+    expect(auditCall.success).toBe(false)
+    expect(auditCall.metadata.outcome).toBe('failed')
+    expect(String(auditCall.metadata.reason)).toMatch(/not assignable/)
   })
 })

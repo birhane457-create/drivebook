@@ -183,7 +183,9 @@ export async function importTwilioNumberIntoVapi(poolId: string): Promise<Import
     await prisma.twilioPhoneNumber.update({
       where: { id: poolId },
       data: {
-        status: 'FAILED',
+        // Record the failure in provisioning metadata only. Pool status is
+        // deliberately untouched: a best-effort link failure must not demote an
+        // already-assigned number out of the ASSIGNED state.
         provisioningStatus: 'FAILED',
         provisioningError: safe.message.slice(0, 500),
       },

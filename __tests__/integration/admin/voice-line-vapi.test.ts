@@ -196,7 +196,8 @@ describe('Vapi integration and assistant resolution', () => {
     await expect(importTwilioNumberIntoVapi(number.id)).rejects.toThrow(/verified/)
 
     const row = await prisma.twilioPhoneNumber.findUnique({ where: { id: number.id } })
-    expect(row?.status).toBe('FAILED')
+    // Provisioning metadata records the failure; pool status is deliberately
+    // not demoted — a link failure must not disturb assignment state.
     expect(row?.provisioningStatus).toBe('FAILED')
     expect(row?.provisioningError).toMatch(/verified/)
     // Credential isolation — the API key must never reach persisted errors.

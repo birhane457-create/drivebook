@@ -27,6 +27,7 @@
 
 import { prisma } from '@/lib/prisma'
 import { withSerializableRetry } from '@/lib/utils/transaction-retry'
+import { importTwilioNumberIntoVapi, vapiConfigured } from '@/lib/services/vapi-service'
 
 export const DEDICATED_LINE_TIERS = ['PRO', 'STUDIO', 'PREMIUM']
 
@@ -123,6 +124,62 @@ async function assertProviderEligible(
   return provider
 }
 
+// ── Pool-row eligibility (shared by both assignment paths) ─────────────────────
+
+/**
+ * A number may only be assigned when it is purchased, configured and eligible:
+ *   - Not quarantined (checked here and again inside the assignment transaction).
+ *   - Has a real Twilio SID (not a provisioning placeholder).
+ *   - Provisioning lifecycle is not FAILED, RELEASED or still in progress.
+ * MANUAL rows (numbers entered from the Twilio console) count as purchased;
+ * PROVISIONED and VAPI_LINKED rows are API-purchased and fully configured.
+ */
+function assertNumberAssignable(row: {
+  sid: string | null
+  status: string
+  provisioningStatus: string
+  isQuarantined: boolean
+}): void {
+  if (row.isQuarantined) {
+    throw new Error('Number is quarantined and cannot be assigned. Contact an administrator.')
+  }
+  if (!row.sid || row.sid.startsWith('pending-')) {
+    throw new Error('Number has no purchased Twilio SID — provisioning has not completed.')
+  }
+  if (['FAILED', 'RELEASED', 'PROVISIONING'].includes(row.provisioningStatus)) {
+    throw new Error(
+      `Number is not assignable (provisioning status: ${row.provisioningStatus}). ` +
+      `Only purchased, configured numbers can be assigned.`
+    )
+  }
+}
+
+/**
+ * Best-effort Vapi link after a successful assignment. Runs outside the
+ * assignment transaction — assignment never purchases or blocks on external
+ * calls. Failures are recorded on the pool row so admins can see them; the
+ * assignment itself stays intact and the route response is unaffected.
+ */
+async function linkNumberInVapiBestEffort(poolId: string): Promise<void> {
+  try {
+    if (!vapiConfigured()) return
+    const row = await prisma.twilioPhoneNumber.findUnique({ where: { id: poolId } })
+    if (!row || row.vapiPhoneNumberId) return
+    if (!row.sid || row.sid.startsWith('pending-')) return
+    await importTwilioNumberIntoVapi(poolId)
+  } catch (err: any) {
+    // Record the linking failure without failing the assignment.
+    try {
+      await prisma.twilioPhoneNumber.update({
+        where: { id: poolId },
+        data: { provisioningError: String(err?.message ?? 'Vapi linking failed').slice(0, 500) },
+      })
+    } catch {
+      /* pool row vanished — nothing further to record */
+    }
+  }
+}
+
 // ── Public API ────────────────────────────────────────────────────────────────
 
 /**
@@ -164,6 +221,8 @@ export async function assignVoiceLine(
     throw new Error('No Twilio numbers available in the pool. Add more numbers via the admin panel.')
   }
 
+  assertNumberAssignable(number)
+
   const now = new Date()
 
   await prisma.$transaction(async (tx) => {
@@ -185,6 +244,9 @@ export async function assignVoiceLine(
     })
   })
 
+  // Best-effort Vapi link — outside the assignment transaction.
+  await linkNumberInVapiBestEffort(number.id)
+
   return { phoneNumber: number.phoneNumber, sid: number.sid, friendlyName: number.friendlyName }
 }
 
@@ -197,7 +259,7 @@ export async function assignSpecificVoiceLine(
   providerId: string,
   options: { adminUserId?: string } = {}
 ): Promise<{ phoneNumber: string; sid: string; friendlyName: string | null }> {
-  return withSerializableRetry(
+  const result = await withSerializableRetry(
     () => prisma.$transaction(
       async (tx) => {
         // Re-fetch number inside transaction to ensure it's still AVAILABLE
@@ -206,9 +268,8 @@ export async function assignSpecificVoiceLine(
         if (number.status !== 'AVAILABLE') {
           throw new Error(`Number is ${number.status} — release it first before reassigning.`)
         }
-        if (number.isQuarantined) {
-          throw new Error('Number is quarantined and cannot be assigned. Contact an administrator.')
-        }
+        // Purchased/configured/eligible gate — reassessed inside the transaction.
+        assertNumberAssignable(number)
 
         // Validate provider eligibility inside transaction
         const provider = await assertProviderEligible(tx, providerId)
@@ -251,6 +312,11 @@ export async function assignSpecificVoiceLine(
     ),
     { operationName: 'assign-specific-voice-line' }
   )
+
+  // Best-effort Vapi link — outside the assignment transaction.
+  await linkNumberInVapiBestEffort(numberId)
+
+  return result
 }
 
 /**
@@ -274,6 +340,9 @@ export async function releaseVoiceLine(
         assignedAt: null,
         releasedAt: now,
         releasedBy: options.adminUserId ?? null,
+        // Release clears quarantine so the number is cleanly reusable;
+        // admins must quarantine deliberately before any reuse instead.
+        isQuarantined: false,
       },
     })
     await upsertProviderVoiceLine(tx, providerId, {
@@ -309,6 +378,51 @@ export async function reactivateVoiceLine(providerId: string): Promise<void> {
   await prisma.$transaction(async (tx) => {
     await upsertProviderVoiceLine(tx, providerId, { voiceLineStatus: 'ACTIVE' })
     await mirrorToDrivingProfile(tx, providerId, { voiceLineStatus: 'ACTIVE' })
+  })
+}
+
+/**
+ * Quarantine a pool number — held pending admin review; cannot be assigned and
+ * assistant routing is declined. Retains any current assignment for audit.
+ */
+export async function quarantineVoiceNumber(
+  poolId: string,
+  options: { adminUserId?: string } = {}
+): Promise<void> {
+  const row = await prisma.twilioPhoneNumber.findUnique({ where: { id: poolId } })
+  if (!row) throw new Error('Number not found in inventory.')
+  if (row.isQuarantined) throw new Error('Number is already quarantined.')
+
+  await prisma.twilioPhoneNumber.update({
+    where: { id: poolId },
+    data: {
+      isQuarantined: true,
+      status: 'QUARANTINE',
+      notes: options.adminUserId ? `quarantined by ${options.adminUserId}` : row.notes,
+    },
+  })
+}
+
+/**
+ * Lift a quarantine. The number returns to AVAILABLE only when it is not
+ * currently assigned — an assigned number resumes ASSIGNED status.
+ */
+export async function unquarantineVoiceNumber(
+  poolId: string,
+  options: { adminUserId?: string } = {}
+): Promise<void> {
+  const row = await prisma.twilioPhoneNumber.findUnique({ where: { id: poolId } })
+  if (!row) throw new Error('Number not found in inventory.')
+  if (!row.isQuarantined) throw new Error('Number is not quarantined.')
+
+  const assigned = !!row.assignedTo
+  await prisma.twilioPhoneNumber.update({
+    where: { id: poolId },
+    data: {
+      isQuarantined: false,
+      status: assigned ? 'ASSIGNED' : 'AVAILABLE',
+      notes: options.adminUserId ? `unquarantined by ${options.adminUserId}` : row.notes,
+    },
   })
 }
 

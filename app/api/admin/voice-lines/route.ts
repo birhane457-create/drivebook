@@ -94,7 +94,18 @@ export async function POST(req: NextRequest) {
   }
 
   const number = await prisma.twilioPhoneNumber.create({
-    data: { sid, phoneNumber, friendlyName, areaCode, notes, status: 'AVAILABLE' },
+    data: {
+      sid,
+      phoneNumber,
+      friendlyName,
+      areaCode,
+      notes,
+      status: 'AVAILABLE',
+      // Console-purchased entry: lifecycle starts as PROVISIONED so the
+      // assignment gate sees it as purchased and configured. Legacy MANUAL
+      // rows remain assignable.
+      provisioningStatus: 'PROVISIONED',
+    },
   })
 
   return NextResponse.json({ number }, { status: 201 })
