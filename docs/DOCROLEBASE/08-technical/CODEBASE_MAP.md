@@ -296,8 +296,11 @@ Every confirmed booking must store:
 **What it does:** Instructor's home — bookings, earnings, clients, availability, settings.
 
 | Layer | File |
-|-------|------|
-| Dashboard nav | `components/DashboardNav.tsx` |
+| Nav config (single source) | `components/nav-groups.ts` |
+| Dashboard layout wrapper | `components/DashboardHybridLayout.tsx` |
+| Sidebar navigation | `components/DashboardSidebar.tsx` |
+| Dashboard top bar | `components/DashboardTopBar.tsx` |
+| Legacy horizontal nav (rollback) | `components/DashboardNav.tsx` |
 | Earnings page | `app/dashboard/earnings/page.tsx` |
 | Clients page | `app/dashboard/clients/page.tsx` |
 | Bookings reschedule | `app/dashboard/bookings/[id]/reschedule/page.tsx` |

@@ -4,82 +4,12 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import {
-  Home, Calendar, Users, DollarSign, Settings,
-  FileText, Palette, CreditCard, BarChart2,
-  Package, Wallet, ClipboardList, User, HelpCircle,
-  ChevronRight, TrendingUp, Landmark, CalendarDays,
-  Megaphone, ShieldCheck, Building2, MessageSquare,
-  PanelLeftClose, PanelLeft,
+  ChevronRight, PanelLeftClose, PanelLeft,
 } from 'lucide-react';
 import { useState, useEffect, useRef } from 'react';
 import { cn } from '@/lib/cn';
+import { getNavGroups, NAV_GROUP_KEYS, type NavItem } from '@/components/nav-groups';
 
-/* ── Navigation configuration (kept in sync with DashboardNav.tsx) ────────── */
-function getNavGroups(businessType?: string | null, paymentModel?: string | null) {
-  const isDriving     = businessType === 'driving';
-  const isMarketplace = paymentModel  === 'marketplace';
-  return {
-    core: {
-      label: null,
-      items: [
-        { href: '/dashboard',           label: 'Dashboard',      icon: Home          },
-        { href: '/dashboard/bookings',  label: 'Bookings',       icon: Calendar      },
-        // Callbacks nav item hidden until the callback-inbox workstream lands
-        // its pages and the /api/voice/browser route they depend on.
-        // { href: '/dashboard/callbacks', label: 'Callbacks',      icon: Calendar      },
-        { href: '/dashboard/schedule',  label: 'Schedule',       icon: CalendarDays  },
-        { href: '/dashboard/clients',   label: 'Customers',      icon: Users         },
-        { href: '/dashboard/earnings',  label: 'Earnings',       icon: DollarSign    },
-        ...(!isMarketplace ? [{ href: '/dashboard/quotes', label: 'Quotes', icon: MessageSquare }] : []),
-      ],
-    },
-    business: {
-      label: 'Business',
-      items: [
-        { href: '/dashboard/expenses',          label: 'Business Records', icon: TrendingUp  },
-        { href: '/dashboard/analytics',         label: 'Analytics',        icon: BarChart2   },
-        ...(isMarketplace ? [{ href: '/dashboard/wallet', label: 'Payout Wallet', icon: Wallet }] : []),
-        { href: '/dashboard/settings/payout',   label: 'Tax & Payout',     icon: Landmark    },
-        { href: '/dashboard/settings/security', label: 'Security',         icon: ShieldCheck },
-        ...(isDriving ? [
-          { href: '/dashboard/marketing',       label: 'Marketing Flyer',  icon: Megaphone   },
-          { href: '/dashboard/marketing/cards', label: 'Business Cards',   icon: CreditCard  },
-        ] : []),
-      ],
-    },
-    operations: {
-      label: 'Operations',
-      items: [
-        { href: '/dashboard/availability', label: 'Availability',     icon: Calendar      },
-        ...(isDriving ? [
-          { href: '/dashboard/packages',   label: 'Packages',         icon: Package       },
-          { href: '/dashboard/pda-tests',  label: 'PDA Tests',        icon: ClipboardList },
-          { href: '/dashboard/progress',   label: 'Student Progress', icon: TrendingUp    },
-        ] : []),
-        { href: '/dashboard/documents',    label: 'Documents',        icon: FileText      },
-      ],
-    },
-    account: {
-      label: 'Account',
-      items: [
-        { href: '/business-setup',         label: 'Business Setup',   icon: Building2  },
-        { href: '/dashboard/branding',     label: 'Branding & URLs',  icon: Palette    },
-        { href: '/dashboard/subscription', label: 'Subscription',     icon: CreditCard },
-        { href: '/dashboard/profile',      label: 'Profile',          icon: User       },
-        { href: '/dashboard/settings',     label: 'Settings',         icon: Settings   },
-        { href: '/dashboard/help',         label: 'Help',             icon: HelpCircle },
-      ],
-    },
-  } as const;
-}
-
-const GROUP_KEYS = ['business', 'operations', 'account'] as const;
-
-type NavItem = {
-  href:  string;
-  label: string;
-  icon:  React.ComponentType<{ className?: string }>;
-};
 
 /* ── NavLink — module-level so React never confuses desktop vs mobile ──────── */
 function NavLink({
@@ -141,7 +71,7 @@ function SidebarContent({
 
       {/* Grouped sections */}
       <div className="flex-1 overflow-y-auto">
-        {GROUP_KEYS.map((groupKey) => {
+        {NAV_GROUP_KEYS.map((groupKey) => {
           const group       = navGroups[groupKey];
           if (!group.label || group.items.length === 0) return null;
           const groupActive = group.items.some(i => checkActive(i.href));
@@ -264,7 +194,7 @@ export default function DashboardSidebar({
   /* Auto-open the group containing the active route when expanded */
   useEffect(() => {
     if (collapsed) return;
-    for (const key of GROUP_KEYS) {
+    for (const key of NAV_GROUP_KEYS) {
       if (navGroups[key].items.some(i => checkActive(i.href))) {
         setOpenGroup(key);
         return;

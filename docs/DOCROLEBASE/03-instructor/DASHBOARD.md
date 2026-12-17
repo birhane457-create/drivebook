@@ -111,16 +111,25 @@ Shown at the top of the instructor dashboard when action is needed:
 ---
 
 ## Navigation
+Single source of truth: `components/nav-groups.ts` — `getNavGroups(businessType, paymentModel)` defines every provider nav item, group and permission gate. No component defines its own nav configuration.
 
-Desktop: `components/DashboardNav.tsx` â€” grouped dropdown nav  
-Mobile: `components/instructor/MobileBottomNav.tsx` â€” 5-tab bottom bar
+Production layout: `app/dashboard/layout.tsx` renders `components/DashboardHybridLayout.tsx` — a slim top bar (`components/DashboardTopBar.tsx`: logo, notifications, logout) plus a collapsible sidebar (`components/DashboardSidebar.tsx`).
 
-**Core items (always visible):** Dashboard Â· Bookings Â· **Schedule** Â· Clients Â· Earnings  
-**Business dropdown:** Business Records, Analytics, Payout Wallet, Tax & Payout  
-**Operations dropdown:** Availability, Packages, PDA Tests, Documents  
-**Account dropdown:** Branding, Subscription, Profile, Settings, Help
+Sidebar behaviour: expanded 260px full labels; collapsed 72px icon-only with tooltips; collapse preference persists per browser (localStorage `drivebook-sidebar-collapsed`); mobile opens an overlay drawer that always shows full labels regardless of the desktop collapse state; Escape, outside click and a focus trap govern the drawer.
 
-Schedule was added as a first-class core nav item in Sprint 2 (July 2026) â€” previously not in the nav.
+**Core items:** Dashboard · Bookings · Schedule · Customers · Earnings · Quotes (non-marketplace only)
+
+**Business group:** Business Records, Analytics, Payout Wallet (marketplace only), Tax & Payout, Security, Marketing Flyer and Business Cards (driving only)
+
+**Operations group:** Availability, Packages / PDA Tests / Student Progress (driving only), Documents
+
+**Account group:** Business Setup, Branding & URLs, Subscription, Profile, Settings, Help
+
+Callbacks is not a nav item: its entry is commented out in `nav-groups.ts` until the callback-inbox workstream ships its pages and the `/api/voice/browser` route they depend on.
+
+Mobile: the sidebar drawer coexists with `components/instructor/MobileBottomNav.tsx` (Home, Bookings, Schedule, Clients, Earnings) — both are rendered on mobile viewports.
+
+`components/DashboardNav.tsx` — the previous horizontal nav — remains in the codebase as the rollback navigation surface and consumes the same `nav-groups.ts` config.
 
 ---
 
@@ -525,4 +534,3 @@ Static help content covering:
 | `TodayWorkspace` | `components/instructor/TodayWorkspace.tsx` | Today's lessons as a timeline. Props: `bookings: TodayBooking[]`, `instructorName: string`, `hourlyRate: number` |
 | `ProfileCompletenessCard` | `components/instructor/ProfileCompletenessCard.tsx` | Weighted score nudge. Pass the instructor record â€” score computed server-side. Hidden at 100%. |
 | `EarningsThisWeekCard` | `components/instructor/EarningsThisWeekCard.tsx` | This-week earnings card. Fetches its own data from `/api/instructor/earnings/this-week`. |
-| `booking-status.ts` | `lib/config/booking-status.ts` | Single source of truth for status colours. Use `getStatusConfig(status)` everywhere. |
