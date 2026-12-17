@@ -44,6 +44,10 @@ interface TwilioNumber {
   sidTail: string | null
   vapiIdTail: string | null
   accountSidTail: string | null
+  answeredCalls: number
+  lastCallAt: string | null
+  callbacks30d: number
+  usageAnomaly: boolean
 }
 
 interface PoolStats {
@@ -427,6 +431,7 @@ export default function VoiceLinesAdminPage() {
                 <th className="px-4 py-3 text-left">Identifiers</th>
                 <th className="px-4 py-3 text-left">Provider</th>
                 <th className="px-4 py-3 text-left">Dates</th>
+                <th className="px-4 py-3 text-left">Usage</th>
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
@@ -478,6 +483,16 @@ export default function VoiceLinesAdminPage() {
                     <div>assigned {fmtDate(num.assignedAt)}</div>
                     <div>purchased {fmtDate(num.purchasedAt)}</div>
                     <div title="Last successful routing verification">verified {fmtDate(num.lastVerifiedAt)}</div>
+                  </td>
+                  <td className="px-4 py-3 text-[10px] text-muted-foreground/80 space-y-0.5">
+                    <div title="Lifetime calls answered by assistant resolution">calls {num.answeredCalls ?? 0}</div>
+                    <div title="Callbacks lodged in the last 30 days">callbacks {num.callbacks30d ?? 0}</div>
+                    <div title="Most recent resolved inbound call">last call {fmtDate(num.lastCallAt)}</div>
+                    {num.usageAnomaly && (
+                      <span className="inline-block rounded-full bg-red-900/40 px-2 py-0.5 text-[10px] text-red-400">
+                        high volume
+                      </span>
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex flex-wrap items-center justify-end gap-2">
@@ -614,6 +629,7 @@ export default function VoiceLinesAdminPage() {
         <p><strong className="text-muted-foreground">Webhook URL to set in Twilio:</strong> <code className="bg-secondary px-1.5 py-0.5 rounded font-mono">https://voice.drivebook.com.au/api/voice/incoming</code></p>
         <p>All purchased numbers receive this webhook automatically; imported console numbers must already carry it.</p>
         <p><strong className="text-muted-foreground">Verification caveat:</strong> “Verify routing” confirms configured Twilio and Vapi endpoints only. It is not proof that a live call will connect or that a provider’s assistant is operationally healthy.</p>
+        <p><strong className="text-muted-foreground">Usage:</strong> call and callback counters are visibility only — lines are unlimited. A “high volume” badge highlights unusual per-day averages for admin attention, not a limit.</p>
         <p>Manual assignment is an audited administrative override; normal eligibility remains PRO+ tier, approved provider, completed Business Setup.</p>
       </div>
       </div>

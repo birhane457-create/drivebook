@@ -254,7 +254,7 @@ describe('Vapi integration and assistant resolution', () => {
 
   it('VAPI-06: resolves the correct provider assistant from the dialled number', async () => {
     const phone = '+61400600006'
-    await buildFixture({ phoneNumber: phone, sidSuffix: 'res6' })
+    const { number } = await buildFixture({ phoneNumber: phone, sidSuffix: 'res6' })
 
     const res = await assistantRequestPOST(makeAssistantReq(phone))
     expect(res.status).toBe(200)
@@ -266,6 +266,11 @@ describe('Vapi integration and assistant resolution', () => {
     expect(systemContent).toContain('FAQ res6?')
     expect(systemContent).toContain('Mon-Fri 9am-5pm')
     expect(body.assistant.analysisPlan.summaryPlan.messages[0].content).toContain('book')
+
+    // Usage counter: only successfully resolved calls increment the pool row.
+    const counted = await prisma.twilioPhoneNumber.findUnique({ where: { id: number.id } })
+    expect(counted?.answeredCalls).toBe(1)
+    expect(counted?.lastCallAt).not.toBeNull()
 
     // Executable tools are declared for the hybrid tool layer — names must
     // match the drivebook-hybrid TOOL_DISPATCH registry, gated by the
@@ -398,6 +403,18 @@ describe('Vapi integration and assistant resolution', () => {
     expect(toolNames).not.toContain('createBooking')
     expect(toolNames).not.toContain('cancelBooking')
     expect(toolNames).not.toContain('rescheduleBooking')
+  })
+
+  it('VAPI-18: declined calls never increment the usage counter', async () => {
+    const phone = '+61400600018'
+    const { number } = await buildFixture({ phoneNumber: phone, sidSuffix: 'res18', lineStatus: 'SUSPENDED' })
+
+    const res = await assistantRequestPOST(makeAssistantReq(phone))
+    expect(res.status).toBe(404)
+
+    const counted = await prisma.twilioPhoneNumber.findUnique({ where: { id: number.id } })
+    expect(counted?.answeredCalls).toBe(0)
+    expect(counted?.lastCallAt).toBeNull()
   })
 
   it('VAPI-17: import payload wires both assistantRequestUrl and server.url; server.url verifies', async () => {

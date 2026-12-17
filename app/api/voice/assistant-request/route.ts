@@ -230,6 +230,7 @@ export async function POST(req: NextRequest) {
   const record = await prisma.twilioPhoneNumber.findFirst({
     where: { phoneNumber: dialed },
     select: {
+      id: true,
       status: true,
       isQuarantined: true,
       provisioningStatus: true,
@@ -337,6 +338,18 @@ export async function POST(req: NextRequest) {
   const firstMessage =
     aiConfig.greetingScript?.trim() ||
     `Thank you for calling ${business.name || provider.name}. How can I help you today?`
+
+  // Usage visibility — count only calls this endpoint actually resolves with an
+  // assistant. A counter failure must never break call resolution, so it is
+  // best-effort with server-side logging only.
+  try {
+    await prisma.twilioPhoneNumber.update({
+      where: { id: record.id },
+      data: { answeredCalls: { increment: 1 }, lastCallAt: new Date() },
+    })
+  } catch (counterErr) {
+    console.error('[assistant-request] usage counter update failed:', counterErr)
+  }
 
   return NextResponse.json({
     assistant: {

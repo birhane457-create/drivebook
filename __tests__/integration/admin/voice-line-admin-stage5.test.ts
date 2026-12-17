@@ -114,6 +114,7 @@ describe('Stage 5 inventory admin routes', () => {
 
   afterAll(async () => {
     await prisma.$executeRaw`DELETE FROM "TwilioPhoneNumber" WHERE sid LIKE ${P + '%'} OR "phoneNumber" LIKE '+6140077%'`
+    await prisma.$executeRaw`DELETE FROM "VoiceCallback" WHERE "providerId" LIKE ${P + '%'}`
     await prisma.$executeRaw`DELETE FROM "ProviderVoiceLine" WHERE "providerId" IN (SELECT id FROM "Provider" WHERE id LIKE ${P + '%'})`
     await prisma.$executeRaw`DELETE FROM "DrivingProviderProfile" WHERE "providerId" IN (SELECT id FROM "Provider" WHERE id LIKE ${P + '%'})`
     await prisma.$executeRaw`DELETE FROM "Provider" WHERE id LIKE ${P + '%'}`
@@ -269,6 +270,20 @@ describe('Stage 5 inventory admin routes', () => {
         assignedTo: provider.id,
         provisioningError: 'prior linking hiccup recorded',
         purchasedAt: new Date(),
+        answeredCalls: 900,
+        lastCallAt: new Date(),
+      },
+    })
+
+    // A recent callback lodged through the assigned provider feeds the
+    // per-number callbacks-30d column.
+    await prisma.voiceCallback.create({
+      data: {
+        providerId: provider.id,
+        callId: `${P}_call_list`,
+        callerName: 'List Caller',
+        callbackNumber: '+61400779999',
+        reason: 'usage column check',
       },
     })
 
@@ -288,6 +303,13 @@ describe('Stage 5 inventory admin routes', () => {
     // Full identifiers are not echoed to the dashboard payload.
     expect(JSON.stringify(listed)).not.toContain(vapiId)
     expect(JSON.stringify(listed)).not.toContain(`${P}_PN_LISTTAIL99`)
+
+    // Usage visibility: counters, callback window and the anomaly flag
+    // (900 calls / 30-day window exceeds the default 20/day threshold).
+    expect(listed.answeredCalls).toBe(900)
+    expect(listed.lastCallAt).not.toBeNull()
+    expect(listed.callbacks30d).toBeGreaterThanOrEqual(1)
+    expect(listed.usageAnomaly).toBe(true)
   })
 
   // ── Routing verification ──────────────────────────────────────────────────

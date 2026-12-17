@@ -31,6 +31,8 @@ interface FixtureOverrides {
   linePhone?: string | null
   withAiConfig?: boolean
   capabilities?: { aiReceptionist: boolean; voiceLine: boolean } | null
+  poolAnsweredCalls?: number
+  poolLastCallAt?: Date | null
 }
 
 async function buildProvider(suffix: string, o: FixtureOverrides = {}) {
@@ -71,6 +73,18 @@ async function buildProvider(suffix: string, o: FixtureOverrides = {}) {
         voiceLineStatus: o.lineStatus ?? 'ACTIVE',
       },
     })
+    // Pool assignment backing the line so activity counters have a source.
+    await prisma.twilioPhoneNumber.create({
+      data: {
+        sid: `${P}_pn_${suffix}`,
+        phoneNumber: phone,
+        status: 'ASSIGNED',
+        provisioningStatus: 'VAPI_LINKED',
+        assignedTo: provider.id,
+        answeredCalls: o.poolAnsweredCalls ?? 0,
+        lastCallAt: o.poolLastCallAt ?? null,
+      },
+    })
   }
   return { provider, phone }
 }
@@ -84,6 +98,7 @@ describe('GET /api/business/ai-config/line — provider view', () => {
   })
 
   afterAll(async () => {
+    await prisma.$executeRaw`DELETE FROM "TwilioPhoneNumber" WHERE sid LIKE ${P + '%'} OR "phoneNumber" LIKE '+614008%'`
     await prisma.$executeRaw`DELETE FROM "ProviderVoiceLine" WHERE "providerId" IN (SELECT id FROM "Provider" WHERE id LIKE ${P + '%'})`
     await prisma.$executeRaw`DELETE FROM "DrivingProviderProfile" WHERE "providerId" IN (SELECT id FROM "Provider" WHERE id LIKE ${P + '%'})`
     await prisma.$executeRaw`DELETE FROM "Provider" WHERE id LIKE ${P + '%'}`
@@ -120,6 +135,11 @@ describe('GET /api/business/ai-config/line — provider view', () => {
     // Identifier isolation — no Twilio SID/account material in the payload.
     expect(JSON.stringify(body)).not.toContain(`${P}_sid_act`)
     expect(JSON.stringify(body)).not.toContain('accountSid')
+    // Activity block present with zero-state counters for this fresh line.
+    expect(body.activity.callsAnswered).toBe(0)
+    expect(body.activity.lastCallAt).toBeNull()
+    expect(body.activity.callbacksLast30d).toBe(0)
+    expect(body.suspendedReason).toBeNull()
   })
 
   it('BIL-03: suspended line reports SUSPENDED without hiding the number', async () => {
@@ -129,6 +149,7 @@ describe('GET /api/business/ai-config/line — provider view', () => {
     const body = await (await GET(req())).json()
     expect(body.phoneNumber).toBe(phone)
     expect(body.voiceLineStatus).toBe('SUSPENDED')
+    expect(body.suspendedReason).toMatch(/contact support/i)
   })
 
   it('BIL-04: BASIC tier is flagged ineligible while line state still reports', async () => {
@@ -167,5 +188,28 @@ describe('GET /api/business/ai-config/line — provider view', () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'u1', providerId: 'does-not-exist' } } as any)
     const res = await GET(req())
     expect(res.status).toBe(404)
+  })
+
+  it('BIL-08: activity block maps pool counters and recent callbacks', async () => {
+    const lastCall = new Date()
+    const { provider } = await buildProvider('use', {
+      poolAnsweredCalls: 7,
+      poolLastCallAt: lastCall,
+    })
+    await prisma.voiceCallback.create({
+      data: {
+        providerId: provider.id,
+        callId: `${P}_call_use`,
+        callerName: 'Usage Caller',
+        callbackNumber: '+61400888888',
+        reason: 'activity mapping check',
+      },
+    })
+    vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'u1', providerId: provider.id } } as any)
+
+    const body = await (await GET(req())).json()
+    expect(body.activity.callsAnswered).toBe(7)
+    expect(new Date(body.activity.lastCallAt).toISOString()).toBe(lastCall.toISOString())
+    expect(body.activity.callbacksLast30d).toBeGreaterThanOrEqual(1)
   })
 })

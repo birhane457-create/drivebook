@@ -43,12 +43,33 @@ export async function GET(req: NextRequest) {
     voiceLines.map((v: { providerId: string; voiceLineStatus: string }) => [v.providerId, v.voiceLineStatus])
   )
 
+  // Callback activity per assigned provider within the last 30 days — feeds the
+  // admin usage columns without touching provider-facing surfaces.
+  const since30d = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+  const callbackGroups = assignedProviderIds.length > 0
+    ? await prisma.voiceCallback.groupBy({
+        by: ['providerId'],
+        where: { providerId: { in: assignedProviderIds }, createdAt: { gte: since30d } },
+        _count: { _all: true },
+      })
+    : []
+  const callbacksByProvider = new Map<string, number>(
+    callbackGroups.map((g: any) => [g.providerId, g._count?._all ?? 0])
+  )
+
+  // Anomaly highlight threshold (calls/day average over the counters' lifetime
+  // window). Visibility only — usage remains unlimited by decision.
+  const alertPerDay = Number(process.env.VOICE_USAGE_ALERT_PER_DAY ?? 20)
+
   // Flatten voiceLineStatus onto the provider object for the UI, expose
-  // inventory lifecycle fields plus masked identifier tails, and strip the full
-  // Twilio/Vapi identifiers from the dashboard payload — the UI needs only
-  // recognisable tails, keeping full identifiers server-side.
+  // inventory lifecycle fields plus masked identifier tails, usage counters and
+  // the anomaly flag, and strip the full Twilio/Vapi identifiers from the
+  // dashboard payload — the UI needs only recognisable tails.
   const flatNumbers = numbers.map((n) => {
     const { sid, vapiPhoneNumberId, accountSid, ...rest } = n as any
+    const callbacks30d = n.assignedTo ? callbacksByProvider.get(n.assignedTo) ?? 0 : 0
+    const usageAnomaly =
+      !!n.answeredCalls && n.answeredCalls / 30 > alertPerDay
     return {
       ...rest,
       provider: n.provider
@@ -66,6 +87,10 @@ export async function GET(req: NextRequest) {
       sidTail: sid && !String(sid).startsWith('pending-') ? String(sid).slice(-6) : null,
       vapiIdTail: vapiPhoneNumberId ? String(vapiPhoneNumberId).slice(-6) : null,
       accountSidTail: accountSid ? String(accountSid).slice(-4) : null,
+      answeredCalls: n.answeredCalls ?? 0,
+      lastCallAt: n.lastCallAt ?? null,
+      callbacks30d,
+      usageAnomaly,
     }
   })
 

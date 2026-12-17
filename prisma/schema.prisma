@@ -285,6 +285,14 @@ model TwilioPhoneNumber {
   /// Quarantined numbers cannot be assigned.
   isQuarantined         Boolean   @default(false)
 
+  /// Lifetime count of inbound calls this line answered via assistant
+  /// resolution (successful assistant-request responses only). Basis for
+  /// admin usage visibility and the anomaly highlight.
+  answeredCalls         Int       @default(0)
+
+  /// Timestamp of the most recent successfully resolved inbound call.
+  lastCallAt            DateTime? @db.Timestamptz(6)
+
   assignedTo   String?   @unique
   assignedAt   DateTime? @db.Timestamptz(6)
   assignedBy   String?

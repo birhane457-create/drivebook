@@ -41,6 +41,7 @@ export async function GET(req: NextRequest) {
         id: true,
         subscriptionTier: true,
         voiceLine: { select: { phoneNumber: true, voiceLineStatus: true } },
+        voiceLineRecord: { select: { answeredCalls: true, lastCallAt: true } },
         business: {
           select: {
             isActive: true,
@@ -66,14 +67,38 @@ export async function GET(req: NextRequest) {
     provider.business?.capabilities?.aiReceptionist === true &&
     provider.business?.capabilities?.voiceLine === true
 
+  // Recent activity — callbacks lodged through this line's provider in the
+  // last 30 days, plus the line's lifetime answered-call counter and last
+  // resolved call timestamp. Read-only visibility; usage is unlimited.
+  let callbacksLast30d = 0
+  try {
+    callbacksLast30d = await prisma.voiceCallback.count({
+      where: {
+        providerId,
+        createdAt: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
+      },
+    })
+  } catch {
+    callbacksLast30d = 0
+  }
+
   return NextResponse.json({
     tierEligible: isDedicatedLineTier(provider.subscriptionTier ?? ''),
     subscriptionTier: provider.subscriptionTier,
     phoneNumber: provider.voiceLine?.phoneNumber ?? null,
     voiceLineStatus: provider.voiceLine?.voiceLineStatus ?? 'NONE',
+    suspendedReason:
+      provider.voiceLine?.voiceLineStatus === 'SUSPENDED'
+        ? 'DriveBook paused this line — contact support to restore it.'
+        : null,
     businessConfigured: !!provider.business?.aiConfig,
     capabilitiesEnabled,
     businessActive: provider.business?.isActive ?? false,
+    activity: {
+      callsAnswered: provider.voiceLineRecord?.answeredCalls ?? 0,
+      lastCallAt: provider.voiceLineRecord?.lastCallAt ?? null,
+      callbacksLast30d,
+    },
     // Configuration-level status only — never proof of live call health.
     operationalHealth: 'unverified',
   })

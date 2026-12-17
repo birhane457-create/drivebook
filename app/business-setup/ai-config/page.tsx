@@ -11,9 +11,15 @@ type LineInfo = {
   subscriptionTier: string | null
   phoneNumber: string | null
   voiceLineStatus: string
+  suspendedReason: string | null
   businessConfigured: boolean
   capabilitiesEnabled: boolean
   businessActive: boolean
+  activity: {
+    callsAnswered: number
+    lastCallAt: string | null
+    callbacksLast30d: number
+  }
   operationalHealth: 'unverified'
 }
 
@@ -101,8 +107,16 @@ export default function AIConfigPage() {
                 {line.capabilitiesEnabled ? 'Receptionist enabled' : 'Enable receptionist in Capabilities'}
               </span>
             </div>
+            {line.voiceLineStatus === 'SUSPENDED' && line.suspendedReason && (
+              <p className="text-xs text-amber-400">{line.suspendedReason}</p>
+            )}
+            <div className="text-[10px] text-muted-foreground/80 space-y-0.5">
+              <div>Calls answered by your AI: {line.activity?.callsAnswered ?? 0}</div>
+              <div>Callbacks lodged (last 30 days): {line.activity?.callbacksLast30d ?? 0}</div>
+              <div>Last answered call: {line.activity?.lastCallAt ? new Date(line.activity.lastCallAt).toLocaleString('en-AU') : '—'}</div>
+            </div>
             <p className="text-[10px] text-muted-foreground/70">
-              Status reflects your saved setup only — it does not confirm a live call will connect.
+              Status reflects your saved setup and resolved calls only — it does not confirm a live call will connect.
             </p>
           </div>
         ) : (
