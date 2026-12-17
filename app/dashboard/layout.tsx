@@ -3,7 +3,7 @@ import { authOptions } from '@/lib/auth'
 import { redirect } from 'next/navigation'
 import { prisma } from '@/lib/prisma'
 import { Suspense } from 'react'
-import DashboardNav from '@/components/DashboardNav'
+import DashboardHybridLayout from '@/components/DashboardHybridLayout'
 import MobileBottomNav from '@/components/instructor/MobileBottomNav'
 import ReadOnlyBanner from '@/components/instructor/ReadOnlyBanner'
 import PendingApprovalBanner from '@/components/instructor/PendingApprovalBanner'
@@ -33,8 +33,7 @@ export default async function DashboardLayout({
     redirect('/admin')
   }
 
-  // Run subscription check and approval status lookup in parallel — both are
-  // independent DB queries. Avoids sequential waterfall on every page load.
+  // Run subscription check and approval status lookup in parallel
   const [access, approvalStatusResult] = await Promise.all([
     checkSubscriptionAccess(session!.user!.id),
     session!.user!.providerId
@@ -56,35 +55,36 @@ export default async function DashboardLayout({
   ])
 
   const isReadOnly = access.valid && (access as any).readOnly === true
-  // Distinguish between "genuinely PENDING" and "DB lookup failed".
-  // Fallback is null — renders no banner rather than a misleading PENDING banner.
   const approvalStatus = approvalStatusResult?.approvalStatus ?? null
 
   return (
-    <div className="dark min-h-screen bg-background text-foreground" data-theme="dark">
-      <DashboardNav />
-      {/* Silently syncs Stripe subscription after portal return or payment */}
-      <Suspense fallback={null}>
-        <SubscriptionSyncTrigger />
-      </Suspense>
-      <div className="relative overflow-hidden">
-        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_left,_rgba(56,189,248,0.18),transparent_20%),radial-gradient(circle_at_top_right,_rgba(124,58,237,0.16),transparent_16%)]" />
-        <div className="relative z-10 max-w-7xl mx-auto px-2 sm:px-4 lg:px-6 py-4 pb-24 sm:py-6 lg:pb-10">
-          {approvalStatus !== null && approvalStatus !== 'APPROVED' && (
-            <PendingApprovalBanner approvalStatus={approvalStatus} />
-          )}
-          {approvalStatus === 'APPROVED' && isReadOnly && (
-            <ReadOnlyBanner
-              reason={(access as any).reason}
-              status={(access as any).status}
-            />
-          )}
-          <div className="relative z-10">
-            {children}
+    <div className="dark" data-theme="dark">
+      <DashboardHybridLayout>
+        {/* Silently syncs Stripe subscription after portal return or payment */}
+        <Suspense fallback={null}>
+          <SubscriptionSyncTrigger />
+        </Suspense>
+
+        <div className="relative overflow-hidden min-h-screen bg-background text-foreground">
+          <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_left,_rgba(56,189,248,0.18),transparent_20%),radial-gradient(circle_at_top_right,_rgba(124,58,237,0.16),transparent_16%)]" />
+          <div className="relative z-10 max-w-7xl mx-auto px-2 sm:px-4 lg:px-6 py-4 pb-24 sm:py-6 lg:pb-10">
+            {approvalStatus !== null && approvalStatus !== 'APPROVED' && (
+              <PendingApprovalBanner approvalStatus={approvalStatus} />
+            )}
+            {approvalStatus === 'APPROVED' && isReadOnly && (
+              <ReadOnlyBanner
+                reason={(access as any).reason}
+                status={(access as any).status}
+              />
+            )}
+            <div className="relative z-10">
+              {children}
+            </div>
           </div>
         </div>
-      </div>
-      <MobileBottomNav />
+
+        <MobileBottomNav />
+      </DashboardHybridLayout>
     </div>
   )
 }
