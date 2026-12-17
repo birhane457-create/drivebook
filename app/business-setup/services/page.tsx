@@ -79,7 +79,7 @@ export default function ServicesPage() {
     setDeleting(null)
   }
 
-  if (loading) return <div className="text-muted-foreground/60 text-sm">Loading…</div>
+  if (loading) return <div className="text-muted-foreground text-sm">Loading…</div>
 
   return (
     <div className="space-y-5 max-w-2xl">
@@ -98,7 +98,7 @@ export default function ServicesPage() {
 
       {services.length === 0 && (
         <div className="rounded-xl bg-gray-900 border border-gray-800 border-dashed p-10 text-center">
-          <p className="text-muted-foreground/60 text-sm">No services yet. Add your first service to get started.</p>
+          <p className="text-muted-foreground text-sm">No services yet. Add your first service to get started.</p>
         </div>
       )}
 
@@ -109,7 +109,7 @@ export default function ServicesPage() {
             onClick={() => setExpanded(expanded === i ? null : i)}>
             <div className="flex items-center gap-3 min-w-0">
               <span className="font-medium text-foreground text-sm truncate">{svc.name || 'Untitled service'}</span>
-              {svc.price > 0 && <span className="text-xs text-muted-foreground/60">${svc.price} · {svc.duration}min</span>}
+              {svc.price > 0 && <span className="text-xs text-muted-foreground">${svc.price} · {svc.duration}min</span>}
               <span className="text-xs px-2 py-0.5 rounded bg-gray-800 border border-gray-700 text-muted-foreground">{svc.bookingMode}</span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -117,7 +117,7 @@ export default function ServicesPage() {
                 className="p-1.5 rounded text-gray-600 hover:text-destructive transition-colors">
                 <Trash2 className="h-4 w-4" />
               </button>
-              {expanded === i ? <ChevronUp className="h-4 w-4 text-muted-foreground/60" /> : <ChevronDown className="h-4 w-4 text-muted-foreground/60" />}
+              {expanded === i ? <ChevronUp className="h-4 w-4 text-muted-foreground" /> : <ChevronDown className="h-4 w-4 text-muted-foreground" />}
             </div>
           </button>
 

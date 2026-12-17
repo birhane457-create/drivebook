@@ -1,5 +1,6 @@
 'use client';
 import { DashboardPageLayout } from '@/components/ui'
+import { sumAmounts, toNumber, roundAmount, toDecimal, formatCurrency } from '@/lib/utils/decimal-helpers';
 
 import { useEffect, useState } from 'react';
 import { Plus, Download, AlertCircle, Loader2, Banknote, X } from 'lucide-react';
@@ -294,7 +295,7 @@ export default function ExpensesPage() {
             className="px-3 py-2 border border-border rounded-lg text-sm bg-card text-foreground focus:ring-2 focus:ring-primary/50 outline-none">
             {MONTHS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
           </select>
-          {loading && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground/60" />}
+          {loading && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
           {!loading && (
             <span className="text-xs text-muted-foreground">
               Showing: {month ? MONTHS.find(m => m.value === month)?.label + ' ' : ''}{year}
@@ -379,9 +380,9 @@ export default function ExpensesPage() {
           {/* Platform income */}
           <div className="bg-card rounded-xl border border-border p-4">
             <p className="text-xs text-muted-foreground mb-1 uppercase tracking-wide">Platform income</p>
-            <p className="text-xl font-bold text-primary">${(income?.platformNet ?? 0).toFixed(2)}</p>
+            <p className="text-xl font-bold text-primary">${Number(income?.platformNet ?? 0).toFixed(2)}</p>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Gross ${(income?.platformGross ?? 0).toFixed(2)} · Commission −${(income?.platformCommission ?? 0).toFixed(2)}
+              Gross ${Number(income?.platformGross ?? 0).toFixed(2)} · Commission −${Number(income?.platformCommission ?? 0).toFixed(2)}
             </p>
           </div>
 
@@ -390,7 +391,7 @@ export default function ExpensesPage() {
             <p className="text-xs text-muted-foreground mb-1 uppercase tracking-wide flex items-center gap-1">
               <Banknote className="h-3 w-3 text-emerald-500" /> Offline income
             </p>
-            <p className="text-xl font-bold text-emerald-400">${(income?.offlineTotal ?? 0).toFixed(2)}</p>
+            <p className="text-xl font-bold text-emerald-400">${Number(income?.offlineTotal ?? 0).toFixed(2)}</p>
             <p className="text-xs text-muted-foreground mt-0.5">
               {income?.offlineCount ?? 0} cash/bank lesson{(income?.offlineCount ?? 0) !== 1 ? 's' : ''} · no commission
             </p>
@@ -399,7 +400,7 @@ export default function ExpensesPage() {
           {/* Expenses */}
           <div className="bg-card rounded-xl border border-border p-4">
             <p className="text-xs text-muted-foreground mb-1 uppercase tracking-wide">Expenses</p>
-            <p className="text-xl font-bold text-rose-400">−${totalExpenses.toFixed(2)}</p>
+            <p className="text-xl font-bold text-rose-400">−${Number(totalExpenses).toFixed(2)}</p>
             <p className="text-xs text-muted-foreground mt-0.5">{expenses.length} record{expenses.length !== 1 ? 's' : ''}</p>
           </div>
         </div>
@@ -433,15 +434,15 @@ export default function ExpensesPage() {
               <div className="space-y-1.5 text-sm">
                 <div className="flex justify-between">
                   <span className="text-foreground">Gross lesson revenue</span>
-                  <span className="font-medium text-foreground">${income.platformGross.toFixed(2)}</span>
+                  <span className="font-medium text-foreground">${(Number(income.platformGross) || 0).toFixed(2)}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-foreground">Platform commission</span>
-                  <span className="text-destructive">−${income.platformCommission.toFixed(2)}</span>
+                  <span className="text-destructive">−${(Number(income.platformCommission) || 0).toFixed(2)}</span>
                 </div>
                 <div className="flex justify-between border-t border-border pt-1.5">
                   <span className="font-semibold text-foreground">Net received</span>
-                  <span className="font-bold text-primary">${income.platformNet.toFixed(2)}</span>
+                  <span className="font-bold text-primary">${(Number(income.platformNet) || 0).toFixed(2)}</span>
                 </div>
               </div>
             </div>
@@ -456,7 +457,7 @@ export default function ExpensesPage() {
                   <span className="text-foreground">
                     Self-reported ({income.offlineCount} lesson{income.offlineCount !== 1 ? 's' : ''})
                   </span>
-                  <span className="font-medium text-emerald-400">${income.offlineTotal.toFixed(2)}</span>
+                  <span className="font-medium text-emerald-400">${(Number(income.offlineTotal) || 0).toFixed(2)}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-foreground">Commission deducted</span>
@@ -464,7 +465,7 @@ export default function ExpensesPage() {
                 </div>
                 <div className="flex justify-between border-t border-border pt-1.5">
                   <span className="font-semibold text-foreground">Total offline</span>
-                  <span className="font-bold text-emerald-400">${income.offlineTotal.toFixed(2)}</span>
+                  <span className="font-bold text-emerald-400">${(Number(income.offlineTotal) || 0).toFixed(2)}</span>
                 </div>
               </div>
               <p className="text-xs text-muted-foreground mt-2">
@@ -488,7 +489,7 @@ export default function ExpensesPage() {
               ))}
               <div className="flex items-center justify-between border-t border-border pt-2 mt-2">
                 <span className="text-xs font-semibold text-foreground uppercase tracking-wide">Total</span>
-                <span className="text-sm font-bold text-rose-400">−${totalExpenses.toFixed(2)}</span>
+                <span className="text-sm font-bold text-rose-400">−${(Number(totalExpenses) || 0).toFixed(2)}</span>
               </div>
             </div>
           </div>
@@ -503,10 +504,10 @@ export default function ExpensesPage() {
 
           {loading ? (
             <div className="flex items-center justify-center py-12">
-              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground/60" />
+              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
             </div>
           ) : expenses.length === 0 ? (
-            <div className="py-12 text-center text-muted-foreground/60">
+            <div className="py-12 text-center text-muted-foreground">
               <p className="text-sm">No expense records for this period.</p>
               <button onClick={() => setShowForm(true)}
                 className="mt-3 text-sm text-primary hover:underline">
@@ -535,7 +536,7 @@ export default function ExpensesPage() {
                     <span className="text-sm font-semibold text-rose-400">−${Number(exp.amount).toFixed(2)}</span>
                     <button
                       onClick={() => confirmDelete(exp.id, exp.description)}
-                      className="p-1.5 text-muted-foreground/60 hover:text-rose-400 hover:bg-red-950 rounded-lg transition-colors"
+                      className="p-1.5 text-muted-foreground hover:text-rose-400 hover:bg-red-950 rounded-lg transition-colors"
                       aria-label={`Remove expense: ${exp.description}`}
                     >
                       <X className="h-3.5 w-3.5" />

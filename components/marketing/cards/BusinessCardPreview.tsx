@@ -60,21 +60,21 @@ function CardFront({ data }: { data: CardData }) {
           {/* Details */}
           <div className="space-y-1">
             <div className="flex items-center gap-1.5">
-              <span className="text-[9px] font-bold text-muted-foreground/60 uppercase tracking-wide w-5 shrink-0">Ph</span>
+              <span className="text-[9px] font-bold text-muted-foreground uppercase tracking-wide w-5 shrink-0">Ph</span>
               <span className="text-[11px] text-foreground font-medium">
                 {data.phone || '04XX XXX XXX'}
               </span>
             </div>
             {data.suburbs && (
               <div className="flex items-start gap-1.5">
-                <span className="text-[9px] font-bold text-muted-foreground/60 uppercase tracking-wide w-5 shrink-0 mt-0.5">Loc</span>
+                <span className="text-[9px] font-bold text-muted-foreground uppercase tracking-wide w-5 shrink-0 mt-0.5">Loc</span>
                 <span className="text-[10px] text-foreground leading-tight line-clamp-2">
                   {data.suburbs}
                 </span>
               </div>
             )}
             <div className="flex items-center gap-1.5">
-              <span className="text-[9px] font-bold text-muted-foreground/60 uppercase tracking-wide w-5 shrink-0">Car</span>
+              <span className="text-[9px] font-bold text-muted-foreground uppercase tracking-wide w-5 shrink-0">Car</span>
               <span className="text-[10px] text-primary font-semibold">
                 {data.carLabel ? `${data.carLabel} · ${transmissionLabel}` : transmissionLabel}
               </span>
@@ -94,7 +94,7 @@ function CardFront({ data }: { data: CardData }) {
           <div className="bg-white rounded-lg p-1.5">
             <CardQRCode url={data.bookingUrl} size={72} variant="dark" />
           </div>
-          <p className="text-[8px] text-muted-foreground/60 text-center">Scan to book</p>
+          <p className="text-[8px] text-muted-foreground text-center">Scan to book</p>
         </div>
       </div>
     </div>
@@ -127,9 +127,9 @@ function CardBack({ data }: { data: CardData }) {
         <div className="flex-1">
           {/* Column headers */}
           <div className="grid grid-cols-[52px_1fr_52px] gap-x-1 mb-0.5">
-            <p className="text-[8px] font-semibold text-muted-foreground/60 uppercase tracking-wide">Date</p>
-            <p className="text-[8px] font-semibold text-muted-foreground/60 uppercase tracking-wide">Focus / Skill</p>
-            <p className="text-[8px] font-semibold text-muted-foreground/60 uppercase tracking-wide text-right">Signed</p>
+            <p className="text-[8px] font-semibold text-muted-foreground uppercase tracking-wide">Date</p>
+            <p className="text-[8px] font-semibold text-muted-foreground uppercase tracking-wide">Focus / Skill</p>
+            <p className="text-[8px] font-semibold text-muted-foreground uppercase tracking-wide text-right">Signed</p>
           </div>
 
           {/* Rows */}

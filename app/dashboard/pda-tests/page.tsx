@@ -325,7 +325,7 @@ export default function PDATestsPage() {
                     ))}
                   </select>
                   {clients.length === 0 && (
-                    <p className="text-xs text-muted-foreground/60 mt-1">No students found. Add students from the Clients page.</p>
+                    <p className="text-xs text-muted-foreground mt-1">No students found. Add students from the Clients page.</p>
                   )}
                 </div>
 
@@ -465,7 +465,7 @@ export default function PDATestsPage() {
                     onChange={e => setForm(f => ({ ...f, price: e.target.value, priceAdjustmentReason: '' }))}
                     className="w-full px-3 py-2.5 border border-border bg-background text-foreground rounded-lg text-sm focus:ring-2 focus:ring-primary/50 outline-none"
                   />
-                  <p className="text-xs text-muted-foreground/60 mt-1">Leave blank to use the package price.</p>
+                  <p className="text-xs text-muted-foreground mt-1">Leave blank to use the package price.</p>
                 </div>
               )}
 
@@ -490,7 +490,7 @@ export default function PDATestsPage() {
                     onChange={e => setForm(f => ({ ...f, priceAdjustmentReason: e.target.value }))}
                     className="w-full px-3 py-2.5 border border-border bg-background text-foreground rounded-lg text-sm focus:ring-2 focus:ring-primary/50 outline-none"
                   />
-                  <p className="text-xs text-muted-foreground/60 mt-1">
+                  <p className="text-xs text-muted-foreground mt-1">
                     Required when the price differs from the configured package price. Stored in the audit record.
                   </p>
                 </div>
@@ -620,18 +620,18 @@ export default function PDATestsPage() {
                             <div>
                               <p className="font-medium text-foreground mb-2">Student</p>
                               <div className="space-y-1.5 text-muted-foreground">
-                                <div className="flex items-center gap-2"><User className="h-4 w-4 text-muted-foreground/60" />{test.customer?.name}</div>
-                                <div className="flex items-center gap-2"><Phone className="h-4 w-4 text-muted-foreground/60" />{test.customer?.phone}</div>
-                                <div className="flex items-center gap-2"><Mail className="h-4 w-4 text-muted-foreground/60" />{test.customer?.email}</div>
+                                <div className="flex items-center gap-2"><User className="h-4 w-4 text-muted-foreground" />{test.customer?.name}</div>
+                                <div className="flex items-center gap-2"><Phone className="h-4 w-4 text-muted-foreground" />{test.customer?.phone}</div>
+                                <div className="flex items-center gap-2"><Mail className="h-4 w-4 text-muted-foreground" />{test.customer?.email}</div>
                               </div>
                             </div>
                             <div>
                               <p className="font-medium text-foreground mb-2">Test Centre</p>
                               <div className="space-y-1.5 text-muted-foreground">
                                 <div className="font-medium text-foreground">{test.testCenterName}</div>
-                                <div className="flex items-start gap-2"><MapPin className="h-4 w-4 text-muted-foreground/60 mt-0.5 shrink-0" />{test.testCenterAddress}</div>
+                                <div className="flex items-start gap-2"><MapPin className="h-4 w-4 text-muted-foreground mt-0.5 shrink-0" />{test.testCenterAddress}</div>
                                 {test.price > 0 && (
-                                  <div className="flex items-center gap-2"><DollarSign className="h-4 w-4 text-muted-foreground/60" />${Number(test.price).toFixed(2)}</div>
+                                  <div className="flex items-center gap-2"><DollarSign className="h-4 w-4 text-muted-foreground" />${Number(test.price).toFixed(2)}</div>
                                 )}
                               </div>
                             </div>

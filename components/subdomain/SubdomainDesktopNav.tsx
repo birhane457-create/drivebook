@@ -63,7 +63,7 @@ export default function SubdomainDesktopNav({ primary, hasBio }: Props) {
       <button
         onClick={handleShare}
         title="Copy booking link"
-        className="p-1.5 text-muted-foreground/60 hover:text-gray-800 hover:bg-gray-50 rounded-lg transition-colors"
+        className="p-1.5 text-muted-foreground hover:text-gray-800 hover:bg-gray-50 rounded-lg transition-colors"
       >
         {copied ? <Check className="h-4 w-4 text-green-600" /> : <Share2 className="h-4 w-4" />}
       </button>

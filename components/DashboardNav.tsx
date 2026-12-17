@@ -94,7 +94,7 @@ function NotificationBell() {
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-medium text-foreground leading-tight">{n.title}</p>
                     <p className="text-xs text-muted-foreground truncate mt-0.5">{n.message}</p>
-                    <p className="text-xs text-muted-foreground/60 mt-0.5">{timeAgo(n.createdAt)}</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">{timeAgo(n.createdAt)}</p>
                   </div>
                   {!n.isRead && <div className="mt-2 h-2 w-2 rounded-full bg-primary flex-shrink-0" />}
                 </Link>
@@ -118,6 +118,7 @@ function getNavGroups(businessType?: string, paymentModel?: string) {
       items: [
         { href: '/dashboard',          label: 'Dashboard',      icon: Home },
         { href: '/dashboard/bookings', label: 'Bookings',       icon: Calendar },
+        { href: '/dashboard/callbacks', label: 'Callbacks', icon: Calendar },
         { href: '/dashboard/schedule', label: 'Schedule',       icon: CalendarDays },
         { href: '/dashboard/clients',  label: 'Customers',      icon: Users },
         { href: '/dashboard/earnings', label: 'Earnings',       icon: DollarSign },

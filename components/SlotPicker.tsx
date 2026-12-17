@@ -217,7 +217,7 @@ export default function SlotPicker({
       <p className={`text-sm px-4 py-3 rounded-xl border ${
         variant === 'dark'
           ? 'text-muted-foreground bg-card/60 border-border'
-          : 'text-muted-foreground/60 bg-gray-50 border-gray-200'
+          : 'text-muted-foreground bg-gray-50 border-gray-200'
       }`}>
         No available times on this day
       </p>
@@ -236,7 +236,7 @@ export default function SlotPicker({
         <div key={group.label}>
           {/* Group header */}
           <p className={`text-xs font-semibold uppercase tracking-widest mb-2 ${
-            variant === 'dark' ? 'text-muted-foreground/60' : 'text-gray-400'
+            variant === 'dark' ? 'text-muted-foreground' : 'text-gray-400'
           }`}>
             {group.label}
           </p>

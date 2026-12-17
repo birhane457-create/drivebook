@@ -101,7 +101,7 @@ export default function AddFundsPage() {
           <p className="text-muted-foreground mb-4">
             ${amountToCharge?.toFixed(2)} has been added to your wallet.
           </p>
-          <p className="text-sm text-muted-foreground/60">Redirecting to your wallet...</p>
+          <p className="text-sm text-muted-foreground">Redirecting to your wallet...</p>
         </div>
       </div>
     );
@@ -164,7 +164,7 @@ export default function AddFundsPage() {
                   Or enter a custom amount
                 </label>
                 <div className="relative">
-                  <span className="absolute left-4 top-3 text-muted-foreground/60 text-lg">$</span>
+                  <span className="absolute left-4 top-3 text-muted-foreground text-lg">$</span>
                   <input
                     type="number"
                     min="10"
@@ -236,7 +236,7 @@ export default function AddFundsPage() {
                   {processing ? 'Processing...' : `Pay $${amountToCharge?.toFixed(2) || '0.00'}`}
                 </button>
 
-                <p className="text-center text-xs text-muted-foreground/60">
+                <p className="text-center text-xs text-muted-foreground">
                   Secure 256-bit SSL encrypted
                 </p>
               </form>

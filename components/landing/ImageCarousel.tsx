@@ -57,7 +57,7 @@ export default function ImageCarousel({
   }
 
   if (slides.length === 0) {
-    return <div className="text-center text-muted-foreground/60 py-12">No slides available</div>
+    return <div className="text-center text-muted-foreground py-12">No slides available</div>
   }
 
   const currentSlide = slides[currentIndex]

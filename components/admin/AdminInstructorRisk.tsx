@@ -79,7 +79,7 @@ function InstructorRow({ instructor }: { instructor: InstructorRisk }) {
             <p className={cn('text-xs mt-0.5 truncate', flagColor[instructor.flags[0].severity])}>
               {instructor.flags[0].label}
               {instructor.flags.length > 1 && (
-                <span className="text-muted-foreground/40"> +{instructor.flags.length - 1} more</span>
+                <span className="text-muted-foreground"> +{instructor.flags.length - 1} more</span>
               )}
             </p>
           )}
@@ -89,13 +89,13 @@ function InstructorRow({ instructor }: { instructor: InstructorRisk }) {
           <Link
             href={`/admin/instructors/${instructor.id}`}
             onClick={(e) => e.stopPropagation()}
-            className="p-1 rounded text-muted-foreground/40 hover:text-foreground transition"
+            className="p-1 rounded text-muted-foreground hover:text-foreground transition"
           >
             <ExternalLink className="w-3.5 h-3.5" />
           </Link>
           {open
-            ? <ChevronUp className="w-4 h-4 text-muted-foreground/40" />
-            : <ChevronDown className="w-4 h-4 text-muted-foreground/40" />
+            ? <ChevronUp className="w-4 h-4 text-muted-foreground" />
+            : <ChevronDown className="w-4 h-4 text-muted-foreground" />
           }
         </div>
       </button>
@@ -109,7 +109,7 @@ function InstructorRow({ instructor }: { instructor: InstructorRisk }) {
                 <div key={i} className="flex items-start gap-2">
                   <AlertTriangle className={cn('w-3.5 h-3.5 mt-0.5 shrink-0', flagColor[flag.severity])} />
                   <span className="text-sm text-foreground">{flag.label}</span>
-                  {flag.points > 0 && <span className="ml-auto text-xs text-muted-foreground/40 shrink-0">+{flag.points}pts</span>}
+                  {flag.points > 0 && <span className="ml-auto text-xs text-muted-foreground shrink-0">+{flag.points}pts</span>}
                 </div>
               ))}
             </div>
@@ -132,13 +132,13 @@ function InstructorRow({ instructor }: { instructor: InstructorRisk }) {
               <div key={label} className="bg-card rounded-lg p-2 text-center">
                 <p className="text-xs text-muted-foreground">{label}</p>
                 <p className="text-lg font-bold text-foreground">{value}</p>
-                <p className="text-xs text-muted-foreground/40">{sub}</p>
+                <p className="text-xs text-muted-foreground">{sub}</p>
               </div>
             ))}
           </div>
 
           <div className="flex items-center justify-between pt-1">
-            <span className="text-xs text-muted-foreground/40">{instructor.phone}</span>
+            <span className="text-xs text-muted-foreground">{instructor.phone}</span>
             <Link
               href={`/admin/instructors/${instructor.id}`}
               className="text-xs text-primary hover:text-primary/80 transition flex items-center gap-1"
@@ -276,7 +276,7 @@ export default function AdminInstructorRisk({ compact = false }: Props) {
 
           {filtered.length === 0 ? (
             <div className="flex items-center gap-2 py-6 justify-center">
-              <Minus className="w-4 h-4 text-muted-foreground/40" />
+              <Minus className="w-4 h-4 text-muted-foreground" />
               <span className="text-sm text-muted-foreground">No instructors in this category</span>
             </div>
           ) : (
@@ -285,7 +285,7 @@ export default function AdminInstructorRisk({ compact = false }: Props) {
                 <InstructorRow key={instructor.id} instructor={instructor} />
               ))}
               {compact && filtered.length >= 5 && (
-                <p className="text-xs text-muted-foreground/40 text-center pt-2 mt-2 border-t border-border">
+                <p className="text-xs text-muted-foreground text-center pt-2 mt-2 border-t border-border">
                   Showing top at-risk instructors · Full list on dedicated page
                 </p>
               )}
@@ -298,7 +298,7 @@ export default function AdminInstructorRisk({ compact = false }: Props) {
             </Link>
           )}
 
-          <p className="text-xs text-muted-foreground/40 text-right">
+          <p className="text-xs text-muted-foreground text-right">
             Updated {new Date(data.generatedAt).toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit' })}
           </p>
         </CardContent>

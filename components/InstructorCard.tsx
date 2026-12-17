@@ -66,7 +66,7 @@ export default function InstructorCard({ instructor, searchLocation }: Instructo
           <div className="flex items-center gap-2">
             <DollarSign className="h-4 w-4 text-green-700" />
             <span className="text-xl font-bold text-green-700">${instructor.hourlyRate}</span>
-            <span className="text-sm text-muted-foreground/60">/hour</span>
+            <span className="text-sm text-muted-foreground">/hour</span>
           </div>
           <div className="flex flex-col items-end gap-1">
             {instructor.distance !== undefined && (
@@ -178,7 +178,7 @@ export default function InstructorCard({ instructor, searchLocation }: Instructo
                   <p className="text-gray-700 whitespace-pre-wrap">{instructor.bio}</p>
                 </div>
               ) : (
-                <div className="mb-6 text-muted-foreground/60 italic">
+                <div className="mb-6 text-muted-foreground italic">
                   No bio available yet.
                 </div>
               )}

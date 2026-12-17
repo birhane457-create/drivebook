@@ -64,7 +64,7 @@ export default async function QuotesPage() {
       case 'PENDING_PAYMENT': return <DollarSign className="h-4 w-4 text-primary" />
       case 'PAID': return <CheckCircle className="h-4 w-4 text-emerald-400" />
       case 'DECLINED': return <XCircle className="h-4 w-4 text-destructive" />
-      case 'EXPIRED': return <Clock className="h-4 w-4 text-muted-foreground/60" />
+      case 'EXPIRED': return <Clock className="h-4 w-4 text-muted-foreground" />
       default: return <MessageSquare className="h-4 w-4 text-muted-foreground" />
     }
   }
@@ -167,7 +167,7 @@ export default async function QuotesPage() {
                     )}
                   </div>
                   <div className="text-right shrink-0">
-                    <p className="text-xs text-muted-foreground/60">
+                    <p className="text-xs text-muted-foreground">
                       {new Date(quote.createdAt).toLocaleDateString('en-AU', {
                         month: 'short',
                         day: 'numeric',
@@ -222,7 +222,7 @@ export default async function QuotesPage() {
                       )}
                     </div>
                     <div className="text-right shrink-0">
-                      <p className="text-xs text-muted-foreground/60">
+                      <p className="text-xs text-muted-foreground">
                         {new Date(quote.createdAt).toLocaleDateString('en-AU', {
                           month: 'short',
                           day: 'numeric',

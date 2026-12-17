@@ -272,7 +272,7 @@ export default function ProfilePage() {
                   <Image src={profileImage} alt="Profile" width={72} height={72} className="rounded-full object-cover shrink-0" />
                 ) : (
                   <div className="w-16 h-16 bg-secondary rounded-full flex items-center justify-center shrink-0">
-                    <Camera className="h-7 w-7 text-muted-foreground/60" />
+                    <Camera className="h-7 w-7 text-muted-foreground" />
                   </div>
                 )}
                 <input
@@ -291,7 +291,7 @@ export default function ProfilePage() {
                   <Image src={carImage} alt="Car" width={96} height={64} className="rounded-lg object-cover shrink-0" />
                 ) : (
                   <div className="w-24 h-16 bg-secondary rounded-lg flex items-center justify-center shrink-0">
-                    <Car className="h-7 w-7 text-muted-foreground/60" />
+                    <Car className="h-7 w-7 text-muted-foreground" />
                   </div>
                 )}
                 <input
@@ -360,7 +360,7 @@ export default function ProfilePage() {
                 const met = words >= 75;
                 return (
                   <div className="flex items-center justify-between mt-1">
-                    <p className="text-[11px] text-muted-foreground/60">
+                    <p className="text-[11px] text-muted-foreground">
                       {met
                         ? 'Shown on your public booking page — first impressions matter.'
                         : '⚠️ Minimum 75 words required for your profile to appear in search results.'}
@@ -399,7 +399,7 @@ export default function ProfilePage() {
                 readOnly
                 className="w-full px-3 py-2 border border-border bg-card text-muted-foreground rounded-lg text-sm cursor-not-allowed"
               />
-              <p className="text-[11px] text-muted-foreground/60 mt-1">
+              <p className="text-[11px] text-muted-foreground mt-1">
                 This is your login email. To change it,{' '}
                 <Link href="/contact" className="text-violet-400 hover:underline no-underline">contact support</Link>.
               </p>
@@ -507,7 +507,7 @@ export default function ProfilePage() {
 
           {locationOpen && (
           <div className="px-5 pb-5">
-            <p className="text-[11px] text-muted-foreground/60 mb-4">
+            <p className="text-[11px] text-muted-foreground mb-4">
               Your base address and postcodes you travel to.{' '}
               <Link href="/dashboard/settings" className="text-violet-400 hover:underline no-underline">
                 Service radius is in Settings →
@@ -523,7 +523,7 @@ export default function ProfilePage() {
                   placeholder="e.g. Maylands WA 6051"
                   className="w-full px-3 py-2 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-violet-500 text-sm placeholder-slate-400"
                 />
-                <p className="text-[11px] text-muted-foreground/60 mt-1">Only the suburb name is shown publicly</p>
+                <p className="text-[11px] text-muted-foreground mt-1">Only the suburb name is shown publicly</p>
               </div>
 
               <div>
@@ -554,14 +554,14 @@ export default function ProfilePage() {
                       <button
                         type="button"
                         onClick={() => removeServiceArea(area.id)}
-                        className="text-muted-foreground/60 hover:text-destructive transition-colors"
+                        className="text-muted-foreground hover:text-destructive transition-colors"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   ))}
                   {serviceAreas.length === 0 && (
-                    <p className="text-muted-foreground/60 text-xs">No postcodes added yet</p>
+                    <p className="text-muted-foreground text-xs">No postcodes added yet</p>
                   )}
                 </div>
               </div>
@@ -583,7 +583,7 @@ export default function ProfilePage() {
 
           {langOpen && (
           <div className="px-5 pb-5">
-            <p className="text-[11px] text-muted-foreground/60 mb-3">Shown on your public profile — students filter by language</p>
+            <p className="text-[11px] text-muted-foreground mb-3">Shown on your public profile — students filter by language</p>
             <div className="flex flex-wrap gap-2 mb-3">
               {formData.languages.map((lang) => (
                 <span key={lang} className="bg-secondary text-foreground px-3 py-1 rounded-full text-sm flex items-center gap-1.5">
@@ -650,7 +650,7 @@ export default function ProfilePage() {
 
           {videoOpen && (
             <div className="px-5 pb-5 space-y-3">
-              <p className="text-[11px] text-muted-foreground/60">
+              <p className="text-[11px] text-muted-foreground">
                 Paste a YouTube or Vimeo link. A short "meet your instructor" video builds trust better than any written bio.
               </p>
               <input
@@ -676,7 +676,7 @@ export default function ProfilePage() {
                           title="Video preview"
                         />
                       </div>
-                      <p className="text-[11px] text-muted-foreground/60 px-3 py-2">Preview of what students will see</p>
+                      <p className="text-[11px] text-muted-foreground px-3 py-2">Preview of what students will see</p>
                     </div>
                   )
                 }
@@ -692,7 +692,7 @@ export default function ProfilePage() {
                           title="Video preview"
                         />
                       </div>
-                      <p className="text-[11px] text-muted-foreground/60 px-3 py-2">Preview of what students will see</p>
+                      <p className="text-[11px] text-muted-foreground px-3 py-2">Preview of what students will see</p>
                     </div>
                   )
                 }
@@ -720,7 +720,7 @@ export default function ProfilePage() {
 
           {specialtiesOpen && (
             <div className="px-5 pb-5 space-y-3">
-              <p className="text-[11px] text-muted-foreground/60">
+              <p className="text-[11px] text-muted-foreground">
                 Select tags that describe who you teach best. Shown as chips on your booking page — students scan these quickly.
               </p>
               <div className="flex flex-wrap gap-2">
@@ -755,7 +755,7 @@ export default function ProfilePage() {
                 })}
               </div>
               {formData.specialties.length > 0 && (
-                <p className="text-[11px] text-muted-foreground/60">{formData.specialties.length} selected</p>
+                <p className="text-[11px] text-muted-foreground">{formData.specialties.length} selected</p>
               )}
             </div>
           )}
@@ -786,7 +786,7 @@ export default function ProfilePage() {
           >
             <span className="text-base">{icon}</span>
             <p className="text-xs font-semibold text-foreground">{label}</p>
-            <p className="text-[11px] text-muted-foreground/60 leading-tight">{desc}</p>
+            <p className="text-[11px] text-muted-foreground leading-tight">{desc}</p>
           </Link>
         ))}
       </div>

@@ -219,7 +219,7 @@ export default function PackagePricingShowcase() {
       </div>
 
       {/* Slide Counter */}
-      <div className="text-center mt-4 text-sm text-muted-foreground/60">
+      <div className="text-center mt-4 text-sm text-muted-foreground">
         {currentSlide + 1} / {slides.length}
       </div>
     </div>

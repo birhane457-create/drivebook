@@ -186,11 +186,11 @@ export default function InvoiceLayout({ data, isDemo = false }: Props) {
               <div className="space-y-1">
                 <div className="flex items-center gap-6">
                   <div>
-                    <p className="text-xs text-muted-foreground/60 uppercase tracking-wide">Issue Date</p>
+                    <p className="text-xs text-muted-foreground uppercase tracking-wide">Issue Date</p>
                     <p className="text-sm font-semibold text-foreground print-text-dark">{data.issueDate}</p>
                   </div>
                   <div>
-                    <p className="text-xs text-muted-foreground/60 uppercase tracking-wide">Payment</p>
+                    <p className="text-xs text-muted-foreground uppercase tracking-wide">Payment</p>
                     <p className="text-sm font-semibold text-foreground print-text-dark">{data.dueDate}</p>
                   </div>
                 </div>
@@ -208,7 +208,7 @@ export default function InvoiceLayout({ data, isDemo = false }: Props) {
             <div className="grid grid-cols-2 gap-6">
               {/* From: Instructor */}
               <div>
-                <p className="text-xs text-muted-foreground/60 uppercase tracking-wide mb-2">From</p>
+                <p className="text-xs text-muted-foreground uppercase tracking-wide mb-2">From</p>
                 <div className="space-y-1">
                   <p className="font-semibold text-foreground print-text-dark">{displayName}</p>
                   <p className="text-sm text-muted-foreground print-text-muted">{provider.email}</p>
@@ -224,7 +224,7 @@ export default function InvoiceLayout({ data, isDemo = false }: Props) {
 
               {/* To: Client / Student */}
               <div>
-                <p className="text-xs text-muted-foreground/60 uppercase tracking-wide mb-2">To</p>
+                <p className="text-xs text-muted-foreground uppercase tracking-wide mb-2">To</p>
                 <div className="space-y-1">
                   <p className="font-semibold text-foreground print-text-dark">{customer.name}</p>
                   <p className="text-sm text-muted-foreground print-text-muted">{customer.email}</p>
@@ -238,14 +238,14 @@ export default function InvoiceLayout({ data, isDemo = false }: Props) {
 
             {/* ── Lesson details ── */}
             <div>
-              <p className="text-xs text-muted-foreground/60 uppercase tracking-wide mb-3">Lesson Details</p>
+              <p className="text-xs text-muted-foreground uppercase tracking-wide mb-3">Lesson Details</p>
               <div className="bg-background rounded-xl border border-border print-light print-border overflow-hidden">
                 {/* Table header */}
                 <div className="grid grid-cols-12 px-4 py-2 border-b border-border print-border">
-                  <p className="col-span-6 text-xs font-semibold text-muted-foreground/60 uppercase tracking-wide">Description</p>
-                  <p className="col-span-2 text-xs font-semibold text-muted-foreground/60 uppercase tracking-wide text-center">Qty</p>
-                  <p className="col-span-2 text-xs font-semibold text-muted-foreground/60 uppercase tracking-wide text-right">Rate</p>
-                  <p className="col-span-2 text-xs font-semibold text-muted-foreground/60 uppercase tracking-wide text-right">Amount</p>
+                  <p className="col-span-6 text-xs font-semibold text-muted-foreground uppercase tracking-wide">Description</p>
+                  <p className="col-span-2 text-xs font-semibold text-muted-foreground uppercase tracking-wide text-center">Qty</p>
+                  <p className="col-span-2 text-xs font-semibold text-muted-foreground uppercase tracking-wide text-right">Rate</p>
+                  <p className="col-span-2 text-xs font-semibold text-muted-foreground uppercase tracking-wide text-right">Amount</p>
                 </div>
                 {/* Line item */}
                 <div className="grid grid-cols-12 px-4 py-4 items-start">
@@ -308,17 +308,17 @@ export default function InvoiceLayout({ data, isDemo = false }: Props) {
               {/* Payment meta strip */}
               <div className="px-5 py-3 border-t border-border print-border bg-card print-light grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <div>
-                  <p className="text-xs text-muted-foreground/60 uppercase tracking-wide">Payment method</p>
+                  <p className="text-xs text-muted-foreground uppercase tracking-wide">Payment method</p>
                   <p className="text-xs font-medium text-foreground print-text-muted mt-0.5">{payment.paymentMethod}</p>
                 </div>
                 <div>
-                  <p className="text-xs text-muted-foreground/60 uppercase tracking-wide">Paid at</p>
+                  <p className="text-xs text-muted-foreground uppercase tracking-wide">Paid at</p>
                   <p className="text-xs font-medium text-foreground print-text-muted mt-0.5">{payment.paidAt}</p>
                 </div>
                 {payment.stripePaymentId && (
                   <div>
-                    <p className="text-xs text-muted-foreground/60 uppercase tracking-wide">Payment ID</p>
-                    <p className="text-xs font-mono text-muted-foreground/60 mt-0.5 break-all">{payment.stripePaymentId}</p>
+                    <p className="text-xs text-muted-foreground uppercase tracking-wide">Payment ID</p>
+                    <p className="text-xs font-mono text-muted-foreground mt-0.5 break-all">{payment.stripePaymentId}</p>
                   </div>
                 )}
               </div>

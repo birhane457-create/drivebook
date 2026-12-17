@@ -318,7 +318,7 @@ export default function NewBookingPage() {
             )}
             {!showCalendar && (
               <div className="rounded-2xl border border-border bg-card/80 shadow-lg p-8 text-center">
-                <Calendar className="h-16 w-16 text-muted-foreground/60 mx-auto mb-4" />
+                <Calendar className="h-16 w-16 text-muted-foreground mx-auto mb-4" />
                 <p className="text-muted-foreground">Select a client above to see available time slots</p>
               </div>
             )}

@@ -29,27 +29,27 @@
   .dark {
     /* backgrounds */
     --background:         222 47% 5%;      /* slate-950 — deep navy page */
-    --card:               222 40% 9%;      /* slate-900 — dark card */
-    --card-elevated:      222 36% 12%;     /* slightly lighter variant */
-    --popover:            222 40% 9%;
+    --card:               222 40% 11%;      /* slate-900 — dark card */
+    --card-elevated:      222 36% 14%;     /* slightly lighter variant */
+    --popover:            222 40% 11%;
     --popover-foreground: 210 20% 97%;
 
     /* text — light on dark */
     --foreground:         210 20% 97%;     /* near-white */
-    --muted-foreground:   220 14% 82%;     /* brighter grey for daylight readability */
+    --muted-foreground:   220 20% 88%;     /* higher saturation + lightness � readable in daylight and on gloss screens */
     --card-foreground:    210 20% 97%;
 
     /* borders — barely-there dark divider */
-    --border:             222 28% 16%;
-    --input:              222 28% 20%;     /* slightly brighter for form fields */
+    --border:             222 28% 22%;     /* raised +6pp � border survives sunlight and Retina scaling
+    --input:              222 28% 24%;     /* slightly brighter for form fields */
     --ring:               225 73% 57%;
 
     /* brand — same in both themes */
     --primary:            225 73% 57%;     /* blue-500 */
     --primary-foreground: 0 0% 100%;
-    --secondary:          222 36% 15%;     /* dark muted surface */
+    --secondary:          222 36% 18%;     /* table headers lift off card surface */
     --secondary-foreground: 210 20% 94%;
-    --muted:              222 36% 14%;
+    --muted:              222 36% 16%;
     --accent:             262 83% 58%;     /* violet-500 */
     --accent-foreground:  0 0% 100%;
 

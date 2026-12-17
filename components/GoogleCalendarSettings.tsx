@@ -188,7 +188,7 @@ export default function GoogleCalendarSettings() {
                     <div className="text-sm text-muted-foreground">
                       System automatically blocks 2 hours before + 1 hour after PDA tests.
                       <br />
-                      <span className="text-xs italic text-muted-foreground/60">Example: Test at 10:00-11:00 → Blocks 8:00-12:00</span>
+                      <span className="text-xs italic text-muted-foreground">Example: Test at 10:00-11:00 → Blocks 8:00-12:00</span>
                     </div>
                   </div>
                 </label>
@@ -207,7 +207,7 @@ export default function GoogleCalendarSettings() {
                     <div className="text-sm text-muted-foreground">
                       You set the exact times in Google Calendar (include buffer yourself).
                       <br />
-                      <span className="text-xs italic text-muted-foreground/60">Example: Create event 8:00-12:00 → Blocks 8:00-12:00</span>
+                      <span className="text-xs italic text-muted-foreground">Example: Create event 8:00-12:00 → Blocks 8:00-12:00</span>
                     </div>
                   </div>
                 </label>
@@ -236,7 +236,7 @@ export default function GoogleCalendarSettings() {
               </button>
             </div>
 
-            <p className="text-xs text-muted-foreground/60">
+            <p className="text-xs text-muted-foreground">
               Last sync: Automatic sync runs every hour. Click &quot;Sync Now&quot; to sync immediately.
             </p>
           </div>

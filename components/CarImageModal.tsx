@@ -29,7 +29,7 @@ export default function CarImageModal({
           height={150}
           className="rounded-lg w-full h-24 object-cover group-hover:opacity-90 transition-opacity"
         />
-        <p className="text-xs text-muted-foreground/60 mt-1 text-center">Click to enlarge</p>
+        <p className="text-xs text-muted-foreground mt-1 text-center">Click to enlarge</p>
       </div>
 
       {/* Modal */}

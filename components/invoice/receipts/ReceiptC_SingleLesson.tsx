@@ -28,14 +28,14 @@ export default function ReceiptC_SingleLesson({ isDemo }: Props) {
       ]} />
 
       <div>
-        <p className="text-xs text-muted-foreground/60 uppercase tracking-wide mb-2">Lesson Details</p>
+        <p className="text-xs text-muted-foreground uppercase tracking-wide mb-2">Lesson Details</p>
         <p className="font-semibold text-foreground">Wednesday, 24 July 2026 at 09:00 AM</p>
         <p className="text-sm text-muted-foreground mt-0.5">Duration: 2 hours · Instructor: James Nguyen</p>
         <p className="text-xs text-muted-foreground mt-0.5">📍 14 Stirling Hwy, Claremont WA 6010</p>
       </div>
 
       <div>
-        <p className="text-xs text-muted-foreground/60 uppercase tracking-wide mb-2">Payment Breakdown</p>
+        <p className="text-xs text-muted-foreground uppercase tracking-wide mb-2">Payment Breakdown</p>
         <LineItems
           lines={[
             { label: '2 hrs × $90.00/hr', value: '$180.00' },
@@ -43,7 +43,7 @@ export default function ReceiptC_SingleLesson({ isDemo }: Props) {
           ]}
           total={{ label: 'Total Charged', value: '$186.48', accentColor: '#1d4ed8' }}
         />
-        <p className="text-xs text-muted-foreground/60 mt-2">Payment method: Visa •••• 4242</p>
+        <p className="text-xs text-muted-foreground mt-2">Payment method: Visa •••• 4242</p>
         <p className="text-xs font-mono text-slate-600 mt-0.5">Ref: pi_3PxDemo00000000003</p>
       </div>
 

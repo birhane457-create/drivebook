@@ -14,7 +14,7 @@ const COLOR_MAP: Record<string, string> = {
   default: 'text-foreground',
   green:   'text-emerald-400',
   red:     'text-destructive',
-  muted:   'text-muted-foreground/60',
+  muted:   'text-muted-foreground',
   accent:  'text-primary',
 };
 

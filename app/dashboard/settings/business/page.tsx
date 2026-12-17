@@ -217,7 +217,7 @@ export default function BusinessSettingsPage() {
             <div>
               <label className="block text-sm font-medium mb-2 text-foreground">
                 Staff Member (Singular)
-                <span className="ml-1 text-xs text-muted-foreground/60">e.g., Instructor, Therapist, Technician</span>
+                <span className="ml-1 text-xs text-muted-foreground">e.g., Instructor, Therapist, Technician</span>
               </label>
               <input
                 type="text"
@@ -245,7 +245,7 @@ export default function BusinessSettingsPage() {
             <div>
               <label className="block text-sm font-medium mb-2 text-foreground">
                 Customer (Singular)
-                <span className="ml-1 text-xs text-muted-foreground/60">e.g., Learner, Client, Patient</span>
+                <span className="ml-1 text-xs text-muted-foreground">e.g., Learner, Client, Patient</span>
               </label>
               <input
                 type="text"
@@ -273,7 +273,7 @@ export default function BusinessSettingsPage() {
             <div>
               <label className="block text-sm font-medium mb-2 text-foreground">
                 Service Type (Singular)
-                <span className="ml-1 text-xs text-muted-foreground/60">e.g., Lesson, Appointment, Job</span>
+                <span className="ml-1 text-xs text-muted-foreground">e.g., Lesson, Appointment, Job</span>
               </label>
               <input
                 type="text"
@@ -301,7 +301,7 @@ export default function BusinessSettingsPage() {
             <div>
               <label className="block text-sm font-medium mb-2 text-foreground">
                 Booking (Singular)
-                <span className="ml-1 text-xs text-muted-foreground/60">e.g., Lesson, Session, Appointment</span>
+                <span className="ml-1 text-xs text-muted-foreground">e.g., Lesson, Session, Appointment</span>
               </label>
               <input
                 type="text"
@@ -329,7 +329,7 @@ export default function BusinessSettingsPage() {
             <div className="md:col-span-2">
               <label className="block text-sm font-medium mb-2 text-foreground">
                 Business Group Name
-                <span className="ml-1 text-xs text-muted-foreground/60">e.g., Driving School, Studio, Practice</span>
+                <span className="ml-1 text-xs text-muted-foreground">e.g., Driving School, Studio, Practice</span>
               </label>
               <input
                 type="text"
@@ -476,7 +476,7 @@ export default function BusinessSettingsPage() {
             <div>
               <h3 className="text-sm font-semibold text-foreground mb-3">
                 Payment Model Capabilities
-                <span className="ml-2 text-xs font-normal text-muted-foreground/60">
+                <span className="ml-2 text-xs font-normal text-muted-foreground">
                   (Controlled by payment model: {paymentModel === 'marketplace' ? 'Marketplace' : 'SaaS'})
                 </span>
               </h3>
@@ -582,7 +582,7 @@ function CapabilityToggle({ label, description, enabled, onChange, disabled, too
         <div className="text-sm font-medium text-foreground flex items-center gap-2">
           {label}
           {disabled && (
-            <span className="text-xs text-muted-foreground/60 bg-secondary px-2 py-0.5 rounded">
+            <span className="text-xs text-muted-foreground bg-secondary px-2 py-0.5 rounded">
               Locked
             </span>
           )}

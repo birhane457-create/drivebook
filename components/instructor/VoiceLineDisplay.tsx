@@ -84,7 +84,7 @@ export default function VoiceLineDisplay({
               Your dedicated number is being set up. This usually takes less than a day.
               You'll receive a notification once it's ready.
             </p>
-            <p className="mt-2 text-xs text-muted-foreground/60">
+            <p className="mt-2 text-xs text-muted-foreground">
               Until then, students can still book through drivebook.com.au or call the
               DriveBook general line.
             </p>
@@ -160,7 +160,7 @@ export default function VoiceLineDisplay({
             cancellations on your behalf.
           </p>
 
-          <div className="mt-3 rounded-lg bg-card border border-borderite/8 p-3 text-xs text-muted-foreground/60 space-y-1">
+          <div className="mt-3 rounded-lg bg-card border border-borderite/8 p-3 text-xs text-muted-foreground space-y-1">
             <p>
               <strong className="text-muted-foreground">Greeting callers hear:</strong>{' '}
               "Hi, you've reached your instructor's booking line. I'm the DriveBook assistant…"

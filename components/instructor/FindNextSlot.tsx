@@ -195,7 +195,7 @@ export default function FindNextSlot({ providerId, onSelect }: Props) {
           {loaded && suggestions.length > 0 && (
             <button
               onClick={() => setExpanded(e => !e)}
-              className="p-1 text-muted-foreground/60 hover:text-foreground transition-colors"
+              className="p-1 text-muted-foreground hover:text-foreground transition-colors"
             >
               {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
             </button>
@@ -219,7 +219,7 @@ export default function FindNextSlot({ providerId, onSelect }: Props) {
             </p>
           ) : (
             <>
-              <p className="text-xs text-muted-foreground/60 mb-2">
+              <p className="text-xs text-muted-foreground mb-2">
                 Tap a slot to pre-fill the booking form:
               </p>
               {suggestions.map(s => {
@@ -247,7 +247,7 @@ export default function FindNextSlot({ providerId, onSelect }: Props) {
                       <div className={`text-xs ${isSelected ? 'text-sky-100' : 'text-muted-foreground'}`}>
                         {s.duration} min
                         {' · '}
-                        <span className={isSelected ? 'text-sky-200' : 'text-muted-foreground/60'}>
+                        <span className={isSelected ? 'text-sky-200' : 'text-muted-foreground'}>
                           {formatGap(s.gapMinutes)}
                         </span>
                       </div>

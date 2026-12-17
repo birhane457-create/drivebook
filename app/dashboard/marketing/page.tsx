@@ -101,7 +101,7 @@ function Stars({ rating, count }: { rating: number; count: number }) {
         />
       ))}
       {count > 0 && (
-        <span className="ml-1 text-xs text-muted-foreground/60">({count})</span>
+        <span className="ml-1 text-xs text-muted-foreground">({count})</span>
       )}
     </div>
   );
@@ -168,7 +168,7 @@ function Flyer({ instructor, url, style }: {
 
           {/* Suburb */}
           {suburb && (
-            <p className="text-xs text-muted-foreground/60 mt-1">{suburb}</p>
+            <p className="text-xs text-muted-foreground mt-1">{suburb}</p>
           )}
         </div>
 
@@ -286,7 +286,7 @@ function Flyer({ instructor, url, style }: {
           {isBrand ? 'Driving School' : 'Driving Instructor'}
           {transmissions.length > 0 && ` · ${transmissions.join(' + ')}`}
         </p>
-        {suburb && <p className="text-xs text-muted-foreground/60 mt-0.5">{suburb}</p>}
+        {suburb && <p className="text-xs text-muted-foreground mt-0.5">{suburb}</p>}
       </div>
 
       {/* QR */}
@@ -304,7 +304,7 @@ function Flyer({ instructor, url, style }: {
       {/* CTA + price */}
       <div className="px-6 py-4 text-center border-t-2 border-border">
         <p className="text-base font-bold text-foreground">Book Online 24/7</p>
-        <p className="text-3xl font-extrabold text-foreground mt-1">${instructor.hourlyRate}<span className="text-sm font-normal text-muted-foreground/60">/hr</span></p>
+        <p className="text-3xl font-extrabold text-foreground mt-1">${instructor.hourlyRate}<span className="text-sm font-normal text-muted-foreground">/hr</span></p>
         <p className="text-[10px] text-muted-foreground break-all mt-2">{url}</p>
       </div>
     </div>
@@ -577,7 +577,7 @@ function PlatformFlyer({ style }: { style: 'dark' | 'light' | 'minimal' }) {
       <div className="px-6 pt-5 pb-3 text-center border-b-2 border-border">
         <h1 className="text-2xl font-extrabold leading-tight">Grow Your Driving Business</h1>
         <p className="text-sm font-bold text-muted-foreground mt-0.5">with DriveBook</p>
-        <p className="text-xs text-muted-foreground/60 mt-1">Less admin. More teaching.</p>
+        <p className="text-xs text-muted-foreground mt-1">Less admin. More teaching.</p>
       </div>
 
       <div className="px-5 py-3 space-y-1">
@@ -684,7 +684,7 @@ export default function MarketingPage() {
             <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground mb-2">Flyer identity</p>
             <p className="text-lg font-bold text-foreground">{headline}</p>
             {subline && <p className="text-sm text-primary mt-0.5">{subline}</p>}
-            <p className="text-xs text-muted-foreground/60 mt-2">
+            <p className="text-xs text-muted-foreground mt-2">
               {(instructor.subscriptionTier === 'PREMIUM') || instructor.accountType === 'BUSINESS'
                 ? 'Premium tier — business name is the brand'
                 : instructor.subscriptionTier === 'STUDIO'

@@ -73,7 +73,7 @@ export default function ReviewList({ providerId }: { providerId: string }) {
               {averageRating.toFixed(1)}
             </div>
             <StarDisplay rating={Math.round(averageRating)} />
-            <div className="text-sm text-muted-foreground/60 mt-1">
+            <div className="text-sm text-muted-foreground mt-1">
               {totalReviews} {totalReviews === 1 ? 'review' : 'reviews'}
             </div>
           </div>
@@ -88,8 +88,8 @@ export default function ReviewList({ providerId }: { providerId: string }) {
               <div className="flex-1">
                 <div className="flex items-center space-x-2">
                   <span className="font-medium text-gray-900">{review.customer.name}</span>
-                  <span className="text-muted-foreground/60">•</span>
-                  <span className="text-sm text-muted-foreground/60">
+                  <span className="text-muted-foreground">•</span>
+                  <span className="text-sm text-muted-foreground">
                     {new Date(review.createdAt).toLocaleDateString()}
                   </span>
                 </div>
@@ -141,7 +141,7 @@ export default function ReviewList({ providerId }: { providerId: string }) {
                 </div>
                 <p className="text-sm text-gray-700">{review.response}</p>
                 {review.respondedAt && (
-                  <div className="text-xs text-muted-foreground/60 mt-2">
+                  <div className="text-xs text-muted-foreground mt-2">
                     {new Date(review.respondedAt).toLocaleDateString()}
                   </div>
                 )}
@@ -151,7 +151,7 @@ export default function ReviewList({ providerId }: { providerId: string }) {
         ))}
 
         {reviews.length === 0 && (
-          <div className="text-center py-8 text-muted-foreground/60">
+          <div className="text-center py-8 text-muted-foreground">
             No reviews yet
           </div>
         )}

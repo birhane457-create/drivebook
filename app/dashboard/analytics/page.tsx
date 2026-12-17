@@ -139,7 +139,7 @@ export default function AnalyticsPage() {
         <div className="bg-card border border-border rounded-xl p-12 text-center">
           <TrendingUp className="w-12 h-12 mx-auto mb-3 text-muted-foreground/20" />
           <p className="text-foreground font-medium mb-1">No data yet</p>
-          <p className="text-sm text-muted-foreground/60">
+          <p className="text-sm text-muted-foreground">
             Analytics will appear here once you have completed bookings and clients.
           </p>
         </div>
@@ -243,7 +243,7 @@ export default function AnalyticsPage() {
                 <div key={label} className="flex items-center justify-between gap-4 py-2 border-t border-border/50">
                   <div>
                     <p className="text-sm text-muted-foreground">{label}</p>
-                    {sub && <p className="text-xs text-muted-foreground/50">{sub}</p>}
+                    {sub && <p className="text-xs text-muted-foreground">{sub}</p>}
                   </div>
                   <span className={cn('text-sm font-semibold text-foreground shrink-0', valueClass)}>
                     {value}

@@ -146,7 +146,7 @@ function SearchStep() {
             Search
           </button>
         </div>
-        <p className="text-xs md:text-sm text-muted-foreground/60 mt-3">
+        <p className="text-xs md:text-sm text-muted-foreground mt-3">
           Example: "Maylands WA", "6051"
         </p>
       </div>

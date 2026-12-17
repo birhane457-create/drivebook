@@ -132,7 +132,7 @@ export default function PDAConfigSelector({
                         </div>
 
                         {config.includes && (
-                          <div className="text-xs text-muted-foreground/60 mt-2 space-y-1">
+                          <div className="text-xs text-muted-foreground mt-2 space-y-1">
                             {config.includes.pickup && <div>✓ Pickup from home</div>}
                             {config.includes.dropoff && <div>✓ Dropoff at centre</div>}
                             {config.includes.debriefing && <div>✓ Debriefing call</div>}
@@ -147,7 +147,7 @@ export default function PDAConfigSelector({
                       <div className="text-right flex-shrink-0">
                         {hasDiscount ? (
                           <div>
-                            <div className="text-sm line-through text-muted-foreground/60">
+                            <div className="text-sm line-through text-muted-foreground">
                               ${originalPrice.toFixed(2)}
                             </div>
                             <div className="text-lg font-semibold text-green-500">

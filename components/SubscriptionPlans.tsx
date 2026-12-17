@@ -134,7 +134,7 @@ function PlanChangeDialog({
               )}
             </ul>
           </div>
-          <div className="flex items-start gap-2 text-xs text-muted-foreground/60">
+          <div className="flex items-start gap-2 text-xs text-muted-foreground">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-500" />
             <p>Existing confirmed bookings keep their original commission rate — only new bookings are affected.</p>
           </div>
@@ -554,7 +554,7 @@ export default function SubscriptionPlans({
                 <h3 className="text-xl font-bold text-gray-900">
                   {comingSoon ? 'Business' : plan!.name}
                 </h3>
-                <p className="mt-1 text-sm text-muted-foreground/60">
+                <p className="mt-1 text-sm text-muted-foreground">
                   {tier === 'BASIC'    && 'Individual instructor'}
                   {tier === 'PRO'      && 'Growing your business'}
                   {tier === 'STUDIO'   && 'Your own branded domain'}
@@ -566,7 +566,7 @@ export default function SubscriptionPlans({
                   <div className="mt-4 space-y-4">
                     <div>
                       <span className="text-3xl font-bold text-gray-400">$???</span>
-                      <span className="text-muted-foreground/60 text-sm">/mo</span>
+                      <span className="text-muted-foreground text-sm">/mo</span>
                     </div>
                     <ul className="space-y-2">
                       {[
@@ -591,7 +591,7 @@ export default function SubscriptionPlans({
                     <span className="text-3xl font-bold text-gray-900">
                       ${billingCycle === 'monthly' ? plan!.monthlyPrice : plan!.annualPrice}
                     </span>
-                    <span className="text-muted-foreground/60 text-sm">/{billingCycle === 'monthly' ? 'mo' : 'yr'}</span>
+                    <span className="text-muted-foreground text-sm">/{billingCycle === 'monthly' ? 'mo' : 'yr'}</span>
                     {!hasUsedTrial ? (
                       <p className="mt-1 text-xs text-muted-foreground">{plan!.trialDays}-day free trial</p>
                     ) : isLapsed ? (
@@ -641,7 +641,7 @@ export default function SubscriptionPlans({
                     <button disabled className="w-full py-2.5 px-4 rounded-lg text-sm font-medium bg-gray-100 text-muted-foreground cursor-not-allowed">
                       Coming Soon
                     </button>
-                    <p className="text-center text-xs text-muted-foreground/60">
+                    <p className="text-center text-xs text-muted-foreground">
                       Get notified when it launches →{' '}
                       <a
                         href="mailto:hello@drivebook.com.au?subject=Business tier waitlist"

@@ -139,7 +139,7 @@ export default function DashboardPageLayout({
           <nav className="flex items-center gap-1 text-xs text-muted-foreground mb-2 flex-wrap">
             {breadcrumbs.map((crumb, i) => (
               <React.Fragment key={i}>
-                {i > 0 && <ChevronRight className="w-3 h-3 shrink-0 text-muted-foreground/40" />}
+                {i > 0 && <ChevronRight className="w-3 h-3 shrink-0 text-muted-foreground" />}
                 {crumb.href ? (
                   <Link href={crumb.href} className="hover:text-foreground transition-colors no-underline">
                     {crumb.label}

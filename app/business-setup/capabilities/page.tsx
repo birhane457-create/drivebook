@@ -70,7 +70,7 @@ export default function CapabilitiesPage() {
     setMsg(r.ok ? { type: 'ok', text: 'Saved.' } : { type: 'err', text: d.error ?? 'Save failed.' })
   }
 
-  if (loading) return <div className="text-muted-foreground/60 text-sm">Loading…</div>
+  if (loading) return <div className="text-muted-foreground text-sm">Loading…</div>
 
   return (
     <div className="space-y-6 max-w-2xl">
@@ -101,7 +101,7 @@ export default function CapabilitiesPage() {
                       <span className="text-sm font-medium text-foreground">{label}</span>
                       {reqTier && <span className="text-xs px-1.5 py-0.5 rounded bg-blue-500/15 text-primary font-medium">{reqTier}+</span>}
                     </div>
-                    <p className="text-xs text-muted-foreground/60 mt-0.5">{desc}</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">{desc}</p>
                   </div>
                   <button
                     onClick={() => toggle(key, reqTier)}
@@ -109,7 +109,7 @@ export default function CapabilitiesPage() {
                     className={`relative h-6 w-11 rounded-full transition-colors shrink-0 ${locked ? 'cursor-not-allowed' : 'cursor-pointer'} ${enabled && !locked ? 'bg-primary' : 'bg-gray-700'}`}
                   >
                     {locked
-                      ? <Lock className="absolute inset-0 m-auto h-3 w-3 text-muted-foreground/60" />
+                      ? <Lock className="absolute inset-0 m-auto h-3 w-3 text-muted-foreground" />
                       : <span className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white transition-transform ${enabled ? 'translate-x-5' : 'translate-x-0'}`} />
                     }
                   </button>

@@ -151,7 +151,7 @@ export default function SuburbAutocomplete({ value, onChange, placeholder, class
   return (
     <div ref={containerRef} className="relative">
       <div className="relative">
-        <MapPin className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground/60 pointer-events-none" />
+        <MapPin className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
         <input
           ref={inputRef}
           type="text"
@@ -170,7 +170,7 @@ export default function SuburbAutocomplete({ value, onChange, placeholder, class
           <button
             type="button"
             onClick={handleClear}
-            className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground/60 hover:text-foreground transition-colors"
+            className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -187,16 +187,16 @@ export default function SuburbAutocomplete({ value, onChange, placeholder, class
               onMouseDown={e => { e.preventDefault(); handleSelect(entry); }}
               className="w-full flex items-center gap-3 px-4 py-2.5 text-left hover:bg-secondary transition-colors text-sm"
             >
-              <MapPin className="w-3.5 h-3.5 text-muted-foreground/60 shrink-0" />
+              <MapPin className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
               <span className="flex-1 text-foreground">{entry.suburb}</span>
-              <span className="text-muted-foreground/60 text-xs">{entry.state} {entry.postcode}</span>
+              <span className="text-muted-foreground text-xs">{entry.state} {entry.postcode}</span>
             </button>
           ))}
         </div>
       )}
 
       {open && query.length >= 2 && results.length === 0 && (
-        <div className="absolute z-50 w-full mt-1 bg-card border border-border rounded-xl shadow-2xl px-4 py-3 text-sm text-muted-foreground/60">
+        <div className="absolute z-50 w-full mt-1 bg-card border border-border rounded-xl shadow-2xl px-4 py-3 text-sm text-muted-foreground">
           No suburbs found for "{query}"
         </div>
       )}

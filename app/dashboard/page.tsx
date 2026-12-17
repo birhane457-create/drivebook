@@ -132,7 +132,7 @@ export default async function DashboardPage() {
             </div>
             {upcomingBookings.length === 0 ? (
               <div className="text-center py-8 text-muted-foreground">
-                <Clock className="h-12 w-12 mx-auto mb-2 text-muted-foreground/40" />
+                <Clock className="h-12 w-12 mx-auto mb-2 text-muted-foreground" />
                 <p>No upcoming {isDriving ? 'lessons' : 'bookings'} scheduled</p>
                 <Link href="/instructors" className="text-primary hover:underline text-sm">
                   {isDriving ? 'Book a lesson' : 'Make a booking'}
@@ -153,7 +153,7 @@ export default async function DashboardPage() {
                           })
                         : 'TBD'}
                     </p>
-                    <p className="text-sm text-muted-foreground/60">{booking.duration} hours</p>
+                    <p className="text-sm text-muted-foreground">{booking.duration} hours</p>
                   </div>
                 ))}
               </div>

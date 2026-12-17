@@ -155,14 +155,14 @@ export default function AdminAIBrief({ summaryData }: Props) {
         <div className="flex items-center gap-2">
           <button
             onClick={() => generate(true)}
-            className="text-xs text-muted-foreground/60 hover:text-violet-400 transition"
+            className="text-xs text-muted-foreground hover:text-violet-400 transition"
             title="Regenerate and overwrite today's brief"
           >
             Regenerate
           </button>
           <button
             onClick={() => setExpanded(!expanded)}
-            className="p-1 rounded text-muted-foreground/60 hover:text-foreground transition"
+            className="p-1 rounded text-muted-foreground hover:text-foreground transition"
           >
             {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
           </button>

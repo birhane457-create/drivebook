@@ -152,7 +152,7 @@ export default function PackagesPage() {
       {/* Package search */}
       {data && data.packages.length > 2 && (
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground/60" />
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <input
             type="text"
             placeholder="Search packages by client name, email, or phone…"
@@ -218,7 +218,7 @@ export default function PackagesPage() {
 
                   <div className="text-right shrink-0">
                     <p className="text-xs text-muted-foreground">Potential Earnings</p>
-                    <p className={cn('text-2xl font-bold', pkg.isPaid ? 'text-emerald-400' : 'text-muted-foreground/40')}>
+                    <p className={cn('text-2xl font-bold', pkg.isPaid ? 'text-emerald-400' : 'text-muted-foreground')}>
                       ${Number(pkg.potentialNet ?? 0).toFixed(0)}
                     </p>
                     <p className="text-xs text-muted-foreground">{pkg.isPaid ? 'when taught' : 'payment pending'}</p>
@@ -283,7 +283,7 @@ export default function PackagesPage() {
                           </div>
                           <div className="text-right">
                             <p className="text-sm font-semibold text-primary">${Number(booking.providerPayout ?? 0).toFixed(2)}</p>
-                            <p className="text-xs text-muted-foreground/50">will earn</p>
+                            <p className="text-xs text-muted-foreground">will earn</p>
                           </div>
                         </div>
                       ))}
@@ -311,7 +311,7 @@ export default function PackagesPage() {
                     <p className={cn('font-medium', pkg.isExpiringSoon ? 'text-amber-400' : 'text-foreground')}>
                       {pkg.packageExpiryDate
                         ? new Date(pkg.packageExpiryDate).toLocaleDateString('en-AU', { month: 'short', day: 'numeric', year: 'numeric' })
-                        : <span className="text-muted-foreground/50">No expiry set</span>}
+                        : <span className="text-muted-foreground">No expiry set</span>}
                     </p>
                   </div>
                 </div>

@@ -154,7 +154,7 @@ export default function LessonFeedbackForm({
       {/* ── Assessment type selector ── */}
       <div>
         <h2 className="text-2xl font-bold text-gray-900 mb-1">Lesson Feedback</h2>
-        <p className="text-muted-foreground/60 text-sm mb-4">Select the lesson type first — it changes what you record.</p>
+        <p className="text-muted-foreground text-sm mb-4">Select the lesson type first — it changes what you record.</p>
         <div className="grid sm:grid-cols-3 gap-3">
           {(Object.keys(ASSESSMENT_TYPE_CONFIG) as AssessmentType[]).map(type => {
             const cfg = ASSESSMENT_TYPE_CONFIG[type]
@@ -170,7 +170,7 @@ export default function LessonFeedbackForm({
                   <span className="font-semibold text-gray-900 text-sm">{cfg.label}</span>
                   {isActive && <CheckCircle className="h-4 w-4 text-emerald-600 ml-auto" />}
                 </div>
-                <p className="text-xs text-muted-foreground/60 leading-snug">{cfg.description}</p>
+                <p className="text-xs text-muted-foreground leading-snug">{cfg.description}</p>
               </button>
             )
           })}
@@ -279,7 +279,7 @@ export default function LessonFeedbackForm({
                     </span>
                     <div className="text-left">
                       <h4 className="font-semibold text-gray-900 text-sm">{getCategoryDisplayName(category)}</h4>
-                      <p className="text-xs text-muted-foreground/60">{feedbackItems.length} items</p>
+                      <p className="text-xs text-muted-foreground">{feedbackItems.length} items</p>
                     </div>
                   </div>
                   <div className="flex items-center gap-3">
@@ -294,7 +294,7 @@ export default function LessonFeedbackForm({
                         <div className={`text-xl font-bold ${categoryScore >= 85 ? 'text-green-600' : categoryScore >= 70 ? 'text-yellow-600' : 'text-red-600'}`}>
                           {categoryScore}
                         </div>
-                        <div className="text-xs text-muted-foreground/60">Score</div>
+                        <div className="text-xs text-muted-foreground">Score</div>
                       </div>
                     )}
                     {isExpanded ? <ChevronUp className="h-4 w-4 text-muted-foreground" /> : <ChevronDown className="h-4 w-4 text-muted-foreground" />}
@@ -407,7 +407,7 @@ export default function LessonFeedbackForm({
             <PenLine className="h-4 w-4 text-blue-600" />
             <div className="text-left">
               <p className="font-medium text-gray-900 text-sm">Lesson Sketch</p>
-              <p className="text-xs text-muted-foreground/60">
+              <p className="text-xs text-muted-foreground">
                 {whiteboardSketchUrl ? '✅ Sketch saved' : 'Draw a diagram to explain the lesson concept (optional)'}
               </p>
             </div>

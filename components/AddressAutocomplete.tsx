@@ -122,7 +122,7 @@ export default function SuburbAutocomplete({
           {showSuggestions ? (
             <ChevronDown className="h-4 w-4 text-muted-foreground" />
           ) : (
-            <MapPin className="h-4 w-4 text-muted-foreground/60" />
+            <MapPin className="h-4 w-4 text-muted-foreground" />
           )}
         </div>
       </div>

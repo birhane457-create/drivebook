@@ -166,18 +166,18 @@ export default function RateChangeScheduler() {
                   min={new Date(Date.now() + 86400000).toISOString().split('T')[0]}
                   value={form.effectiveDate} onChange={e => setForm(f => ({ ...f, effectiveDate: e.target.value }))}
                   className="w-full px-3 py-2 border border-border rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none" />
-                <p className="text-xs text-muted-foreground/60 mt-1">Must be at least 1 day in the future</p>
+                <p className="text-xs text-muted-foreground mt-1">Must be at least 1 day in the future</p>
               </div>
             </div>
             <div>
               <label className="block text-xs font-medium text-muted-foreground mb-1">
-                Reason <span className="text-muted-foreground/60">(shown to instructors in the notification)</span>
+                Reason <span className="text-muted-foreground">(shown to instructors in the notification)</span>
               </label>
               <textarea required rows={3} minLength={10} maxLength={500}
                 placeholder="e.g. Annual rate review — aligning with updated platform operating costs and market rates."
                 value={form.reason} onChange={e => setForm(f => ({ ...f, reason: e.target.value }))}
                 className="w-full px-3 py-2 border border-border rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none resize-none" />
-              <p className="text-xs text-muted-foreground/60 mt-1">{form.reason.length}/500 — min 10 characters</p>
+              <p className="text-xs text-muted-foreground mt-1">{form.reason.length}/500 — min 10 characters</p>
             </div>
 
             {/* Warning box */}
@@ -214,10 +214,10 @@ export default function RateChangeScheduler() {
       {/* Pending changes */}
       {loading ? (
         <div className="flex items-center justify-center py-10">
-          <Loader2 className="w-6 h-6 animate-spin text-muted-foreground/60" />
+          <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
         </div>
       ) : pendingChanges.length === 0 && pastChanges.length === 0 ? (
-        <div className="px-6 py-10 text-center text-muted-foreground/60 text-sm">
+        <div className="px-6 py-10 text-center text-muted-foreground text-sm">
           No scheduled rate changes. Use the button above to schedule one.
         </div>
       ) : (
@@ -236,11 +236,11 @@ export default function RateChangeScheduler() {
                 </div>
                 <div className="flex items-center gap-3 text-sm">
                   <span className="text-muted-foreground">{change.currentRate}%</span>
-                  <span className="text-muted-foreground/60">→</span>
+                  <span className="text-muted-foreground">→</span>
                   <span className={`font-bold ${change.newRate > change.currentRate ? 'text-red-600' : 'text-green-600'}`}>
                     {change.newRate}%
                   </span>
-                  <span className="text-muted-foreground/60 text-xs">
+                  <span className="text-muted-foreground text-xs">
                     effective {new Date(change.effectiveDate).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' })}
                   </span>
                 </div>
@@ -254,7 +254,7 @@ export default function RateChangeScheduler() {
               </div>
               {change.status === 'PENDING' && (
                 <button onClick={() => cancelChange(change.id)}
-                  className="p-1.5 text-muted-foreground/60 hover:text-red-500 hover:bg-red-900/20 rounded-lg transition-colors shrink-0">
+                  className="p-1.5 text-muted-foreground hover:text-red-500 hover:bg-red-900/20 rounded-lg transition-colors shrink-0">
                   <Trash2 className="w-4 h-4" />
                 </button>
               )}

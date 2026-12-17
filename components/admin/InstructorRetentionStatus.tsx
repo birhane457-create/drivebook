@@ -19,9 +19,9 @@ function RetentionCard({ label, count, value }: { label: string; count: number; 
         <div className="flex-1">
           <p className="text-xs font-medium text-muted-foreground mb-1">{label}</p>
           <p className="text-2xl font-bold text-foreground">{count}</p>
-          <p className="text-xs text-muted-foreground/50 mt-1">${value.toFixed(2)}</p>
+          <p className="text-xs text-muted-foreground mt-1">${value.toFixed(2)}</p>
         </div>
-        <BarChart3 className="w-5 h-5 text-muted-foreground/40" />
+        <BarChart3 className="w-5 h-5 text-muted-foreground" />
       </div>
     </div>
   )

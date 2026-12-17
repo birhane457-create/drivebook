@@ -217,7 +217,7 @@ export default function AdminDailySummary() {
                   <span className="text-xs text-muted-foreground">{label}</span>
                 </div>
                 <p className="text-2xl font-bold text-foreground">{value}</p>
-                {sub && <p className="text-xs text-muted-foreground/60 mt-0.5">{sub}</p>}
+                {sub && <p className="text-xs text-muted-foreground mt-0.5">{sub}</p>}
                 {trend !== undefined && (
                   <div className="flex items-center gap-1.5 mt-0.5">
                     <span className="text-xs text-muted-foreground">vs last week</span>
@@ -239,14 +239,14 @@ export default function AdminDailySummary() {
                   {topPerformers.slice(0, 3).map((p, i) => (
                     <div key={i} className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
-                        <span className="text-xs text-muted-foreground/50 w-4">{i + 1}.</span>
+                        <span className="text-xs text-muted-foreground w-4">{i + 1}.</span>
                         <span className="text-sm text-foreground font-medium">{p.name}</span>
                       </div>
                       <span className="text-xs text-muted-foreground">{p.completedLessons} lessons</span>
                     </div>
                   ))}
                   {topPerformers.length > 3 && (
-                    <p className="text-xs text-muted-foreground/40 mt-2 pt-2 border-t border-border">
+                    <p className="text-xs text-muted-foreground mt-2 pt-2 border-t border-border">
                       +{topPerformers.length - 3} more on detailed view
                     </p>
                   )}
@@ -278,7 +278,7 @@ export default function AdminDailySummary() {
             </div>
           </div>
 
-          <p className="text-xs text-muted-foreground/40 text-right">
+          <p className="text-xs text-muted-foreground text-right">
             Generated {new Date(data.generatedAt).toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit' })}
           </p>
 

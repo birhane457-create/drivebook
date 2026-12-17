@@ -52,7 +52,7 @@ export function BusinessCardForm({ data, onChange, locked = true }: Props) {
       <hr className="border-border" />
 
       {/* ── Pre-filled but editable ────────────────────────────────────── */}
-      <p className="text-[11px] text-muted-foreground/60 -mb-1">
+      <p className="text-[11px] text-muted-foreground -mb-1">
         Pre-filled from your profile — edit freely for this card.
       </p>
 
@@ -71,7 +71,7 @@ export function BusinessCardForm({ data, onChange, locked = true }: Props) {
             placeholder="e.g. Perth • Maylands • Morley"
             className="w-full px-3 py-2 bg-background border border-border text-foreground rounded-lg text-sm focus:ring-2 focus:ring-sky-500 focus:border-transparent"
           />
-          <p className="text-[11px] text-muted-foreground/60 mt-1">
+          <p className="text-[11px] text-muted-foreground mt-1">
             Separate suburbs with • or commas. Edit to match your actual service area.
           </p>
         </div>
@@ -89,7 +89,7 @@ export function BusinessCardForm({ data, onChange, locked = true }: Props) {
             placeholder="e.g. Toyota Corolla"
             className="w-full px-3 py-2 bg-background border border-border text-foreground rounded-lg text-sm focus:ring-2 focus:ring-sky-500 focus:border-transparent"
           />
-          <p className="text-[11px] text-muted-foreground/60 mt-1">
+          <p className="text-[11px] text-muted-foreground mt-1">
             Shown on the card alongside transmission type.
           </p>
         </div>

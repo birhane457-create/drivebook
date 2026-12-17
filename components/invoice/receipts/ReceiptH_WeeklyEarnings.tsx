@@ -61,7 +61,7 @@ export default function ReceiptH_WeeklyEarnings({ isDemo }: Props) {
         <div key={day.label}>
           <div className="flex items-center justify-between mb-1.5">
             <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">{day.label}</p>
-            <p className="text-xs text-muted-foreground/60">
+            <p className="text-xs text-muted-foreground">
               {day.lessons.length} lesson{day.lessons.length !== 1 ? 's' : ''} ·{' '}
               net <span className="text-emerald-400 font-semibold">
                 ${day.lessons.reduce((s: any, l: any) => s + l.net, 0).toFixed(2)}
@@ -78,7 +78,7 @@ export default function ReceiptH_WeeklyEarnings({ isDemo }: Props) {
                       <span className="ml-1.5 text-xs px-1.5 py-0.5 bg-purple-900/40 text-purple-300 border border-purple-700/40 rounded">pkg</span>
                     )}
                   </p>
-                  <p className="text-xs text-muted-foreground/60">
+                  <p className="text-xs text-muted-foreground">
                     {lesson.duration}h · Gross ${lesson.gross.toFixed(2)} · Fee -${lesson.fee.toFixed(2)}
                   </p>
                 </div>
@@ -91,7 +91,7 @@ export default function ReceiptH_WeeklyEarnings({ isDemo }: Props) {
 
       {/* Weekly summary */}
       <div>
-        <p className="text-xs text-muted-foreground/60 uppercase tracking-wide mb-2">Weekly Summary</p>
+        <p className="text-xs text-muted-foreground uppercase tracking-wide mb-2">Weekly Summary</p>
         <LineItems
           lines={[
             { label: `${allLessons.length} lessons · ${totalHours}h total`, value: `$${totalGross.toFixed(2)}` },
@@ -102,7 +102,7 @@ export default function ReceiptH_WeeklyEarnings({ isDemo }: Props) {
         />
       </div>
 
-      <p className="text-xs text-muted-foreground/60 text-center">
+      <p className="text-xs text-muted-foreground text-center">
         Keep for tax purposes · Payouts processed every Tuesday (AWST)
       </p>
     </ReceiptShell>

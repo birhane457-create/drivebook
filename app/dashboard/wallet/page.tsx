@@ -138,7 +138,7 @@ export default function InstructorWalletPage() {
           <div className="px-6 py-12 text-center">
             <DollarSign className="w-10 h-10 mx-auto mb-3 text-muted-foreground/20" />
             <p className="text-muted-foreground font-medium">No payout transactions yet</p>
-            <p className="text-sm text-muted-foreground/60 mt-1">Completed lessons will appear here</p>
+            <p className="text-sm text-muted-foreground mt-1">Completed lessons will appear here</p>
           </div>
         ) : (
           <>

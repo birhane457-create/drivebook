@@ -81,7 +81,7 @@ export default function ReceiptA_PackagePurchase({ isDemo, data }: Props) {
       ]} />
 
       <div>
-        <p className="text-xs text-muted-foreground/60 uppercase tracking-wide mb-2">What You Purchased</p>
+        <p className="text-xs text-muted-foreground uppercase tracking-wide mb-2">What You Purchased</p>
         <p className="font-semibold text-foreground">{d.packageHours}-Hour Driving Lesson Package</p>
         <p className="text-sm text-muted-foreground mt-0.5">with {d.instructorName} · {d.instructorLocation}</p>
         <p className="text-sm text-foreground mt-2">
@@ -92,7 +92,7 @@ export default function ReceiptA_PackagePurchase({ isDemo, data }: Props) {
       </div>
 
       <div>
-        <p className="text-xs text-muted-foreground/60 uppercase tracking-wide mb-2">Payment Breakdown</p>
+        <p className="text-xs text-muted-foreground uppercase tracking-wide mb-2">Payment Breakdown</p>
         <LineItems
           lines={[
             { label: `${d.packageHours} hrs × $${d.hourlyRate.toFixed(2)}/hr`, value: `$${d.subtotal.toFixed(2)}` },
@@ -101,7 +101,7 @@ export default function ReceiptA_PackagePurchase({ isDemo, data }: Props) {
           ]}
           total={{ label: 'Total Charged', value: `$${d.total.toFixed(2)}`, accentColor: '#1d4ed8' }}
         />
-        <p className="text-xs text-muted-foreground/60 mt-2">Payment method: {d.paymentMethod}</p>
+        <p className="text-xs text-muted-foreground mt-2">Payment method: {d.paymentMethod}</p>
         <p className="text-xs font-mono text-slate-600 mt-0.5">Ref: {d.stripeRef}</p>
       </div>
 

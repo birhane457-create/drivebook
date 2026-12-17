@@ -29,7 +29,7 @@ export default function IdentityPage() {
 
   const TIMEZONES = ['Australia/Perth', 'Australia/Sydney', 'Australia/Melbourne', 'Australia/Brisbane', 'Australia/Adelaide', 'Australia/Darwin', 'Australia/Hobart']
 
-  if (loading) return <div className="text-muted-foreground/60 text-sm">Loading…</div>
+  if (loading) return <div className="text-muted-foreground text-sm">Loading…</div>
 
   return (
     <div className="space-y-6 max-w-2xl">

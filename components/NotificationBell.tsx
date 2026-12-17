@@ -122,7 +122,7 @@ export default function NotificationBell() {
                         <p className="text-xs text-muted-foreground mt-1 line-clamp-2">
                           {notif.message}
                         </p>
-                        <p className="text-xs text-muted-foreground/60 mt-2">
+                        <p className="text-xs text-muted-foreground mt-2">
                           {new Date(notif.createdAt).toLocaleDateString('en-AU', {
                             month: 'short',
                             day: 'numeric',

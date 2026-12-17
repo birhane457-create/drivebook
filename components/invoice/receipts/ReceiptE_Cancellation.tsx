@@ -70,13 +70,13 @@ export default function ReceiptE_Cancellation({ isDemo, variant = 'full' }: Prop
       ]} />
 
       <div>
-        <p className="text-xs text-muted-foreground/60 uppercase tracking-wide mb-2">Cancelled Lesson</p>
+        <p className="text-xs text-muted-foreground uppercase tracking-wide mb-2">Cancelled Lesson</p>
         <p className="font-semibold text-foreground">Wednesday, 24 July 2026 at 09:00 AM</p>
         <p className="text-sm text-muted-foreground mt-0.5">Instructor: James Nguyen</p>
       </div>
 
       <div>
-        <p className="text-xs text-muted-foreground/60 uppercase tracking-wide mb-2">Refund Summary</p>
+        <p className="text-xs text-muted-foreground uppercase tracking-wide mb-2">Refund Summary</p>
         <LineItems
           lines={[
             { label: 'Lesson price', value: '$180.00' },
@@ -94,7 +94,7 @@ export default function ReceiptE_Cancellation({ isDemo, variant = 'full' }: Prop
         />
       )}
 
-      <p className="text-xs text-muted-foreground/60 text-center">
+      <p className="text-xs text-muted-foreground text-center">
         Questions? support@drivebook.com.au
       </p>
     </ReceiptShell>

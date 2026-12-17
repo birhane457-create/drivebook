@@ -129,7 +129,7 @@ export default function UpcomingScheduledSection({ data, timezone }: { data: Upc
         </div>
         <div className="text-right">
           <span className="font-bold text-primary text-sm">${Number(totalAmount  || 0).toFixed(2)}</span>
-          <span className="text-xs text-muted-foreground/60 ml-2">
+          <span className="text-xs text-muted-foreground ml-2">
             {totalCount} lesson{totalCount !== 1 ? 's' : ''}
           </span>
         </div>
@@ -150,7 +150,7 @@ export default function UpcomingScheduledSection({ data, timezone }: { data: Upc
                 <div key={day.dateKey}>
                   <div className="flex items-center justify-between px-4 py-2 bg-card">
                     <span className="text-xs font-semibold text-foreground uppercase tracking-wide">{day.label}</span>
-                    <span className="text-xs text-muted-foreground/60">
+                    <span className="text-xs text-muted-foreground">
                       ${day.items.reduce((s: number, b: any) => s + Number(b.providerPayout || 0), 0).toFixed(2)} net
                     </span>
                   </div>
@@ -188,8 +188,8 @@ export default function UpcomingScheduledSection({ data, timezone }: { data: Upc
                 <div key={day.dateKey}>
                   <div className="flex items-center justify-between px-4 py-2 bg-card">
                     <span className="text-xs font-semibold text-foreground uppercase tracking-wide">{day.label}</span>
-                    <span className="text-xs text-muted-foreground/60">
-                      ${day.items.reduce((s: any, b: any) => s + b.offlineAmountPaid, 0).toFixed(2)}
+                    <span className="text-xs text-muted-foreground">
+                      ${day.items.reduce((s: any, b: any) => s + (Number(b.offlineAmountPaid) ||0), 0).toFixed(2)}
                     </span>
                   </div>
                   {day.items.map((b: any) => (
@@ -210,7 +210,7 @@ export default function UpcomingScheduledSection({ data, timezone }: { data: Upc
                         </p>
                       </div>
                       <div className="text-right">
-                        <p className="text-sm font-semibold text-emerald-400">${b.offlineAmountPaid.toFixed(2)}</p>
+                        <p className="text-sm font-semibold text-emerald-400">${(Number(b.offlineAmountPaid) ||0).toFixed(2)}</p>
                         <p className="text-xs text-emerald-500/70">offline</p>
                       </div>
                     </div>

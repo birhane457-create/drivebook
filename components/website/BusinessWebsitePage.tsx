@@ -245,7 +245,7 @@ export default function BusinessWebsitePage({
                 <h2 className="font-semibold text-gray-900 mb-1">
                   Book a {terminology.booking.toLowerCase()}
                 </h2>
-                <p className="text-sm text-muted-foreground/60 mb-4">
+                <p className="text-sm text-muted-foreground mb-4">
                   Select a {terminology.service.toLowerCase()} above and follow the booking steps.
                 </p>
                 <a
@@ -276,7 +276,7 @@ export default function BusinessWebsitePage({
       {/* Footer */}
       <footer className="bg-white border-t border-gray-100 mt-12">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="text-sm text-muted-foreground/60">
+          <div className="text-sm text-muted-foreground">
             <span className="font-medium text-gray-700">{config.name}</span>
             {config.abn && <span className="ml-2 text-muted-foreground">ABN {config.abn}</span>}
           </div>

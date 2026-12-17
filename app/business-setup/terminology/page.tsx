@@ -45,7 +45,7 @@ export default function TerminologyPage() {
     setMsg(r.ok ? { type: 'ok', text: 'Saved. Labels will update across the platform.' } : { type: 'err', text: 'Save failed.' })
   }
 
-  if (loading) return <div className="text-muted-foreground/60 text-sm">Loading…</div>
+  if (loading) return <div className="text-muted-foreground text-sm">Loading…</div>
 
   return (
     <div className="space-y-6 max-w-2xl">
@@ -58,7 +58,7 @@ export default function TerminologyPage() {
 
       {/* Preset buttons */}
       <div>
-        <p className="text-xs text-muted-foreground/60 mb-2">Quick-apply a preset</p>
+        <p className="text-xs text-muted-foreground mb-2">Quick-apply a preset</p>
         <div className="flex flex-wrap gap-2">
           {Object.entries(PRESETS).map(([key, preset]) => (
             <button key={key} onClick={() => setForm(preset)}

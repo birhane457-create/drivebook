@@ -72,7 +72,7 @@ export default function InstructorBioModal({ provider: instructor, onClose, onSe
                   <span className="text-gray-700 font-semibold">
                     {instructor.averageRating?.toFixed(1) || 'New'}
                   </span>
-                  <span className="text-muted-foreground/60">
+                  <span className="text-muted-foreground">
                     ({instructor.totalReviews} reviews)
                   </span>
                 </div>

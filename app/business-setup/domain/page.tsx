@@ -84,7 +84,7 @@ export default function DomainPage() {
 
   const copy = (text: string) => navigator.clipboard.writeText(text)
 
-  if (loading) return <div className="text-muted-foreground/60 text-sm">Loading…</div>
+  if (loading) return <div className="text-muted-foreground text-sm">Loading…</div>
 
   return (
     <div className="space-y-6 max-w-2xl">
@@ -97,13 +97,13 @@ export default function DomainPage() {
       <div className="rounded-xl bg-gray-900 border border-gray-800 p-6 space-y-4">
         <div>
           <h2 className="text-sm font-semibold text-foreground mb-1">Platform Subdomain</h2>
-          <p className="text-xs text-muted-foreground/60">Available on all plans. Your booking page lives at this URL.</p>
+          <p className="text-xs text-muted-foreground">Available on all plans. Your booking page lives at this URL.</p>
         </div>
 
         <div>
           <label className="block text-xs font-medium text-muted-foreground mb-1">Your subdomain</label>
           <div className="flex items-center rounded-lg bg-gray-800 border border-gray-700 overflow-hidden focus-within:border-blue-500">
-            <span className="px-3 py-2 text-sm text-muted-foreground/60 border-r border-gray-700 shrink-0">{rootDomain}/</span>
+            <span className="px-3 py-2 text-sm text-muted-foreground border-r border-gray-700 shrink-0">{rootDomain}/</span>
             <input className="flex-1 bg-transparent px-3 py-2 text-sm text-foreground focus:outline-none"
               value={slug}
               onChange={e => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
@@ -114,7 +114,7 @@ export default function DomainPage() {
 
         {slug && (
           <div className="flex items-center gap-2 text-sm">
-            <Globe className="h-4 w-4 text-muted-foreground/60 shrink-0" />
+            <Globe className="h-4 w-4 text-muted-foreground shrink-0" />
             <span className="text-muted-foreground">{slug}.{rootDomain}</span>
             <button onClick={() => copy(`https://${slug}.${rootDomain}`)}
               className="p-1 text-gray-600 hover:text-muted-foreground transition-colors">
@@ -139,7 +139,7 @@ export default function DomainPage() {
         <div className="flex items-start justify-between">
           <div>
             <h2 className="text-sm font-semibold text-foreground mb-1">Custom Domain</h2>
-            <p className="text-xs text-muted-foreground/60">Connect your own domain — e.g. smithtax.com.au</p>
+            <p className="text-xs text-muted-foreground">Connect your own domain — e.g. smithtax.com.au</p>
           </div>
           {!isStudio && (
             <a href="/dashboard/subscription"
@@ -166,7 +166,7 @@ export default function DomainPage() {
         {isStudio && (
           <div className="rounded-lg bg-gray-800 border border-gray-700 p-4 space-y-3">
             <p className="text-xs font-medium text-foreground">DNS Instructions</p>
-            <p className="text-xs text-muted-foreground/60">Add these records to your domain's DNS settings:</p>
+            <p className="text-xs text-muted-foreground">Add these records to your domain's DNS settings:</p>
             <div className="space-y-2">
               {[
                 // V-04 FIX: use the authoritative Vercel CNAME target, not a dynamic rootDomain string.

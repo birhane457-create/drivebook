@@ -47,7 +47,7 @@ export function StatCard({
             {value}
           </p>
           {sub && (
-            <p className="text-xs text-muted-foreground/60 mt-1.5 leading-snug">{sub}</p>
+            <p className="text-xs text-muted-foreground mt-1.5 leading-snug">{sub}</p>
           )}
           {trend && (
             <p className={cn(

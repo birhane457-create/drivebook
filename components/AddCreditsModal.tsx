@@ -161,7 +161,7 @@ export default function AddCreditsModal({ isOpen, onClose, onSuccess, initialAmo
 
             {/* Custom Input */}
             <div className="relative">
-              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground/60">$</span>
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">$</span>
               <input
                 type="number"
                 value={amount}

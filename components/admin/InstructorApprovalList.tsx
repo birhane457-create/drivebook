@@ -87,7 +87,7 @@ function ReasonModal({ title, onConfirm, onClose }: {
       <div className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-md p-6">
         <div className="flex items-center justify-between mb-4">
           <h3 className="font-semibold text-foreground">{title}</h3>
-          <button onClick={onClose} className="text-muted-foreground/60 hover:text-foreground">
+          <button onClick={onClose} className="text-muted-foreground hover:text-foreground">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -274,7 +274,7 @@ function ActionMenu({
                   onClick={() => setOpen(false)}
                   className="flex items-center gap-2.5 px-3 py-2 text-sm text-foreground hover:bg-secondary transition-colors"
                 >
-                  <span className="text-muted-foreground/60">{item.icon}</span>
+                  <span className="text-muted-foreground">{item.icon}</span>
                   {item.label}
                 </Link>
               );
@@ -410,7 +410,7 @@ export default function InstructorApprovalList({ providers }: { providers: Instr
       />
 
       {filtered.length === 0 && (
-        <div className="text-center py-16 text-muted-foreground/60 text-sm">No providers found</div>
+        <div className="text-center py-16 text-muted-foreground text-sm">No providers found</div>
       )}
 
       {filtered.map(instructor => {
@@ -507,8 +507,8 @@ export default function InstructorApprovalList({ providers }: { providers: Instr
                   aria-label={isExpanded ? 'Collapse' : 'Expand'}
                 >
                   {isExpanded
-                    ? <ChevronUp className="w-4 h-4 text-muted-foreground/60" />
-                    : <ChevronDown className="w-4 h-4 text-muted-foreground/60" />
+                    ? <ChevronUp className="w-4 h-4 text-muted-foreground" />
+                    : <ChevronDown className="w-4 h-4 text-muted-foreground" />
                   }
                 </button>
               </div>
@@ -518,7 +518,7 @@ export default function InstructorApprovalList({ providers }: { providers: Instr
             {isExpanded && (
               <div className="border-t border-border px-4 py-3 bg-background grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs rounded-b-2xl">
                 <div>
-                  <p className="text-muted-foreground/60 uppercase tracking-wide mb-1">Contact</p>
+                  <p className="text-muted-foreground uppercase tracking-wide mb-1">Contact</p>
                   <p className="text-foreground">{email || <span className="text-orange-400">No email</span>}</p>
                   <p className="text-foreground">{instructor.phone || '—'}</p>
                   <p className="text-muted-foreground">Joined {joined}</p>
@@ -531,7 +531,7 @@ export default function InstructorApprovalList({ providers }: { providers: Instr
                   </p>
                 </div>
                 <div>
-                  <p className="text-muted-foreground/60 uppercase tracking-wide mb-1">Documents</p>
+                  <p className="text-muted-foreground uppercase tracking-wide mb-1">Documents</p>
                   <p className="text-foreground">
                     License: {instructor.drivingProfile?.licenseImageFront || instructor.drivingProfile?.licenseImageBack ? 'Uploaded' : 'Not provided'}
                   </p>
@@ -543,7 +543,7 @@ export default function InstructorApprovalList({ providers }: { providers: Instr
                   </p>
                 </div>
                 <div>
-                  <p className="text-muted-foreground/60 uppercase tracking-wide mb-1">Compliance</p>
+                  <p className="text-muted-foreground uppercase tracking-wide mb-1">Compliance</p>
                   {comp ? (
                     <>
                       <p>License: {comp.licenseExpiry ? new Date(comp.licenseExpiry).toLocaleDateString('en-AU') : '—'}</p>
@@ -551,10 +551,10 @@ export default function InstructorApprovalList({ providers }: { providers: Instr
                       <p>Police: {comp.policeCheckExpiry ? new Date(comp.policeCheckExpiry).toLocaleDateString('en-AU') : '—'}</p>
                       <p>WWC: {comp.wwcCheckExpiry ? new Date(comp.wwcCheckExpiry).toLocaleDateString('en-AU') : '—'}</p>
                     </>
-                  ) : <p className="text-muted-foreground/60">No data</p>}
+                  ) : <p className="text-muted-foreground">No data</p>}
                 </div>
                 <div>
-                  <p className="text-muted-foreground/60 uppercase tracking-wide mb-1">Stats</p>
+                  <p className="text-muted-foreground uppercase tracking-wide mb-1">Stats</p>
                   <p>{instructor._count.bookings} bookings</p>
                   {instructor._count.reviews != null && <p>{instructor._count.reviews} reviews</p>}
                   {rating && <p>⭐ {rating} avg</p>}
@@ -573,7 +573,7 @@ export default function InstructorApprovalList({ providers }: { providers: Instr
                 )}
                 {instructor.bio && (
                   <div className="col-span-2 sm:col-span-4">
-                    <p className="text-muted-foreground/60 uppercase tracking-wide mb-1">Bio</p>
+                    <p className="text-muted-foreground uppercase tracking-wide mb-1">Bio</p>
                     <p className="text-muted-foreground line-clamp-3">{instructor.bio}</p>
                   </div>
                 )}

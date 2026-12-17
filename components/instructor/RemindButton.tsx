@@ -66,7 +66,7 @@ export default function RemindButton({ bookingId, customerId, clientFirstName }:
   if (!permLoading && !canSendClientReminder) {
     return (
       <div className="relative inline-block group">
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-secondary/60 border border-border/50 px-3 py-1 text-xs font-semibold text-muted-foreground/60 cursor-not-allowed">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-secondary/60 border border-border/50 px-3 py-1 text-xs font-semibold text-muted-foreground cursor-not-allowed">
           <Lock className="h-3 w-3" />
           Remind
         </span>

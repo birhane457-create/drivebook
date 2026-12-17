@@ -574,7 +574,7 @@ export default function SettingsPage() {
                 <div>
                   <label className="block text-sm font-medium mb-2 text-foreground">
                     Fallback Radius (km)
-                    <span className="ml-2 text-xs font-normal text-muted-foreground/60">— used only if no suburbs are listed above</span>
+                    <span className="ml-2 text-xs font-normal text-muted-foreground">— used only if no suburbs are listed above</span>
                   </label>
                   <input
                     type="number"
@@ -593,7 +593,7 @@ export default function SettingsPage() {
                 <div>
                   <label className="block text-sm font-medium mb-2 text-foreground">
                     Your Timezone
-                    <span className="ml-2 text-xs font-normal text-muted-foreground/60">— used for scheduling, availability, and notifications</span>
+                    <span className="ml-2 text-xs font-normal text-muted-foreground">— used for scheduling, availability, and notifications</span>
                   </label>
                   <select
                     value={formData.timezone}
@@ -1416,13 +1416,13 @@ export default function SettingsPage() {
                 <span className="text-base">📋</span>
                 Platform Cancellation Policy
               </h2>
-              <p className="text-xs text-muted-foreground/60 mb-4">Platform standard policy applied on all bookings.</p>
+              <p className="text-xs text-muted-foreground mb-4">Platform standard policy applied on all bookings.</p>
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between py-2 border-b border-border"><span className="text-sm text-foreground">✅ 48+ hours notice</span><span className="text-sm font-medium text-foreground">Full refund (100%)</span></div>
                 <div className="flex items-center justify-between py-2 border-b border-border"><span className="text-sm text-foreground">⚠️ 24–48 hours notice</span><span className="text-sm font-medium text-foreground">50% refund</span></div>
                 <div className="flex items-center justify-between py-2"><span className="text-sm text-foreground">❌ Under 24 hours</span><span className="text-sm font-medium text-foreground">No refund</span></div>
               </div>
-              <p className="text-xs text-muted-foreground/60 mt-4">{customers} see this under &quot;Before You Book&quot; on your booking page.</p>
+              <p className="text-xs text-muted-foreground mt-4">{customers} see this under &quot;Before You Book&quot; on your booking page.</p>
             </div>
 
             {/* Save Button */}

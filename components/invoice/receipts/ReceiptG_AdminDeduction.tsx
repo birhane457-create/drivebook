@@ -29,7 +29,7 @@ export default function ReceiptG_AdminDeduction({ isDemo }: Props) {
       ]} />
 
       <div>
-        <p className="text-xs text-muted-foreground/60 uppercase tracking-wide mb-2">Deduction Details</p>
+        <p className="text-xs text-muted-foreground uppercase tracking-wide mb-2">Deduction Details</p>
         <LineItems
           lines={[
             { label: 'Amount deducted', value: '-$45.00', color: 'red', bold: true },
@@ -48,7 +48,7 @@ export default function ReceiptG_AdminDeduction({ isDemo }: Props) {
         balanceValue="$230.00"
       />
 
-      <p className="text-xs text-muted-foreground/60 text-center">
+      <p className="text-xs text-muted-foreground text-center">
         If you believe this was in error, contact support@drivebook.com.au and quote Transaction ID <span className="font-mono">wt_demo_G7H8I9J0</span>.
       </p>
     </ReceiptShell>

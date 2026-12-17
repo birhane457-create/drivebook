@@ -113,7 +113,7 @@ export function EarningsThisWeekCard() {
             <p className="text-xs uppercase tracking-[0.18em] text-muted-foreground mb-0.5">
               This Week
             </p>
-            <p className="text-xs text-muted-foreground/60">
+            <p className="text-xs text-muted-foreground">
               {data.weekStartDisplay} – {data.weekEndDisplay}
             </p>
           </div>
@@ -156,7 +156,7 @@ export function EarningsThisWeekCard() {
               </div>
             ))}
             {data.bookings.length > 3 && (
-              <p className="text-xs text-muted-foreground/50 pt-1">
+              <p className="text-xs text-muted-foreground pt-1">
                 +{data.bookings.length - 3} more…
               </p>
             )}

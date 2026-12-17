@@ -206,7 +206,7 @@ export default function AdminPolicyViewer({ documents }: { documents: PolicyDocu
         {/* SEARCH — always at the very top */}
         <div className="p-3 border-b border-border">
           <div className="relative">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground/60 pointer-events-none" />
+            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
             <input
               ref={searchRef}
               type="text"
@@ -216,7 +216,7 @@ export default function AdminPolicyViewer({ documents }: { documents: PolicyDocu
               className="w-full bg-secondary border border-border rounded-lg pl-8 pr-7 py-2 text-sm text-foreground placeholder-slate-500 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600/50"
             />
             {search && (
-              <button onClick={() => setSearch('')} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground/60 hover:text-foreground transition">
+              <button onClick={() => setSearch('')} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition">
                 <X className="h-3.5 w-3.5" />
               </button>
             )}
@@ -232,7 +232,7 @@ export default function AdminPolicyViewer({ documents }: { documents: PolicyDocu
         {isSearching ? (
           <div className="flex-1 overflow-y-auto py-2 px-2 space-y-1">
             {searchResults.length === 0 && (
-              <p className="text-xs text-muted-foreground/60 text-center py-6">Nothing found for "{search}"</p>
+              <p className="text-xs text-muted-foreground text-center py-6">Nothing found for "{search}"</p>
             )}
             {searchResults.map((r, i) => (
               <button
@@ -245,7 +245,7 @@ export default function AdminPolicyViewer({ documents }: { documents: PolicyDocu
                   <span className="text-xs text-primary font-medium truncate">{r.docTitle}</span>
                 </div>
                 <p className="text-xs font-semibold text-foreground mb-0.5 truncate">{r.sectionTitle}</p>
-                <p className="text-xs text-muted-foreground/60 leading-snug line-clamp-2">{r.snippet}</p>
+                <p className="text-xs text-muted-foreground leading-snug line-clamp-2">{r.snippet}</p>
               </button>
             ))}
           </div>
@@ -260,7 +260,7 @@ export default function AdminPolicyViewer({ documents }: { documents: PolicyDocu
                   className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left transition-all ${
                     activeDoc === d.id
                       ? 'bg-primary/20 text-primary border border-blue-600/30'
-                      : 'text-muted-foreground/60 hover:text-foreground hover:bg-secondary'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-secondary'
                   }`}
                 >
                   <span className="text-sm flex-shrink-0">{d.icon}</span>
@@ -276,7 +276,7 @@ export default function AdminPolicyViewer({ documents }: { documents: PolicyDocu
                   key={s.id}
                   onClick={() => scrollToSection(s.id)}
                   className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left transition-all group ${
-                    activeSection === s.id ? 'bg-primary/15 text-primary' : 'text-muted-foreground/60 hover:text-foreground hover:bg-secondary'
+                    activeSection === s.id ? 'bg-primary/15 text-primary' : 'text-muted-foreground hover:text-foreground hover:bg-secondary'
                   } ${s.level === 1 ? 'mt-1.5' : s.level === 2 ? 'pl-4' : 'pl-7'}`}
                 >
                   {s.level === 1 && <Hash className="h-3 w-3 flex-shrink-0 text-blue-500" />}

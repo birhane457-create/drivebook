@@ -631,7 +631,7 @@ export default function BookingForm({
         )}
         
         {formData.sameAsPickup && (
-          <p className="text-sm text-muted-foreground/60 italic">Dropoff at same location as pickup</p>
+          <p className="text-sm text-muted-foreground italic">Dropoff at same location as pickup</p>
         )}
       </div>
 

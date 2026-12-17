@@ -30,7 +30,7 @@ interface HistoryData {
 }
 
 function HealthBadge({ score }: { score: number | null }) {
-  if (score === null) return <span className="text-xs text-muted-foreground/40">—</span>
+  if (score === null) return <span className="text-xs text-muted-foreground">—</span>
   const color = score >= 90 ? 'text-emerald-400' : score >= 70 ? 'text-amber-400' : 'text-destructive'
   return (
     <span className={cn('flex items-center gap-1 text-xs font-semibold', color)}>
@@ -64,12 +64,12 @@ function BriefRow({ record }: { record: BriefRecord }) {
         <div className="shrink-0 w-12 text-right">
           <HealthBadge score={record.healthScore} />
         </div>
-        <span className="shrink-0 text-xs text-muted-foreground/40 bg-secondary px-1.5 py-0.5 rounded hidden sm:block">
+        <span className="shrink-0 text-xs text-muted-foreground bg-secondary px-1.5 py-0.5 rounded hidden sm:block">
           {record.model}
         </span>
         {open
-          ? <ChevronUp className="w-4 h-4 text-muted-foreground/40 shrink-0" />
-          : <ChevronDown className="w-4 h-4 text-muted-foreground/40 shrink-0" />
+          ? <ChevronUp className="w-4 h-4 text-muted-foreground shrink-0" />
+          : <ChevronDown className="w-4 h-4 text-muted-foreground shrink-0" />
         }
       </button>
 
@@ -77,13 +77,13 @@ function BriefRow({ record }: { record: BriefRecord }) {
         <div className="border-t border-border px-4 py-4 bg-background/60 space-y-3">
           <p className="text-sm text-foreground leading-relaxed whitespace-pre-line">{record.brief}</p>
           <div className="flex items-center gap-4 pt-1 border-t border-border">
-            <span className="text-xs text-muted-foreground/50">
+            <span className="text-xs text-muted-foreground">
               Generated {new Date(record.createdAt).toLocaleString('en-AU', {
                 day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
               })}
             </span>
-            <span className="text-xs text-muted-foreground/40">{record.tokens} tokens</span>
-            <span className="text-xs text-muted-foreground/40 ml-auto">{record.model}</span>
+            <span className="text-xs text-muted-foreground">{record.tokens} tokens</span>
+            <span className="text-xs text-muted-foreground ml-auto">{record.model}</span>
           </div>
         </div>
       )}
@@ -233,10 +233,10 @@ export default function AdminBriefHistory() {
         <CardContent className="pt-4 space-y-3">
           {/* Column headers */}
           <div className="flex items-center gap-3 px-4 pb-1">
-            <span className="text-xs text-muted-foreground/50 w-28">Date</span>
-            <span className="flex-1 text-xs text-muted-foreground/50">Summary</span>
-            <span className="text-xs text-muted-foreground/50 w-12 text-right">Health</span>
-            <span className="text-xs text-muted-foreground/50 w-20 hidden sm:block">Model</span>
+            <span className="text-xs text-muted-foreground w-28">Date</span>
+            <span className="flex-1 text-xs text-muted-foreground">Summary</span>
+            <span className="text-xs text-muted-foreground w-12 text-right">Health</span>
+            <span className="text-xs text-muted-foreground w-20 hidden sm:block">Model</span>
             <span className="w-4" />
           </div>
 

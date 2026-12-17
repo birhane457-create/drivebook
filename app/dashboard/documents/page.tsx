@@ -144,9 +144,9 @@ function CheckItem({ done, label, subtitle, href }: {
       </div>
       <div className="flex-1 min-w-0">
         <p className={`text-sm font-medium ${done ? 'text-emerald-200' : 'text-foreground'}`}>{label}</p>
-        <p className="text-xs text-muted-foreground/60 truncate">{subtitle}</p>
+        <p className="text-xs text-muted-foreground truncate">{subtitle}</p>
       </div>
-      {!done && href && <ChevronRight className="h-4 w-4 text-muted-foreground/60 flex-shrink-0" />}
+      {!done && href && <ChevronRight className="h-4 w-4 text-muted-foreground flex-shrink-0" />}
       {done && <span className="text-xs text-emerald-500 font-medium flex-shrink-0">Done</span>}
     </>
   )
@@ -181,7 +181,7 @@ function DocRow({ doc, docs, uploading, onUpload }: {
   const [open, setOpen] = useState(false) // collapsed by default — tap to open
 
   const statusLabel = hasDoc ? 'Uploaded' : doc.required ? 'Required' : 'Optional'
-  const statusColour = hasDoc ? 'text-emerald-400' : doc.required ? 'text-amber-400' : 'text-muted-foreground/60'
+  const statusColour = hasDoc ? 'text-emerald-400' : doc.required ? 'text-amber-400' : 'text-muted-foreground'
   const dotColour = hasDoc ? 'bg-emerald-500' : doc.required ? 'bg-amber-500' : 'bg-slate-600'
 
   return (
@@ -201,8 +201,8 @@ function DocRow({ doc, docs, uploading, onUpload }: {
         </div>
         <span className={`text-xs font-medium flex-shrink-0 ${statusColour}`}>{statusLabel}</span>
         {open
-          ? <ChevronDown className="h-4 w-4 text-muted-foreground/60 flex-shrink-0 ml-1" />
-          : <ChevronRight className="h-4 w-4 text-muted-foreground/60 flex-shrink-0 ml-1" />
+          ? <ChevronDown className="h-4 w-4 text-muted-foreground flex-shrink-0 ml-1" />
+          : <ChevronRight className="h-4 w-4 text-muted-foreground flex-shrink-0 ml-1" />
         }
       </button>
 
@@ -395,7 +395,7 @@ export default function DocumentsPage() {
         <div className="px-4 py-3 border-b border-border flex items-center gap-2">
           <Shield className="h-4 w-4 text-violet-400" />
           <h2 className="text-sm font-semibold text-foreground">Setup Progress</h2>
-          <span className="ml-auto text-xs text-muted-foreground/60">
+          <span className="ml-auto text-xs text-muted-foreground">
             {[profileDone, settingsDone, taxDone, docsDone, fullyVerified].filter(Boolean).length} / 5
           </span>
         </div>
@@ -470,42 +470,42 @@ export default function DocumentsPage() {
             <User className="h-4 w-4 text-primary flex-shrink-0" />
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium text-foreground">Profile</p>
-              <p className="text-xs text-muted-foreground/60">Name, bio, photo, car, hourly rate</p>
+              <p className="text-xs text-muted-foreground">Name, bio, photo, car, hourly rate</p>
             </div>
             {profileDone
               ? <span className="text-xs text-emerald-500 font-medium">Complete</span>
               : <span className="text-xs text-amber-500 font-medium">Incomplete</span>
             }
-            <ChevronRight className="h-4 w-4 text-muted-foreground/60" />
+            <ChevronRight className="h-4 w-4 text-muted-foreground" />
           </Link>
           <Link href="/dashboard/settings" className="no-underline flex items-center gap-3 p-3.5 rounded-xl border border-border/60 hover:border-border hover:bg-secondary/60 transition-all">
             <Settings className="h-4 w-4 text-violet-400 flex-shrink-0" />
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium text-foreground">Settings & Tax</p>
-              <p className="text-xs text-muted-foreground/60">Working hours, ABN, payout settings</p>
+              <p className="text-xs text-muted-foreground">Working hours, ABN, payout settings</p>
             </div>
             {taxDone && settingsDone
               ? <span className="text-xs text-emerald-500 font-medium">Complete</span>
               : <span className="text-xs text-amber-500 font-medium">Incomplete</span>
             }
-            <ChevronRight className="h-4 w-4 text-muted-foreground/60" />
+            <ChevronRight className="h-4 w-4 text-muted-foreground" />
           </Link>
           <Link href="/dashboard/subscription" className="no-underline flex items-center gap-3 p-3.5 rounded-xl border border-border/60 hover:border-border hover:bg-secondary/60 transition-all">
             <CreditCard className="h-4 w-4 text-amber-400 flex-shrink-0" />
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium text-foreground">Subscription & Billing</p>
-              <p className="text-xs text-muted-foreground/60">Plan, payment method, payout account</p>
+              <p className="text-xs text-muted-foreground">Plan, payment method, payout account</p>
             </div>
-            <ChevronRight className="h-4 w-4 text-muted-foreground/60" />
+            <ChevronRight className="h-4 w-4 text-muted-foreground" />
           </Link>
           <Link href="/instructor-terms" className="no-underline flex items-center gap-3 p-3.5 rounded-xl border border-border/60 hover:border-border hover:bg-secondary/60 transition-all">
             <Shield className="h-4 w-4 text-muted-foreground flex-shrink-0" />
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium text-foreground">Terms & Policies</p>
-              <p className="text-xs text-muted-foreground/60">Instructor terms, privacy policy</p>
+              <p className="text-xs text-muted-foreground">Instructor terms, privacy policy</p>
             </div>
             <span className="text-xs text-emerald-500 font-medium">Accepted</span>
-            <ChevronRight className="h-4 w-4 text-muted-foreground/60" />
+            <ChevronRight className="h-4 w-4 text-muted-foreground" />
           </Link>
         </div>
       </div>

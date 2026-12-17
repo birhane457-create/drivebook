@@ -76,7 +76,7 @@ export default function ReviewModal({ isOpen, onClose, bookingId, instructorName
                 </button>
               ))}
             </div>
-            <p className="text-xs text-muted-foreground/60 mt-1">
+            <p className="text-xs text-muted-foreground mt-1">
               {['', 'Poor', 'Fair', 'Good', 'Very Good', 'Excellent'][hovered || rating]}
             </p>
           </div>

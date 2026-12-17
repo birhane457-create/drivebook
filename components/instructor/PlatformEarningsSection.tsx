@@ -160,7 +160,7 @@ export default function PlatformEarningsSection({
 <p className={`text-xl font-bold ${blue ? 'text-primary' : 'text-foreground'}`}>
   ${Number(value || 0).toFixed(2)}
 </p>
-            <p className="text-xs text-muted-foreground/60 mt-0.5">{sub}</p>
+            <p className="text-xs text-muted-foreground mt-0.5">{sub}</p>
             {change !== undefined && change !== 0 && (
               <p className={`text-xs mt-1 ${change >= 0 ? 'text-green-500' : 'text-red-500'}`}>
                 {change >= 0 ? '↑' : '↓'} {Math.abs(change).toFixed(0)}% vs last week

@@ -151,7 +151,7 @@ export default function InvoiceGalleryPage() {
                   className="h-2 w-2 rounded-full shrink-0"
                   style={{ background: tab.color }}
                 />
-                <span className="font-bold text-muted-foreground/60">{tab.id}</span>
+                <span className="font-bold text-muted-foreground">{tab.id}</span>
                 {tab.label}
                 <span className={`px-1.5 py-0.5 rounded text-xs font-normal ${
                   tab.audience === 'provider'
@@ -182,7 +182,7 @@ export default function InvoiceGalleryPage() {
                 → {activeTab.audience}
               </span>
             </p>
-            <p className="text-xs text-muted-foreground/60 mt-0.5">Triggered: {activeTab.trigger}</p>
+            <p className="text-xs text-muted-foreground mt-0.5">Triggered: {activeTab.trigger}</p>
           </div>
         </div>
 
@@ -220,7 +220,7 @@ export default function InvoiceGalleryPage() {
 
         {/* ── All receipts overview ── */}
         <div className="no-print max-w-3xl mx-auto mt-10 mb-4">
-          <p className="text-xs text-muted-foreground/60 uppercase tracking-wide mb-3">All receipt types at a glance</p>
+          <p className="text-xs text-muted-foreground uppercase tracking-wide mb-3">All receipt types at a glance</p>
           <div className="grid grid-cols-3 gap-2">
             {TABS.map(tab => (
               <button
@@ -237,7 +237,7 @@ export default function InvoiceGalleryPage() {
                   <span className="text-xs font-bold text-muted-foreground">{tab.id}</span>
                 </div>
                 <p className="text-xs font-semibold text-foreground">{tab.label}</p>
-                <p className="text-xs text-muted-foreground/60 mt-0.5">{tab.trigger}</p>
+                <p className="text-xs text-muted-foreground mt-0.5">{tab.trigger}</p>
               </button>
             ))}
           </div>

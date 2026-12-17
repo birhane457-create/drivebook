@@ -194,7 +194,7 @@ export default function AdminWeeklyReport() {
                 <p className="text-xs text-muted-foreground mb-1">{label}</p>
                 <p className={cn('text-xl font-bold text-foreground', valueClass)}>{value}</p>
                 {pct !== undefined && <ChangeBadge pct={pct ?? null} />}
-                {sub && <p className="text-xs text-muted-foreground/50 mt-0.5">{sub}</p>}
+                {sub && <p className="text-xs text-muted-foreground mt-0.5">{sub}</p>}
               </div>
             ))}
           </div>
@@ -225,7 +225,7 @@ export default function AdminWeeklyReport() {
                   <p className="text-xs text-muted-foreground">{data.topInstructor.completedLessons} lessons completed</p>
                 </>
               ) : (
-                <p className="text-xs text-muted-foreground/50">No completed lessons this week</p>
+                <p className="text-xs text-muted-foreground">No completed lessons this week</p>
               )}
               {data.highestRiskInstructor && (
                 <div className="mt-3 pt-3 border-t border-border">
@@ -263,7 +263,7 @@ export default function AdminWeeklyReport() {
             </div>
           </div>
 
-          <p className="text-xs text-muted-foreground/40 text-right">
+          <p className="text-xs text-muted-foreground text-right">
             Generated {new Date(data.generatedAt).toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit' })}
             {' '}· Set <code className="bg-secondary px-1 rounded">ADMIN_REPORT_EMAIL</code> in .env to receive email reports
           </p>

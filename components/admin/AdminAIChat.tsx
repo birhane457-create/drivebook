@@ -26,7 +26,7 @@ const CATEGORY_LABELS: Record<CategoryFilter, string> = {
 function ToolPill({ name }: { name: string }) {
   const label = name.replace(/^get/, '').replace(/([A-Z])/g, ' $1').trim()
   return (
-    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs bg-secondary text-muted-foreground/60 border border-border">
+    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs bg-secondary text-muted-foreground border border-border">
       <Sparkles className="w-2.5 h-2.5" />
       {label}
     </span>
@@ -235,7 +235,7 @@ export default function AdminAIChat() {
               <span className={`w-1.5 h-1.5 rounded-full ${
                 configured === null ? 'bg-slate-600' : configured ? 'bg-emerald-400 animate-pulse' : 'bg-red-400'
               }`} />
-              <p className="text-xs text-muted-foreground/60">
+              <p className="text-xs text-muted-foreground">
                 {configured === null ? 'Checking…' : configured ? 'AI connected · Live data' : 'AI not configured'}
               </p>
             </div>
@@ -243,7 +243,7 @@ export default function AdminAIChat() {
         </div>
         <button
           onClick={reset}
-          className="p-1.5 rounded-lg text-muted-foreground/60 hover:text-foreground hover:bg-secondary transition"
+          className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary transition"
           title="Clear conversation"
         >
           <RotateCcw className="w-3.5 h-3.5" />

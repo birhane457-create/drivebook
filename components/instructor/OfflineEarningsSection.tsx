@@ -124,8 +124,8 @@ export default function OfflineEarningsSection({
               <p className="text-xs text-muted-foreground">{label}</p>
               {icon}
             </div>
-            <p className={`text-xl font-bold ${note ? 'text-muted-foreground' : 'text-amber-300'}`}>${value.toFixed(2)}</p>
-            <p className="text-xs text-muted-foreground/60 mt-0.5">{sub}</p>
+            <p className={`text-xl font-bold ${note ? 'text-muted-foreground' : 'text-amber-300'}`}>${Number(value).toFixed(2)}</p>
+            <p className="text-xs text-muted-foreground mt-0.5">{sub}</p>
           </div>
         ))}
       </div>
@@ -144,7 +144,7 @@ export default function OfflineEarningsSection({
               <span className="text-xs text-muted-foreground">(logged but not yet taught)</span>
             </div>
             <div className="text-right">
-              <span className="font-bold text-amber-300 text-sm">${scheduledBookings.total.toFixed(2)}</span>
+              <span className="font-bold text-amber-300 text-sm">${(Number(scheduledBookings.total) || 0).toFixed(2)}</span>
               <span className="text-xs text-muted-foreground ml-2">{scheduledBookings.count} lessons</span>
             </div>
           </button>
@@ -178,7 +178,7 @@ export default function OfflineEarningsSection({
                   <span className="text-sm font-medium text-foreground">{day.label}</span>
                   <span className="text-xs text-muted-foreground">{day.bookings.length} lesson{day.bookings.length !== 1 ? 's' : ''}</span>
                 </div>
-                <span className="text-sm font-semibold text-amber-300">${day.totalAmount.toFixed(2)}</span>
+                <span className="text-sm font-semibold text-amber-300">${(Number(day.totalAmount) ||0).toFixed(2)}</span>
               </button>
 
               {expandedDays.has(day.dateKey) && (
@@ -197,7 +197,7 @@ export default function OfflineEarningsSection({
                         </p>
                       </div>
                       <div className="text-right ml-4 shrink-0">
-                        <p className="text-sm font-semibold text-amber-300">${b.offlineAmountPaid.toFixed(2)}</p>
+                        <p className="text-sm font-semibold text-amber-300">${(Number(b.offlineAmountPaid) ||0).toFixed(2)}</p>
                         <p className="text-xs text-muted-foreground">logged</p>
                       </div>
                     </div>

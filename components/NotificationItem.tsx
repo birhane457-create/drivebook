@@ -125,7 +125,7 @@ export default function NotificationItem({
           <p className="text-foreground text-sm mt-2">{message}</p>
 
           {/* Timestamp */}
-          <p className="text-xs text-muted-foreground/60 mt-3">
+          <p className="text-xs text-muted-foreground mt-3">
             {new Date(createdAt).toLocaleDateString('en-AU', {
               month: 'short',
               day: 'numeric',

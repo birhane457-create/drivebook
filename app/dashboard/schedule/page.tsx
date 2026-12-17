@@ -585,27 +585,27 @@ function AgendaView({ bookings, range, search, statusFilter, tz = DEFAULT_TIMEZO
         {search || statusFilter ? (
           <>
             <p className="text-foreground font-medium mb-1">No lessons match your filters.</p>
-            <p className="text-sm text-muted-foreground/60 mb-4">Try clearing the search or changing the status filter.</p>
+            <p className="text-sm text-muted-foreground mb-4">Try clearing the search or changing the status filter.</p>
           </>
         ) : range === 'past' ? (
           <>
             <p className="text-foreground font-medium mb-1">No completed lessons in the past 30 days.</p>
-            <p className="text-sm text-muted-foreground/60 mb-4">Your lesson history will appear here once you have completed bookings.</p>
+            <p className="text-sm text-muted-foreground mb-4">Your lesson history will appear here once you have completed bookings.</p>
           </>
         ) : range === 'today' ? (
           <>
             <p className="text-foreground font-medium mb-1">Nothing scheduled today.</p>
-            <p className="text-sm text-muted-foreground/60 mb-4">Enjoy the day off — or fill it with a new booking.</p>
+            <p className="text-sm text-muted-foreground mb-4">Enjoy the day off — or fill it with a new booking.</p>
           </>
         ) : range === 'week' ? (
           <>
             <p className="text-foreground font-medium mb-1">No lessons this week.</p>
-            <p className="text-sm text-muted-foreground/60 mb-4">A quiet week — or a good time to plan ahead.</p>
+            <p className="text-sm text-muted-foreground mb-4">A quiet week — or a good time to plan ahead.</p>
           </>
         ) : (
           <>
             <p className="text-foreground font-medium mb-1">No lessons scheduled this month.</p>
-            <p className="text-sm text-muted-foreground/60 mb-4">Create a booking to fill your schedule.</p>
+            <p className="text-sm text-muted-foreground mb-4">Create a booking to fill your schedule.</p>
           </>
         )}
         {!search && !statusFilter && (
@@ -622,7 +622,7 @@ function AgendaView({ bookings, range, search, statusFilter, tz = DEFAULT_TIMEZO
 
   return (
     <div>
-      <p className="text-xs text-muted-foreground/60 mb-4">
+      <p className="text-xs text-muted-foreground mb-4">
         {totalShown} lesson{totalShown !== 1 ? 's' : ''}
         {search ? ` matching "${search}"` : ''}
         {statusFilter ? ` · ${getStatusConfig(statusFilter as any).label}` : ''}
@@ -635,7 +635,7 @@ function AgendaView({ bookings, range, search, statusFilter, tz = DEFAULT_TIMEZO
               <div className="flex items-center gap-3 mb-2">
                 <div className={`h-px flex-1 ${isToday ? 'bg-sky-500/30' : 'bg-secondary'}`} />
                 <span className={`text-xs font-semibold uppercase tracking-widest ${
-                  isToday ? 'text-primary' : 'text-muted-foreground/60'
+                  isToday ? 'text-primary' : 'text-muted-foreground'
                 }`}>
                   {isToday ? 'Today' : formatDateLabel(day, tz)}
                 </span>
@@ -780,7 +780,7 @@ export default function SchedulePage() {
       {(view === 'week' || view === 'agenda') && (
         <div className="flex flex-wrap items-center gap-2 mb-4">
           <div className="relative flex-1 min-w-[180px] max-w-xs">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground/60" />
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground" />
             <input
               type="text"
               value={search}
@@ -789,7 +789,7 @@ export default function SchedulePage() {
               className="w-full bg-card/80 border border-border rounded-xl pl-8 pr-8 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary/50"
             />
             {search && (
-              <button onClick={() => setSearch('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground/60 hover:text-foreground">
+              <button onClick={() => setSearch('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
@@ -807,7 +807,7 @@ export default function SchedulePage() {
           {hasActiveFilters && (
             <button
               onClick={() => { setSearch(''); setStatusFilter(''); }}
-              className="text-xs text-muted-foreground/60 hover:text-foreground transition-colors"
+              className="text-xs text-muted-foreground hover:text-foreground transition-colors"
             >
               Clear filters
             </button>

@@ -40,18 +40,18 @@ export default function WebsiteServices({
             <div className="flex-1 min-w-0">
               <h3 className="font-semibold text-gray-900 text-sm">{svc.name}</h3>
               {svc.description && (
-                <p className="text-xs text-muted-foreground/60 mt-0.5 leading-relaxed">{svc.description}</p>
+                <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">{svc.description}</p>
               )}
               <div className="flex items-center gap-3 mt-2 flex-wrap">
                 {svc.duration > 0 && (
-                  <span className="flex items-center gap-1 text-xs text-muted-foreground/60">
+                  <span className="flex items-center gap-1 text-xs text-muted-foreground">
                     <Clock className="h-3 w-3" />
                     {svc.duration >= 60
                       ? `${svc.duration / 60}h${svc.duration % 60 > 0 ? ` ${svc.duration % 60}m` : ''}`
                       : `${svc.duration}min`}
                   </span>
                 )}
-                <span className="flex items-center gap-1 text-xs text-muted-foreground/60">
+                <span className="flex items-center gap-1 text-xs text-muted-foreground">
                   <MapPin className="h-3 w-3" />
                   {LOCATION_LABELS[svc.locationMode] ?? svc.locationMode}
                 </span>
@@ -66,7 +66,7 @@ export default function WebsiteServices({
               {svc.price > 0 ? (
                 <span className="text-lg font-bold text-gray-900">${svc.price}</span>
               ) : svc.paymentRules.quoteRequired ? (
-                <span className="text-sm font-medium text-muted-foreground/60">POA</span>
+                <span className="text-sm font-medium text-muted-foreground">POA</span>
               ) : null}
               {isAcceptingBookings && (
                 <div className="mt-2">

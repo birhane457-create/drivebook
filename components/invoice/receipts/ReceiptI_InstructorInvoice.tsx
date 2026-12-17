@@ -30,7 +30,7 @@ export default function ReceiptI_InstructorInvoice({ isDemo }: Props) {
       {/* From / To */}
       <div className="grid grid-cols-2 gap-4">
         <div className="bg-background rounded-xl border border-border px-4 py-3">
-          <p className="text-xs text-muted-foreground/60 uppercase tracking-wide mb-1.5">From (Instructor)</p>
+          <p className="text-xs text-muted-foreground uppercase tracking-wide mb-1.5">From (Instructor)</p>
           <p className="font-semibold text-foreground">Nguyen Drive Training</p>
           <p className="text-xs text-muted-foreground">James Nguyen</p>
           <p className="text-xs text-muted-foreground">james@nguyendrive.com.au</p>
@@ -39,7 +39,7 @@ export default function ReceiptI_InstructorInvoice({ isDemo }: Props) {
           <p className="text-xs text-slate-600 mt-0.5">via DriveBook</p>
         </div>
         <div className="bg-background rounded-xl border border-border px-4 py-3">
-          <p className="text-xs text-muted-foreground/60 uppercase tracking-wide mb-1.5">To (Student)</p>
+          <p className="text-xs text-muted-foreground uppercase tracking-wide mb-1.5">To (Student)</p>
           <p className="font-semibold text-foreground">Sophie Anderson</p>
           <p className="text-xs text-muted-foreground">sophie@email.com</p>
           <p className="text-xs text-muted-foreground">0432 100 200</p>
@@ -48,7 +48,7 @@ export default function ReceiptI_InstructorInvoice({ isDemo }: Props) {
 
       {/* Lesson line item */}
       <div>
-        <p className="text-xs text-muted-foreground/60 uppercase tracking-wide mb-2">Lesson Details</p>
+        <p className="text-xs text-muted-foreground uppercase tracking-wide mb-2">Lesson Details</p>
         <div className="bg-background rounded-xl border border-border px-4 py-3">
           <div className="flex items-start justify-between">
             <div>
@@ -59,7 +59,7 @@ export default function ReceiptI_InstructorInvoice({ isDemo }: Props) {
               <p className="text-xs text-slate-600 mt-0.5">Booking ref: BK-2026-A1B2C3</p>
             </div>
             <div className="text-right shrink-0 ml-4">
-              <p className="text-xs text-muted-foreground/60">$90.00/hr × 2h</p>
+              <p className="text-xs text-muted-foreground">$90.00/hr × 2h</p>
               <p className="font-semibold text-foreground">$180.00</p>
             </div>
           </div>
@@ -68,7 +68,7 @@ export default function ReceiptI_InstructorInvoice({ isDemo }: Props) {
 
       {/* Payout breakdown */}
       <div>
-        <p className="text-xs text-muted-foreground/60 uppercase tracking-wide mb-2">Payout Breakdown</p>
+        <p className="text-xs text-muted-foreground uppercase tracking-wide mb-2">Payout Breakdown</p>
         <LineItems
           lines={[
             { label: 'Lesson total', value: '$180.00' },
@@ -83,16 +83,16 @@ export default function ReceiptI_InstructorInvoice({ isDemo }: Props) {
       <div className="bg-background rounded-xl border border-border px-4 py-3">
         <div className="grid grid-cols-2 gap-3 text-xs">
           <div>
-            <p className="text-muted-foreground/60 uppercase tracking-wide">Payment method</p>
+            <p className="text-muted-foreground uppercase tracking-wide">Payment method</p>
             <p className="text-foreground mt-0.5 font-medium">Visa •••• 4242</p>
           </div>
           <div>
-            <p className="text-muted-foreground/60 uppercase tracking-wide">Paid at</p>
+            <p className="text-muted-foreground uppercase tracking-wide">Paid at</p>
             <p className="text-foreground mt-0.5 font-medium">22 Jul 2026, 9:02 AM AWST</p>
           </div>
           <div className="col-span-2">
-            <p className="text-muted-foreground/60 uppercase tracking-wide">Stripe Payment ID</p>
-            <p className="font-mono text-muted-foreground/60 mt-0.5 text-xs">pi_3PxDemo00000000001</p>
+            <p className="text-muted-foreground uppercase tracking-wide">Stripe Payment ID</p>
+            <p className="font-mono text-muted-foreground mt-0.5 text-xs">pi_3PxDemo00000000001</p>
           </div>
         </div>
       </div>

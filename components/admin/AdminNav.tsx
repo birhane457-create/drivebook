@@ -80,7 +80,7 @@ function NotificationBell() {
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-medium text-foreground">{n.title}</p>
                     <p className="text-xs text-muted-foreground truncate">{n.message}</p>
-                    <p className="text-xs text-muted-foreground/60 mt-0.5">{timeAgo(n.createdAt)}</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">{timeAgo(n.createdAt)}</p>
                   </div>
                   {!n.isRead && <div className="mt-2 h-2 w-2 rounded-full bg-primary flex-shrink-0" />}
                 </Link>

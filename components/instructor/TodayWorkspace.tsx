@@ -260,7 +260,7 @@ export default function TodayWorkspace({
                             {suburb ?? booking.pickupAddress}
                           </p>
                         )}
-                        {durationH && <p className="text-xs text-muted-foreground/60 mt-0.5">{durationH}</p>}
+                        {durationH && <p className="text-xs text-muted-foreground mt-0.5">{durationH}</p>}
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">

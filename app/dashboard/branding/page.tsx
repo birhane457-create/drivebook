@@ -325,7 +325,7 @@ export default function BrandingPage() {
                       {copied === 'default' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
                     </button>
                   </div>
-                  <p className="text-xs text-muted-foreground/60 mt-1">Set a custom slug below to get a friendlier URL</p>
+                  <p className="text-xs text-muted-foreground mt-1">Set a custom slug below to get a friendlier URL</p>
                 </div>
               )}
 
@@ -361,7 +361,7 @@ export default function BrandingPage() {
                 {slugAvailable === false && slug && (
                   <p className="text-xs text-destructive mt-1">✗ Already taken — try another</p>
                 )}
-                <p className="text-xs text-muted-foreground/60 mt-1">Lowercase letters, numbers, hyphens. Min 3 characters.</p>
+                <p className="text-xs text-muted-foreground mt-1">Lowercase letters, numbers, hyphens. Min 3 characters.</p>
               </div>
 
               {!isStudio && (
@@ -453,7 +453,7 @@ export default function BrandingPage() {
                   {(tier === 'PREMIUM') ? (
                     <>Business name <span className="text-amber-400">*</span></>
                   ) : (
-                    <>{tier === 'STUDIO' ? 'Brand name' : 'Display name'} <span className="text-muted-foreground/60 font-normal">(optional)</span></>
+                    <>{tier === 'STUDIO' ? 'Brand name' : 'Display name'} <span className="text-muted-foreground font-normal">(optional)</span></>
                   )}
                 </label>
                 <input
@@ -475,7 +475,7 @@ export default function BrandingPage() {
                       : 'border-border focus:ring-violet-500'
                   }`}
                 />
-                <p className="text-xs text-muted-foreground/60 mt-1">
+                <p className="text-xs text-muted-foreground mt-1">
                   {businessName.length}/80 characters
                   {businessName.trim() ? (
                     <span className={`ml-2 ${(tier === 'PREMIUM') ? 'text-amber-400' : 'text-violet-400'}`}>
@@ -498,7 +498,7 @@ export default function BrandingPage() {
                 Logo Upload
               </h2>
               <input type="file" accept="image/*" onChange={handleLogoChange}
-                className="block w-full text-sm text-muted-foreground/60 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-violet-900/40 file:text-violet-300 hover:file:bg-violet-900/60 cursor-pointer" />
+                className="block w-full text-sm text-muted-foreground file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-violet-900/40 file:text-violet-300 hover:file:bg-violet-900/60 cursor-pointer" />
               <p className="text-xs text-muted-foreground mt-1">PNG, JPG or SVG. Max 2MB. Recommended: 200×200px</p>
               {logoPreview && (
                 <div className="mt-3 border-2 border-dashed border-border rounded-lg p-3 text-center">
@@ -543,7 +543,7 @@ export default function BrandingPage() {
                   className="mt-1 h-4 w-4 text-purple-600 focus:ring-violet-500 border-border rounded" />
                 <label htmlFor="showBranding" className="text-sm text-foreground">
                   <span className="font-medium">Show logo & colors on booking page</span>
-                  <p className="text-muted-foreground/60 mt-0.5 text-xs">Brands your booking page with your logo and colors</p>
+                  <p className="text-muted-foreground mt-0.5 text-xs">Brands your booking page with your logo and colors</p>
                 </label>
               </div>
             </div>
@@ -602,7 +602,7 @@ export default function BrandingPage() {
                 </a>
               )}
 
-              <p className="text-xs text-muted-foreground/60">
+              <p className="text-xs text-muted-foreground">
                 Save your settings first — changes are reflected on the live page immediately.
               </p>
             </div>
@@ -613,7 +613,7 @@ export default function BrandingPage() {
                 <Palette className="h-5 w-5 text-purple-600" />
                 Colour Preview
               </h2>
-              <p className="text-xs text-muted-foreground/60 mb-4">How your brand colours look on buttons and accents</p>
+              <p className="text-xs text-muted-foreground mb-4">How your brand colours look on buttons and accents</p>
               <div className="space-y-3">
                 {logoPreview && (
                   <div className="flex items-center gap-3 p-3 bg-background rounded-xl border border-border">
@@ -660,7 +660,7 @@ export default function BrandingPage() {
               <div className="space-y-2 text-sm">
                 <div className="flex items-center justify-between gap-2 bg-background rounded-lg p-2 min-w-0">
                   <div className="min-w-0 flex-1">
-                    <p className="text-xs text-muted-foreground/60">Default</p>
+                    <p className="text-xs text-muted-foreground">Default</p>
                     <p className="font-mono text-xs text-foreground truncate">{instructor?.id}.drivebook.com.au</p>
                   </div>
                   <span className="text-xs bg-green-900/40 text-emerald-400 px-2 py-0.5 rounded-full shrink-0">Active</span>
@@ -668,7 +668,7 @@ export default function BrandingPage() {
                 {savedSlug && (
                   <div className="flex items-center justify-between gap-2 bg-violet-900/20 rounded-lg p-2 min-w-0">
                     <div className="min-w-0 flex-1">
-                      <p className="text-xs text-muted-foreground/60">Slug</p>
+                      <p className="text-xs text-muted-foreground">Slug</p>
                       <p className="font-mono text-xs text-violet-300 truncate">{savedSlug}.drivebook.com.au</p>
                     </div>
                     <span className="text-xs bg-violet-900/40 text-violet-300 px-2 py-0.5 rounded-full shrink-0">Active</span>
@@ -677,7 +677,7 @@ export default function BrandingPage() {
                 {isStudio && savedCustomDomain && (
                   <div className="flex items-center justify-between gap-2 bg-indigo-900/20 rounded-lg p-2 min-w-0">
                     <div className="min-w-0 flex-1">
-                      <p className="text-xs text-muted-foreground/60">Custom Domain</p>
+                      <p className="text-xs text-muted-foreground">Custom Domain</p>
                       <p className="font-mono text-xs text-indigo-300 truncate">{savedCustomDomain}</p>
                     </div>
                     <span className={`text-xs px-2 py-0.5 rounded-full shrink-0 ${domainVerified ? 'bg-green-900/40 text-emerald-400' : 'bg-amber-900/40 text-amber-300'}`}>
@@ -764,7 +764,7 @@ function CustomDomainWizard({
           placeholder="bookings.yourdrivingschool.com.au"
           className="w-full px-3 py-2 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent text-sm"
         />
-        <p className="text-xs text-muted-foreground/60 mt-1">Enter the full domain or subdomain you want to use</p>
+        <p className="text-xs text-muted-foreground mt-1">Enter the full domain or subdomain you want to use</p>
       </div>
 
       {/* DNS instructions */}
@@ -802,8 +802,8 @@ function CustomDomainWizard({
                   <div className="bg-card border border-border rounded overflow-hidden">
                     <table className="w-full text-xs">
                       <thead className="bg-background"><tr>
-                        <th className="text-left px-2 py-1.5 text-muted-foreground/60 font-medium border-b border-border">Field</th>
-                        <th className="text-left px-2 py-1.5 text-muted-foreground/60 font-medium border-b border-border">What to type</th>
+                        <th className="text-left px-2 py-1.5 text-muted-foreground font-medium border-b border-border">Field</th>
+                        <th className="text-left px-2 py-1.5 text-muted-foreground font-medium border-b border-border">What to type</th>
                       </tr></thead>
                       <tbody>
                         <tr className="border-b border-border">
@@ -821,7 +821,7 @@ function CustomDomainWizard({
                       </tbody>
                     </table>
                   </div>
-                  <p className="text-xs text-muted-foreground/60">Supported by: VentraIP, Cloudflare, Namecheap (ALIAS), Route 53 (ALIAS). If you don't see ALIAS or ANAME as a record type, use Option B or C instead.</p>
+                  <p className="text-xs text-muted-foreground">Supported by: VentraIP, Cloudflare, Namecheap (ALIAS), Route 53 (ALIAS). If you don't see ALIAS or ANAME as a record type, use Option B or C instead.</p>
                 </div>
               </details>
 
@@ -840,8 +840,8 @@ function CustomDomainWizard({
                   <div className="bg-card border border-border rounded overflow-hidden mt-1">
                     <table className="w-full text-xs">
                       <thead className="bg-background"><tr>
-                        <th className="text-left px-2 py-1.5 text-muted-foreground/60 font-medium border-b border-border">Field</th>
-                        <th className="text-left px-2 py-1.5 text-muted-foreground/60 font-medium border-b border-border">What to type</th>
+                        <th className="text-left px-2 py-1.5 text-muted-foreground font-medium border-b border-border">Field</th>
+                        <th className="text-left px-2 py-1.5 text-muted-foreground font-medium border-b border-border">What to type</th>
                       </tr></thead>
                       <tbody>
                         <tr className="border-b border-border">
@@ -859,7 +859,7 @@ function CustomDomainWizard({
                       </tbody>
                     </table>
                   </div>
-                  <p className="text-muted-foreground/60">Cloudflare automatically flattens CNAME at root — this just works.</p>
+                  <p className="text-muted-foreground">Cloudflare automatically flattens CNAME at root — this just works.</p>
                 </div>
               </details>
 
@@ -875,8 +875,8 @@ function CustomDomainWizard({
                   <div className="bg-card border border-border rounded overflow-hidden mt-1 mb-1">
                     <table className="w-full text-xs">
                       <thead className="bg-background"><tr>
-                        <th className="text-left px-2 py-1.5 text-muted-foreground/60 font-medium border-b border-border">Field</th>
-                        <th className="text-left px-2 py-1.5 text-muted-foreground/60 font-medium border-b border-border">What to type</th>
+                        <th className="text-left px-2 py-1.5 text-muted-foreground font-medium border-b border-border">Field</th>
+                        <th className="text-left px-2 py-1.5 text-muted-foreground font-medium border-b border-border">What to type</th>
                       </tr></thead>
                       <tbody>
                         <tr className="border-b border-border">
@@ -907,7 +907,7 @@ function CustomDomainWizard({
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-xs font-mono">
-                <thead><tr className="text-muted-foreground/60 font-sans">
+                <thead><tr className="text-muted-foreground font-sans">
                   <th className="text-left pr-3 pb-1">Type</th>
                   <th className="text-left pr-3 pb-1">Name / Host</th>
                   <th className="text-left pb-1">Value / Points to</th>
@@ -918,7 +918,7 @@ function CustomDomainWizard({
                   <td className="text-indigo-700 font-bold">cname.vercel-dns.com</td>
                 </tr></tbody>
               </table>
-              <p className="text-xs text-muted-foreground/60 mt-2">
+              <p className="text-xs text-muted-foreground mt-2">
                 Name / Host = <span className="font-mono font-semibold">{cnameLabel}</span> &nbsp;|&nbsp; Value = <span className="font-mono font-semibold text-indigo-400">cname.vercel-dns.com</span> (always this, for every instructor)
               </p>
             </div>
@@ -927,7 +927,7 @@ function CustomDomainWizard({
           <p className="text-xs text-muted-foreground italic">Enter your domain above to see the DNS record</p>
         )}
 
-        <p className="text-xs text-muted-foreground/60 mt-3">DNS changes can take up to 24 hours to propagate.</p>
+        <p className="text-xs text-muted-foreground mt-3">DNS changes can take up to 24 hours to propagate.</p>
       </div>
 
       <div className="mb-3">

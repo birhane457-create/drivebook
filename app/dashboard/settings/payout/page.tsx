@@ -464,7 +464,7 @@ export default function PayoutSettingsPage() {
                             ].map((step) => (
                               <div key={step.label} className="flex items-center gap-3">
                                 {step.done ? <CheckCircle className="h-4 w-4 text-emerald-400 flex-shrink-0" /> : <div className="h-4 w-4 rounded-full border-2 border-border flex-shrink-0" />}
-                                <span className={`text-sm ${step.done ? 'text-foreground' : 'text-muted-foreground/60'}`}>{step.label}</span>
+                                <span className={`text-sm ${step.done ? 'text-foreground' : 'text-muted-foreground'}`}>{step.label}</span>
                               </div>
                             ))}
                           </div>

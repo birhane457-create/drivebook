@@ -28,7 +28,7 @@ export default function BrandingPage() {
     setMsg(r.ok ? { type: 'ok', text: 'Saved.' } : { type: 'err', text: d.error ?? 'Save failed.' })
   }
 
-  if (loading) return <div className="light text-muted-foreground/60 text-sm">Loading…</div>
+  if (loading) return <div className="light text-muted-foreground text-sm">Loading…</div>
 
   return (
     <div className="light space-y-6 max-w-2xl">
@@ -90,7 +90,7 @@ export default function BrandingPage() {
             <input className="flex-1 bg-transparent px-3 py-2 text-sm text-foreground focus:outline-none"
               value={form.customSlug} onChange={e => setForm(f => ({ ...f, customSlug: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '') }))}
               placeholder="your-business" />
-            <span className="px-3 py-2 text-sm text-muted-foreground/60 border-l border-gray-700 shrink-0">
+            <span className="px-3 py-2 text-sm text-muted-foreground border-l border-gray-700 shrink-0">
               .{process.env.NEXT_PUBLIC_ROOT_DOMAIN ?? 'platform.com'}
             </span>
           </div>
@@ -103,7 +103,7 @@ export default function BrandingPage() {
         <div className="light flex items-center justify-between py-2">
           <div>
             <p className="text-sm text-foreground">Show "Powered by" footer</p>
-            <p className="text-xs text-muted-foreground/60 mt-0.5">Displays the platform credit on your booking page.</p>
+            <p className="text-xs text-muted-foreground mt-0.5">Displays the platform credit on your booking page.</p>
           </div>
           <button
             onClick={() => setForm(f => ({ ...f, showPlatformBranding: !f.showPlatformBranding }))}

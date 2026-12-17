@@ -50,12 +50,12 @@ function SignalBar({ signal }: { signal: Signal }) {
     <div className="space-y-1">
       <div className="flex items-center justify-between">
         <span className="text-xs text-muted-foreground">{signal.label}</span>
-        <span className="text-xs text-muted-foreground/60">{signal.score}/{signal.maxScore}</span>
+        <span className="text-xs text-muted-foreground">{signal.score}/{signal.maxScore}</span>
       </div>
       <div className="h-1.5 bg-secondary rounded-full overflow-hidden">
         <div className={cn('h-full rounded-full transition-all duration-700', barColor)} style={{ width: `${pct}%` }} />
       </div>
-      <p className="text-xs text-muted-foreground/50">{signal.detail}</p>
+      <p className="text-xs text-muted-foreground">{signal.detail}</p>
     </div>
   );
 }
@@ -135,7 +135,7 @@ export default function AdminHealthScore() {
             })}
           </div>
 
-          <p className="text-xs text-muted-foreground/50 mt-2">
+          <p className="text-xs text-muted-foreground mt-2">
             Updated {new Date(data.generatedAt).toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit' })}
           </p>
         </div>
@@ -158,7 +158,7 @@ export default function AdminHealthScore() {
           <div className="grid sm:grid-cols-2 gap-x-6 gap-y-4">
             {data.signals.map(s => <SignalBar key={s.key} signal={s} />)}
           </div>
-          <p className="text-xs text-muted-foreground/50 mt-4">
+          <p className="text-xs text-muted-foreground mt-4">
             Score is calculated from the last 30 days across 6 weighted signals.
           </p>
         </div>

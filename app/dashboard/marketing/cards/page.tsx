@@ -213,7 +213,7 @@ export default function BusinessCardsPage() {
           <button
             onClick={handleDownload}
             disabled={generating}
-            className="w-full flex items-center justify-center gap-2 bg-primary hover:bg-sky-500 disabled:bg-secondary/70 disabled:text-muted-foreground/60 text-foreground font-semibold py-3 rounded-xl transition-all"
+            className="w-full flex items-center justify-center gap-2 bg-primary hover:bg-sky-500 disabled:bg-secondary/70 disabled:text-muted-foreground text-foreground font-semibold py-3 rounded-xl transition-all"
           >
             {generating ? (
               <><RefreshCw className="w-4 h-4 animate-spin" /> Generating PDF…</>
@@ -227,7 +227,7 @@ export default function BusinessCardsPage() {
               {pdfError}
             </div>
           )}
-          <p className="text-[11px] text-muted-foreground/60 text-center -mt-2">
+          <p className="text-[11px] text-muted-foreground text-center -mt-2">
             A4 sheet · 10 cards (2×5) · front page + back page · with crop marks
           </p>
         </div>
@@ -249,7 +249,7 @@ export default function BusinessCardsPage() {
               <Package className="w-4 h-4 text-primary" />
               Request Printed Cards
             </h2>
-            <p className="text-xs text-muted-foreground/60 mb-4">
+            <p className="text-xs text-muted-foreground mb-4">
               We'll print and deliver them to you. Turnaround ~3–5 business days.
             </p>
 

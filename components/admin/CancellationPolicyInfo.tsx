@@ -7,7 +7,7 @@ export default function CancellationPolicyInfo() {
         <span className="text-base">📋</span>
         Platform Cancellation Policy
       </h2>
-      <p className="text-xs text-muted-foreground/60 mb-4">
+      <p className="text-xs text-muted-foreground mb-4">
         DriveBook&apos;s standard policy — applied automatically on all bookings.
       </p>
       <div className="space-y-2.5">
@@ -25,7 +25,7 @@ export default function CancellationPolicyInfo() {
           </div>
         ))}
       </div>
-      <p className="text-xs text-muted-foreground/60 mt-4">
+      <p className="text-xs text-muted-foreground mt-4">
         Students see this under &ldquo;Before You Book&rdquo; on your booking page.
       </p>
     </div>

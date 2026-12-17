@@ -311,7 +311,7 @@ export default function RescheduleModal({
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
                 disabled={loading}
               />
-              <p className="text-xs text-muted-foreground/60 mt-1">
+              <p className="text-xs text-muted-foreground mt-1">
                 Must be at least 24 hours from now
               </p>
             </div>
@@ -329,7 +329,7 @@ export default function RescheduleModal({
                     <span className="ml-2 text-sm text-gray-600">Loading available slots...</span>
                   </div>
                 ) : availableSlots.length === 0 ? (
-                  <p className="text-sm text-muted-foreground/60 py-4 text-center">
+                  <p className="text-sm text-muted-foreground py-4 text-center">
                     No available slots for this date
                   </p>
                 ) : (
@@ -381,7 +381,7 @@ export default function RescheduleModal({
           </form>
 
           {/* Info */}
-          <p className="text-xs text-muted-foreground/60 text-center mt-4">
+          <p className="text-xs text-muted-foreground text-center mt-4">
             A confirmation email will be sent to both you and {instructorName}
           </p>
         </div>

@@ -173,7 +173,7 @@ export default function ServiceAreaPicker({ value, onChange, maxSuburbs }: Props
       {!atMax && (
         <div ref={containerRef} className="relative">
           <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground/60 pointer-events-none" />
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
             <input
               ref={inputRef}
               type="text"
@@ -208,7 +208,7 @@ export default function ServiceAreaPicker({ value, onChange, maxSuburbs }: Props
                   >
                     <Plus className="w-3.5 h-3.5 text-sky-500 shrink-0" />
                     <span className="flex-1 text-foreground">{entry.suburb}</span>
-                    <span className="text-muted-foreground/60 text-xs">{entry.state} {entry.postcode}</span>
+                    <span className="text-muted-foreground text-xs">{entry.state} {entry.postcode}</span>
                     {alreadyAdded && <span className="text-xs text-sky-500">Added</span>}
                   </button>
                 );
@@ -217,7 +217,7 @@ export default function ServiceAreaPicker({ value, onChange, maxSuburbs }: Props
           )}
 
           {open && query.length >= 2 && results.length === 0 && (
-            <div className="absolute z-50 w-full mt-1 bg-card border border-border rounded-xl shadow-2xl px-4 py-3 text-sm text-muted-foreground/60">
+            <div className="absolute z-50 w-full mt-1 bg-card border border-border rounded-xl shadow-2xl px-4 py-3 text-sm text-muted-foreground">
               No suburbs found for &quot;{query}&quot;
             </div>
           )}
@@ -225,7 +225,7 @@ export default function ServiceAreaPicker({ value, onChange, maxSuburbs }: Props
       )}
 
       {value.length === 0 && (
-        <p className="text-xs text-muted-foreground/60">
+        <p className="text-xs text-muted-foreground">
           No suburbs added yet — students will be matched by your km radius until you add suburbs.
         </p>
       )}

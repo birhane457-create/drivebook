@@ -28,14 +28,14 @@ export default function ReceiptD_WalletTopUp({ isDemo }: Props) {
       ]} />
 
       <div>
-        <p className="text-xs text-muted-foreground/60 uppercase tracking-wide mb-2">Wallet Top-Up</p>
+        <p className="text-xs text-muted-foreground uppercase tracking-wide mb-2">Wallet Top-Up</p>
         <LineItems
           lines={[
             { label: 'Credits added', value: '+$200.00', color: 'green', bold: true },
           ]}
           total={{ label: 'Total Charged', value: '$200.00', accentColor: '#1d4ed8' }}
         />
-        <p className="text-xs text-muted-foreground/60 mt-2">Payment method: Visa •••• 4242</p>
+        <p className="text-xs text-muted-foreground mt-2">Payment method: Visa •••• 4242</p>
         <p className="text-xs font-mono text-slate-600 mt-0.5">Ref: pi_3PxDemo00000000004</p>
       </div>
 
@@ -48,7 +48,7 @@ export default function ReceiptD_WalletTopUp({ isDemo }: Props) {
         balanceValue="$450.00 (approx. 5.0 hrs)"
       />
 
-      <p className="text-xs text-muted-foreground/60 text-center">
+      <p className="text-xs text-muted-foreground text-center">
         Credits valid for 12 months from payment date and can be used with any instructor on DriveBook.
       </p>
     </ReceiptShell>

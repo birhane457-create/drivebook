@@ -77,7 +77,7 @@ function EventRow({ event }: { event: TimelineEvent }) {
           <p className="text-xs text-muted-foreground mt-0.5 truncate">{event.detail}</p>
         )}
       </div>
-      <span className="text-xs text-muted-foreground/50 shrink-0 mt-0.5">{relativeTime(event.timestamp)}</span>
+      <span className="text-xs text-muted-foreground shrink-0 mt-0.5">{relativeTime(event.timestamp)}</span>
     </div>
   )
 
@@ -240,7 +240,7 @@ export default function AdminOperationsTimeline() {
                   <EventRow key={event.id} event={event} />
                 ))}
                 {dayEvents.length > 5 && (
-                  <p className="px-4 py-2 text-xs text-muted-foreground/50 text-center">
+                  <p className="px-4 py-2 text-xs text-muted-foreground text-center">
                     +{dayEvents.length - 5} more events
                   </p>
                 )}

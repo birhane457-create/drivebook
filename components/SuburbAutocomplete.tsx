@@ -128,7 +128,7 @@ export default function SuburbAutocomplete({
           onFocus={() => value.length >= 2 && filteredSuburbs.length > 0 && setShowDropdown(true)}
           placeholder={placeholder}
           required={required}
-          className={`w-full pl-11 pr-10 py-3.5 rounded-xl border border-border bg-background text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-violet-500/40 focus:border-violet-500 transition-all ${className}`}
+          className={`w-full pl-11 pr-10 py-3.5 rounded-xl border border-border bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-violet-500/40 focus:border-violet-500 transition-all ${className}`}
         />
         {value && (
           <button

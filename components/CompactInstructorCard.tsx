@@ -112,7 +112,7 @@ export default function CompactInstructorCard({ provider: instructor, onSelect }
         {/* Pricing */}
         <div className="mb-3">
           <div className="bg-blue-50 rounded-lg px-2.5 py-2">
-            <p className="text-xs text-muted-foreground/60">Standard</p>
+            <p className="text-xs text-muted-foreground">Standard</p>
             <p className="text-sm font-bold text-blue-700">${instructor.hourlyRate}/hr</p>
           </div>
         </div>

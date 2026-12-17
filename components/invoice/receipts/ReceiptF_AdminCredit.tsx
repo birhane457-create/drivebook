@@ -28,7 +28,7 @@ export default function ReceiptF_AdminCredit({ isDemo }: Props) {
       ]} />
 
       <div>
-        <p className="text-xs text-muted-foreground/60 uppercase tracking-wide mb-2">Credit Details</p>
+        <p className="text-xs text-muted-foreground uppercase tracking-wide mb-2">Credit Details</p>
         <LineItems
           lines={[
             { label: 'Credits added', value: '+$50.00', color: 'green', bold: true },
@@ -47,7 +47,7 @@ export default function ReceiptF_AdminCredit({ isDemo }: Props) {
         balanceValue="$230.00"
       />
 
-      <p className="text-xs text-muted-foreground/60 text-center">
+      <p className="text-xs text-muted-foreground text-center">
         Credits valid for 12 months from payment date and can be used with any instructor on DriveBook.
       </p>
     </ReceiptShell>

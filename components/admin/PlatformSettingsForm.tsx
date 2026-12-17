@@ -100,7 +100,7 @@ export default function PlatformSettingsForm() {
   }
 
   if (loading || !s) {
-    return <div className="bg-card rounded-xl border border-border p-8 text-center text-muted-foreground/60 text-sm">Loading settings...</div>;
+    return <div className="bg-card rounded-xl border border-border p-8 text-center text-muted-foreground text-sm">Loading settings...</div>;
   }
 
   return (
@@ -129,7 +129,7 @@ export default function PlatformSettingsForm() {
               onChange={e => setBooking({ minAdvanceHours: parseInt(e.target.value) || 0 })}
               className="w-full border border-border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
             />
-            <p className="text-xs text-muted-foreground/60 mt-1">Clients can't book less than this many hours ahead</p>
+            <p className="text-xs text-muted-foreground mt-1">Clients can't book less than this many hours ahead</p>
           </div>
           <div>
             <label className="block text-sm font-medium text-foreground mb-1">
@@ -140,7 +140,7 @@ export default function PlatformSettingsForm() {
               onChange={e => setBooking({ maxAdvanceDays: parseInt(e.target.value) || 1 })}
               className="w-full border border-border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
             />
-            <p className="text-xs text-muted-foreground/60 mt-1">How far ahead a single lesson can be booked</p>
+            <p className="text-xs text-muted-foreground mt-1">How far ahead a single lesson can be booked</p>
           </div>
           <div>
             <label className="block text-sm font-medium text-foreground mb-1">
@@ -168,7 +168,7 @@ export default function PlatformSettingsForm() {
               placeholder="60"
               className="w-full border border-border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
             />
-            <p className="text-xs text-muted-foreground/60 mt-1">
+            <p className="text-xs text-muted-foreground mt-1">
               Platform default for instructors who haven't configured durations. Comma-separated minutes. Default: 60 only.
             </p>
           </div>
@@ -181,7 +181,7 @@ export default function PlatformSettingsForm() {
               onChange={e => setBooking({ serviceAreaGraceKm: parseFloat(e.target.value) || 0 })}
               className="w-full border border-border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
             />
-            <p className="text-xs text-muted-foreground/60 mt-1">
+            <p className="text-xs text-muted-foreground mt-1">
               Permitted extension beyond a provider's configured service radius. Pickups within the grace are allowed and flagged to the instructor; beyond it they are rejected.
             </p>
           </div>
@@ -194,7 +194,7 @@ export default function PlatformSettingsForm() {
           <Bell className="h-5 w-5 text-purple-600" />
           Notification Channels
         </h2>
-        <p className="text-xs text-muted-foreground/60 mb-5 flex items-center gap-1">
+        <p className="text-xs text-muted-foreground mb-5 flex items-center gap-1">
           <Info className="h-3.5 w-3.5" />
           Controls which channels fire for each event. In-app is the bell icon. SMS requires Twilio. Email requires SMTP.
         </p>
@@ -217,7 +217,7 @@ export default function PlatformSettingsForm() {
               <div key={event} className="grid grid-cols-[1fr_auto_auto_auto] gap-x-4 items-center py-3 px-1">
                 <div>
                   <p className="text-sm text-foreground">{label}</p>
-                  <p className="text-xs text-muted-foreground/60">{who}{note ? ` · ${note}` : ''}</p>
+                  <p className="text-xs text-muted-foreground">{who}{note ? ` · ${note}` : ''}</p>
                 </div>
                 {(['inApp', 'email', 'sms'] as const).map(ch => (
                   <div key={ch} className="w-16 flex justify-center">
@@ -244,7 +244,7 @@ export default function PlatformSettingsForm() {
           <Save className="h-4 w-4" />
           {saving ? 'Saving...' : 'Save Settings'}
         </button>
-        <p className="text-xs text-muted-foreground/60">Booking rules apply to new bookings immediately.</p>
+        <p className="text-xs text-muted-foreground">Booking rules apply to new bookings immediately.</p>
       </div>
     </form>
   );

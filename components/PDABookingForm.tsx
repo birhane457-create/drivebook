@@ -128,7 +128,7 @@ export default function PDABookingForm({
           <div className="text-right">
             {config.discountPercent && config.discountPercent > 0 ? (
               <div>
-                <div className="text-sm line-through text-muted-foreground/60">
+                <div className="text-sm line-through text-muted-foreground">
                   ${config.price.toFixed(2)}
                 </div>
                 <div className="text-2xl font-bold text-green-500">

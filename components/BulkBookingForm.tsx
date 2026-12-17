@@ -381,7 +381,7 @@ export default function BulkBookingForm({
 
           <div>
             <h3 className="text-lg font-bold">Choose Your Package</h3>
-            <p className="text-sm text-muted-foreground/60 mt-1">Packages save you money — the more hours, the bigger the discount.</p>
+            <p className="text-sm text-muted-foreground mt-1">Packages save you money — the more hours, the bigger the discount.</p>
           </div>
 
           {/* Duration is selected in the Time Slot step for Book Now — not needed here */}
@@ -393,10 +393,10 @@ export default function BulkBookingForm({
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <Package className="h-6 w-6 text-muted-foreground/60" />
+                <Package className="h-6 w-6 text-muted-foreground" />
                 <div>
                   <p className="font-semibold">Single / Custom</p>
-                  <p className="text-sm text-muted-foreground/60">Choose exact hours — no discount</p>
+                  <p className="text-sm text-muted-foreground">Choose exact hours — no discount</p>
                 </div>
               </div>
               <div className="text-right">
@@ -470,7 +470,7 @@ export default function BulkBookingForm({
                   <span>${testPackageAmount.toFixed(2)}</span>
                 </div>
               )}
-              <div className="flex justify-between text-muted-foreground/60">
+              <div className="flex justify-between text-muted-foreground">
                 <span>DriveBook platform fee (3.6%)</span>
                 <span>${summaryPricing.platformFee.toFixed(2)}</span>
               </div>
@@ -478,7 +478,7 @@ export default function BulkBookingForm({
                 <span>Total</span>
                 <span style={{ color: primary }}>${summaryPricing.total.toFixed(2)}</span>
               </div>
-              <p className="text-center text-muted-foreground/60 text-xs">or 4 x ${summaryPricing.installments.toFixed(2)}</p>
+              <p className="text-center text-muted-foreground text-xs">or 4 x ${summaryPricing.installments.toFixed(2)}</p>
             </div>
           </div>
 
@@ -491,7 +491,7 @@ export default function BulkBookingForm({
         <div className="space-y-4">
           <div>
             <h3 className="text-lg font-bold">Your Pickup Address</h3>
-            <p className="text-sm text-muted-foreground/60 mt-1">
+            <p className="text-sm text-muted-foreground mt-1">
               Enter your full pickup address. We&apos;ll check if {instructorName} services your area.
             </p>
           </div>
@@ -612,7 +612,7 @@ export default function BulkBookingForm({
               {isPackage ? 'Schedule Your First Lesson' : 'Choose Your Lesson Time'}
             </h3>
             {isPackage && (
-              <p className="text-sm text-muted-foreground/60 mt-1">
+              <p className="text-sm text-muted-foreground mt-1">
                 Pick the date and time for your first lesson. You&apos;ll schedule the remaining{' '}
                 {hours - 1} lesson{hours - 1 > 1 ? 's' : ''} after payment.
               </p>
@@ -757,7 +757,7 @@ export default function BulkBookingForm({
               placeholder="john@example.com"
             />
             {fieldErrors.email && <p className="text-xs text-red-600 mt-1">{fieldErrors.email}</p>}
-            {emailStatus === 'checking' && <p className="text-xs text-muted-foreground/60 mt-1">Checking email...</p>}
+            {emailStatus === 'checking' && <p className="text-xs text-muted-foreground mt-1">Checking email...</p>}
             {emailStatus === 'exists' && (
               <div className="mt-2 p-3 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-900">
                 <p className="font-semibold mb-2">⚠️ An account already exists for this email.</p>
@@ -817,7 +817,7 @@ export default function BulkBookingForm({
               />
             )}
             {fieldErrors.address && <p className="text-xs text-red-600 mt-1">{fieldErrors.address}</p>}
-            {!hasServiceAreaData && <p className="text-xs text-muted-foreground/60 mt-1">Where should {instructorName} pick you up?</p>}
+            {!hasServiceAreaData && <p className="text-xs text-muted-foreground mt-1">Where should {instructorName} pick you up?</p>}
           </div>
 
           {emailStatus !== 'exists' && (
@@ -901,14 +901,14 @@ export default function BulkBookingForm({
               </div>
               <div>
                 <p className="font-bold text-gray-900">{instructorName}</p>
-                <p className="text-xs text-muted-foreground/60">Driving Instructor</p>
+                <p className="text-xs text-muted-foreground">Driving Instructor</p>
               </div>
             </div>
 
             <div className="border-t pt-3 space-y-2 text-sm">
               {selectedSlot?.time ? (
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground/60">Date &amp; Time</span>
+                  <span className="text-muted-foreground">Date &amp; Time</span>
                   <span className="font-semibold text-gray-900 text-right">
                     {new Date(selectedSlot.date + 'T00:00:00').toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' })}
                     {' · '}
@@ -925,23 +925,23 @@ export default function BulkBookingForm({
                 </div>
               ) : (
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground/60">First Lesson</span>
+                  <span className="text-muted-foreground">First Lesson</span>
                   <span className="font-medium text-green-700">Schedule from dashboard after payment</span>
                 </div>
               )}
               <div className="flex justify-between">
-                <span className="text-muted-foreground/60">Duration</span>
+                <span className="text-muted-foreground">Duration</span>
                 <span className="font-medium text-gray-900">
                   {(() => { const h = Math.floor(selectedDuration / 60); const m = selectedDuration % 60; return m === 0 ? (h === 1 ? '1 hr' : `${h} hrs`) : `${h}h ${m}m`; })()}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-muted-foreground/60">Package</span>
+                <span className="text-muted-foreground">Package</span>
                 <span className="font-medium text-gray-900">{hours} hours</span>
               </div>
               {formData.address && (
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground/60">Pickup</span>
+                  <span className="text-muted-foreground">Pickup</span>
                   <span className="font-medium text-gray-900 text-right max-w-[55%]">{formData.address}</span>
                 </div>
               )}
@@ -963,7 +963,7 @@ export default function BulkBookingForm({
                   {includeTestPackage ? 'Remove PDA pack' : 'Add PDA pack'}
                 </button>
               </div>
-              <div className="flex justify-between text-muted-foreground/60">
+              <div className="flex justify-between text-muted-foreground">
                 <span>{hours} hrs × ${hourlyRate}/hr</span>
                 <span>${summaryPricing.subtotal.toFixed(2)}</span>
               </div>
@@ -974,12 +974,12 @@ export default function BulkBookingForm({
                 </div>
               )}
               {includeTestPackage && summaryPricing.testPackage > 0 && (
-                <div className="flex justify-between text-muted-foreground/60">
+                <div className="flex justify-between text-muted-foreground">
                   <span>Test Package</span>
                   <span>+${summaryPricing.testPackage.toFixed(2)}</span>
                 </div>
               )}
-              <div className="flex justify-between text-muted-foreground/60">
+              <div className="flex justify-between text-muted-foreground">
                 <span>DriveBook platform fee (3.6%)</span>
                 <span>+${summaryPricing.platformFee.toFixed(2)}</span>
               </div>
@@ -990,7 +990,7 @@ export default function BulkBookingForm({
             </div>
           </div>
 
-          <p className="text-xs text-muted-foreground/60 text-center">
+          <p className="text-xs text-muted-foreground text-center">
             Secure payment via Stripe.{' '}
             {bookingType === 'now'
               ? 'Remaining lessons scheduled after payment.'

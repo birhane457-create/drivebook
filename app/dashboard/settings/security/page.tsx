@@ -226,7 +226,7 @@ export default function SecurityPage() {
               </button>
             )}
             {!biometricEnabled && (
-              <span className="text-xs text-muted-foreground/50 italic">
+              <span className="text-xs text-muted-foreground italic">
                 Log out and back in to enable
               </span>
             )}
@@ -249,13 +249,13 @@ export default function SecurityPage() {
                   </span>
                 )}
               </h2>
-              <p className="text-xs text-muted-foreground/60 mt-0.5">
+              <p className="text-xs text-muted-foreground mt-0.5">
                 Browsers that have signed in to your account
               </p>
             </div>
             <button
               onClick={loadDevices}
-              className="text-muted-foreground/60 hover:text-foreground transition-colors"
+              className="text-muted-foreground hover:text-foreground transition-colors"
               title="Refresh"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
@@ -264,11 +264,11 @@ export default function SecurityPage() {
 
           {/* Device list */}
           {loading ? (
-            <div className="px-5 py-8 text-center text-muted-foreground/60 text-sm">
+            <div className="px-5 py-8 text-center text-muted-foreground text-sm">
               Loading devices…
             </div>
           ) : devices.length === 0 ? (
-            <div className="px-5 py-8 text-center text-muted-foreground/60 text-sm">
+            <div className="px-5 py-8 text-center text-muted-foreground text-sm">
               No recognised devices yet. This list appears after your first sign-in with device tracking active.
             </div>
           ) : (
@@ -288,7 +288,7 @@ export default function SecurityPage() {
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-muted-foreground/60 mt-0.5">
+                    <p className="text-xs text-muted-foreground mt-0.5">
                       Last seen {relativeTime(device.lastUsedAt)}
                     </p>
                   </div>
@@ -356,12 +356,12 @@ export default function SecurityPage() {
       {!migrationPending && (
         <div className="text-xs text-muted-foreground leading-relaxed space-y-1.5">
           <p>
-            <strong className="text-muted-foreground/60">What does "recognised" mean?</strong>{' '}
+            <strong className="text-muted-foreground">What does "recognised" mean?</strong>{' '}
             A recognised device is a browser that has previously signed in to your account.
             It does not mean the browser currently has an active session.
           </p>
           <p>
-            <strong className="text-muted-foreground/60">What happens when you remove a device?</strong>{' '}
+            <strong className="text-muted-foreground">What happens when you remove a device?</strong>{' '}
             The browser is removed from your recognised list. If it signs in again, it will be
             treated as a new device and you will receive a security notification email.
             Removing a device does not immediately end an existing session — if the browser

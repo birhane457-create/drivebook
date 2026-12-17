@@ -77,7 +77,7 @@ export default function TermsTOC() {
                 className={`block text-sm py-1 px-2 rounded transition-colors ${
                   active === id
                     ? 'text-purple-600 bg-purple-50 font-medium'
-                    : 'text-muted-foreground/60 hover:text-gray-900 hover:bg-gray-50'
+                    : 'text-muted-foreground hover:text-gray-900 hover:bg-gray-50'
                 }`}
               >
                 {label}

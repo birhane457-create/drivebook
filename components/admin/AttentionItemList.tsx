@@ -26,7 +26,7 @@ export default function AttentionItemList({
 }: AttentionItemListProps) {
   if (items.length === 0) {
     return emptyMessage ? (
-      <p className="text-sm text-muted-foreground/60 text-center py-4">{emptyMessage}</p>
+      <p className="text-sm text-muted-foreground text-center py-4">{emptyMessage}</p>
     ) : null
   }
 

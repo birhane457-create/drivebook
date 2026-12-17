@@ -249,7 +249,7 @@ export default function ClientsPage() {
       {/* Search + sort bar */}
       <div className="bg-card rounded-xl border border-border p-3 flex items-center gap-2">
         <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground/60" />
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <input
             type="text"
             placeholder={`Search ${customers.toLowerCase()} by name, phone, or email…`}
@@ -365,7 +365,7 @@ export default function ClientsPage() {
                         </>
                       )}
                       {!isEditing && (
-                        <div className="h-8 w-8 flex items-center justify-center text-muted-foreground/40">
+                        <div className="h-8 w-8 flex items-center justify-center text-muted-foreground">
                           {isExpanded
                             ? <ChevronUp className="h-4 w-4" />
                             : <ChevronDown className="h-4 w-4" />}
@@ -433,11 +433,11 @@ export default function ClientsPage() {
                       ) : (
                         <div className="space-y-2 text-sm">
                           <div className="flex items-center gap-2 text-foreground">
-                            <Mail className="h-3.5 w-3.5 text-muted-foreground/60" />{display.email}
+                            <Mail className="h-3.5 w-3.5 text-muted-foreground" />{display.email}
                           </div>
                           {display.addressText && (
                             <div className="flex items-start gap-2 text-foreground">
-                              <MapPin className="h-3.5 w-3.5 text-muted-foreground/60 mt-0.5 shrink-0" />{display.addressText}
+                              <MapPin className="h-3.5 w-3.5 text-muted-foreground mt-0.5 shrink-0" />{display.addressText}
                             </div>
                           )}
                           {display.notes && (
@@ -445,12 +445,12 @@ export default function ClientsPage() {
                               {display.notes}
                             </p>
                           )}
-                          <p className="text-xs text-muted-foreground/50 pt-1 border-t border-border">
+                          <p className="text-xs text-muted-foreground pt-1 border-t border-border">
                             Added {new Date(display.createdAt).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' })}
                           </p>
                           {!client.userId && (
                             <div className="flex items-start gap-2 bg-secondary border border-border rounded-lg p-3 text-xs text-muted-foreground">
-                              <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0 text-muted-foreground/60" />
+                              <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0 text-muted-foreground" />
                               This {customer.toLowerCase()} hasn't registered yet. You can still book for them — they'll receive an email to create an account.
                             </div>
                           )}
