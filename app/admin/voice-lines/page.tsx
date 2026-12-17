@@ -14,6 +14,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Search as SearchIcon,
+  MoreVertical,
 } from 'lucide-react'
 
 interface TwilioNumber {
@@ -83,6 +84,8 @@ export default function VoiceLinesAdminPage() {
   const [addForm, setAddForm] = useState({ sid: '', phoneNumber: '', friendlyName: '', areaCode: '', notes: '' })
   const [assignForm, setAssignForm] = useState<{ numberId: string; providerId: string } | null>(null)
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
+  // Row-actions kebab menu — one open menu per table, keeps the row compact.
+  const [menuRowId, setMenuRowId] = useState<string | null>(null)
 
   // Purchase flow state
   const [showPurchase, setShowPurchase] = useState(false)
@@ -494,8 +497,31 @@ export default function VoiceLinesAdminPage() {
                       </span>
                     )}
                   </td>
-                  <td className="px-4 py-3">
-                    <div className="flex flex-wrap items-center justify-end gap-2">
+                  <td className="px-4 py-3 text-right">
+                    <div className="relative inline-block text-left">
+                      <button
+                        onClick={() => setMenuRowId(prev => prev === num.id ? null : num.id)}
+                        className="rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:text-foreground hover:bg-secondary"
+                        title="Row actions"
+                        aria-haspopup="menu"
+                        aria-expanded={menuRowId === num.id}
+                      >
+                        <MoreVertical className="h-4 w-4" />
+                      </button>
+                      {menuRowId === num.id && (
+                        <div
+                          className="absolute right-0 z-30 mt-1 w-80 rounded-lg border border-border bg-card p-3 shadow-xl space-y-2 text-left"
+                          role="menu"
+                          onClick={(e) => {
+                            // Any button inside the menu performs (or cancels) an
+                            // action and dismisses the menu; typing in the assign
+                            // picker must keep it open, and the Assign trigger is
+                            // marked to persist so its picker remains reachable.
+                            const btn = (e.target as HTMLElement).closest('button')
+                            if (btn && !btn.hasAttribute('data-keep-menu')) setMenuRowId(null)
+                          }}
+                        >
+                    <div className="flex flex-col items-stretch gap-2">
                       {num.status === 'AVAILABLE' && !num.isQuarantined && (
                         <>
                           {assignForm?.numberId === num.id ? (
@@ -532,6 +558,7 @@ export default function VoiceLinesAdminPage() {
                             </div>
                           ) : (
                             <button
+                              data-keep-menu
                               onClick={() => { setAssignForm({ numberId: num.id, providerId: '' }); setProviderQuery(''); setProviderOptions([]) }}
                               className="flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-secondary"
                             >
@@ -616,6 +643,9 @@ export default function VoiceLinesAdminPage() {
                       >
                         <ShieldCheck className="h-3 w-3" /> Verify routing
                       </button>
+                        </div>
+                        </div>
+                      )}
                     </div>
                   </td>
                 </tr>
