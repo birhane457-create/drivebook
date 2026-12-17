@@ -408,6 +408,30 @@
   .card-surface-interactive .card-surface-interactive {
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   }
+
+  /* -- Snappy nav and interactive UI hover (dark mode only) -------------------
+     Nav items and interactive UI use the same bright accent glow as booking
+     rows for consistent, snappy 100ms hover feedback across the dashboard.
+  ---------------------------------------------------------------------------- */
+  .dark [class*="hover:bg-secondary"]:hover {
+    background-color: hsl(var(--accent) / 0.12) !important;
+    transition-property: background-color, color !important;
+    transition-duration: 0.1s !important;
+    transition-timing-function: ease !important;
+  }
+
+  .dark [class*="hover:bg-accent"]:hover {
+    background-color: hsl(var(--accent) / 0.12) !important;
+    transition-property: background-color, color !important;
+    transition-duration: 0.1s !important;
+    transition-timing-function: ease !important;
+  }
+
+  .dark [class*="hover:text-foreground"]:hover {
+    transition-property: color !important;
+    transition-duration: 0.1s !important;
+    transition-timing-function: ease !important;
+  }
 }
 
 /* -- Provider dashboard depth treatment (dark mode only) --------------------
