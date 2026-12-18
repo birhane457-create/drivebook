@@ -30,6 +30,7 @@ describe.skipIf(process.env.VITEST_SKIP_DB === '1')('concurrent duplicate tradie
   it('yields exactly one created account with no partial rows', async () => {
     const [a, b] = await Promise.all([tradieRegister(request()), tradieRegister(request())])
     const statuses = [a.status, b.status].sort()
+    // Exact race contract: one success, one mapped duplicate 400 — never 500.
     expect(statuses).toEqual([201, 400])
 
     const users = await prisma.user.findMany({ where: { email: EMAIL }, select: { id: true, providerId: true, role: true } })
@@ -44,11 +45,13 @@ describe.skipIf(process.env.VITEST_SKIP_DB === '1')('concurrent duplicate tradie
     expect(providers[0].paymentMode).toBe('PLATFORM')
     expect(providers[0].industry).toBe('electrician')
 
+    // Exactly one trial subscription — no catch-suppression; a query failure
+    // must fail the suite, and zero subscriptions must fail it too.
     const subscriptions = await prisma.subscription.findMany({
       where: { providerId: providers[0].id },
       select: { id: true },
-    }).catch(() => [])
-    expect(subscriptions.length).toBeLessThanOrEqual(1)
+    })
+    expect(subscriptions.length).toBe(1)
 
     // Cleanup.
     await prisma.provider.delete({ where: { id: providers[0].id } }).catch(() => {})

@@ -3,6 +3,10 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Wrench, Zap, Sparkles, Calculator } from 'lucide-react'
+import {
+  resolveInitialIndustry,
+  buildTradieSubmission,
+} from '@/lib/registration/tradies-form'
 
 const INDUSTRIES = [
   { id: 'plumber', name: 'Plumbing', icon: Wrench },
@@ -18,7 +22,17 @@ const STRUCTURES = [
 
 export default function TradieRegisterForm({ saasTermsPublished }: { saasTermsPublished: boolean }) {
   const router = useRouter()
-  const [industry, setIndustry] = useState<string>('plumber')
+  // Industry state initialises from the validated ?industry= parameter (landing
+  // CTAs), and every subsequent card click updates the SAME state used at
+  // submission — the preselection bug where beauty/tax CTAs submitted plumber
+  // is structurally impossible now.
+  const [industry, setIndustry] = useState<string>(() =>
+    resolveInitialIndustry(
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('industry')
+        : null
+    )
+  )
   const [structure, setStructure] = useState<string>('SOLE_TRADER')
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
@@ -28,10 +42,6 @@ export default function TradieRegisterForm({ saasTermsPublished }: { saasTermsPu
   const [saasTermsAccepted, setSaasTermsAccepted] = useState(false)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
-
-  const preselected = typeof window !== 'undefined'
-    ? new URLSearchParams(window.location.search).get('industry')
-    : null
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -49,18 +59,17 @@ export default function TradieRegisterForm({ saasTermsPublished }: { saasTermsPu
       const response = await fetch('/api/register/tradies', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        body: JSON.stringify(buildTradieSubmission({
+          industry,
+          structure,
           name,
           email,
-          password,
           phone,
-          businessType: industry,
-          organisationType: structure,
-          privacyAccepted: true as const,
-          ...(saasTermsPublished && saasTermsAccepted
-            ? { saasTermsAccepted: true as const }
-            : {}),
-        }),
+          password,
+          privacyAccepted,
+          saasTermsAccepted,
+          saasTermsPublished,
+        })),
       })
       if (response.ok) {
         router.push('/login?registered=1')
@@ -75,7 +84,7 @@ export default function TradieRegisterForm({ saasTermsPublished }: { saasTermsPu
     }
   }
 
-  const activeIndustry = INDUSTRIES.find(i => i.id === (preselected ?? industry)) ?? INDUSTRIES[0]
+  const activeIndustry = INDUSTRIES.find(i => i.id === industry) ?? INDUSTRIES[0]
 
   return (
     <form onSubmit={handleSubmit} className="rounded-2xl border border-gray-200 bg-white p-6 space-y-5 shadow-sm">
@@ -83,7 +92,7 @@ export default function TradieRegisterForm({ saasTermsPublished }: { saasTermsPu
         <legend className="text-sm font-semibold text-gray-900 mb-2">Your industry</legend>
         <div className="grid grid-cols-2 gap-2">
           {INDUSTRIES.map(i => {
-            const selected = (preselected ?? industry) === i.id
+            const selected = industry === i.id
             return (
               <button
                 type="button"

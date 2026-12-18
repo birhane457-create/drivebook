@@ -86,29 +86,29 @@ describe.skipIf(process.env.VITEST_SKIP_DB === '1')('marketplace route wrapper p
   })
 
   it('keeps the 201 response contract for a valid marketplace registration', async () => {
-    const res = await marketplaceRegister(request(payload({ email: `${PREFIX}ok@example.com` })))
-    if (res.status === 201) {
-      const body = await res.json()
-      expect(body.status).toBe('pending_approval')
-      expect(body.redirectTo).toBe('/login')
-      expect(body.commercialAgreementType).toBe('MARKETPLACE_TERMS')
-      expect(body.userId).toBeTruthy()
-      const { prisma } = await import('@/lib/prisma')
-      const provider = await prisma.provider.findUnique({
-        where: { id: body.providerId },
-        select: { businessModel: true, paymentMode: true },
-      })
-      expect(provider?.businessModel).toBe('MARKETPLACE')
-      expect(provider?.paymentMode).toBe('PLATFORM')
-      await prisma.user.delete({ where: { id: body.userId } }).catch(async () => {
-        await prisma.provider.delete({ where: { id: body.providerId } }).catch(() => {})
-        const user = await prisma.user.findUnique({ where: { id: body.userId } })
-        if (user) await prisma.user.delete({ where: { id: user.id } })
-      })
-    } else {
-      // Rate-limit or duplicate collisions must still be 4xx — never 5xx.
-      expect(res.status).toBeGreaterThanOrEqual(400)
-      expect(res.status).toBeLessThan(500)
-    }
+    const email = `${PREFIX}strict-ok@example.com`
+    const res = await marketplaceRegister(request(payload({
+      email,
+      businessModel: 'MARKETPLACE',
+    })))
+    // Strict success assertion: a broken registration route must FAIL this
+    // suite, not pass via any-4xx leniency.
+    expect(res.status).toBe(201)
+    const body = await res.json()
+    expect(body.status).toBe('pending_approval')
+    expect(body.redirectTo).toBe('/login')
+    expect(body.commercialAgreementType).toBe('MARKETPLACE_TERMS')
+    expect(body.userId).toBeTruthy()
+    const { prisma } = await import('@/lib/prisma')
+    const provider = await prisma.provider.findUnique({
+      where: { id: body.providerId },
+      select: { id: true, businessModel: true, paymentMode: true, commercialAgreementStatus: true },
+    })
+    expect(provider?.businessModel).toBe('MARKETPLACE')
+    expect(provider?.paymentMode).toBe('PLATFORM')
+    expect(provider?.commercialAgreementStatus).toBe('ACCEPTED')
+    // Deterministic cleanup: provider first (FK), then user.
+    await prisma.provider.delete({ where: { id: provider!.id } }).catch(() => {})
+    await prisma.user.delete({ where: { id: body.userId } }).catch(() => {})
   })
 })

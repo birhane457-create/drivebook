@@ -45,6 +45,23 @@ export type RegistrationOutcome =
   | { ok: true; status: 201; body: Record<string, unknown> }
   | { ok: false; status: 400; code?: string; body: Record<string, unknown> }
 
+/**
+ * Concurrent-duplicate race translator. The pre-write duplicate check cannot
+ * guarantee uniqueness under parallel submissions; the database unique
+ * constraint is the final authority. A Prisma unique-constraint failure on the
+ * registration transaction maps to the SAME duplicate 400 outcome the
+ * pre-write check produces, so the losing concurrent request never surfaces as
+ * a 500 — the accepted race contract is exactly one 201 and one duplicate 400.
+ */
+function isDuplicateEmailRace(error: unknown): boolean {
+  const e = error as { code?: string; message?: string; meta?: { target?: string[] } }
+  if (!e) return false
+  if (e.code === 'P2002') return true
+  if (e.message && /unique constraint/i.test(e.message)) return true
+  const target = e.meta?.target
+  return Array.isArray(target) && target.some((t) => String(t).toLowerCase().includes('email'))
+}
+
 export async function performRegistration(
   data: RegistrationPayload,
   opts: PerformRegistrationOptions = {}
@@ -101,7 +118,9 @@ export async function performRegistration(
     userTermsVersion,
   } = derived
 
-  const result = await prisma.$transaction(async (tx) => {
+  let result: { user: any; provider: any }
+  try {
+    result = await prisma.$transaction(async (tx) => {
     const user = await tx.user.create({
       data: {
         email: normalizedEmail,
@@ -159,7 +178,13 @@ export async function performRegistration(
     })
 
     return { user, provider }
-  }, { timeout: 30000 })
+    }, { timeout: 30000 })
+  } catch (raceError) {
+    if (isDuplicateEmailRace(raceError)) {
+      return { ok: false, status: 400, body: { error: 'Email already registered' } }
+    }
+    throw raceError
+  }
 
   const { user, provider } = result
 

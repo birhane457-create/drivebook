@@ -34,11 +34,11 @@ One Next.js application, one Prisma database, one authentication infrastructure,
 | unsupported label (incl. nested) | GET/HEAD | any | rewrite → `/unsupported-host` (status-owning 404 route, `no-store`, `noindex`) |
 | unsupported label | other | any | direct 404 — no rewrite, no downstream execution |
 
-The tradie host is never an alternate API host: non-GET requests die at the edge. Static assets are served through the pre-existing matcher exclusions plus the exact allow-list above — no broad public-path bypass weakens auth, custom-domain or maintenance controls.
+The tradie host is never an alternate API host: non-GET requests die at the edge. Static-asset coverage is deliberate: the middleware matcher is widened to also match Next chunk/image paths and public asset extensions, so unsupported `.au` labels return the deterministic 404 even for images (e.g. `/og-image.png`) and `www` asset requests still 308 to the bare root. The marketplace root passes assets through unchanged, and verified custom domains keep serving their assets through an explicit asset-skip branch — no broad public-path bypass weakens auth, custom-domain or maintenance controls.
 
 ## Request-header sanitisation
 
-The spoofed `x-custom-domain` request-header strip (WLA-017) now runs for EVERY host immediately after the maintenance gate, before the tradie and custom-domain branches. Hoisting it tightens behaviour only: no downstream consumer reads that request header on any path (tenant resolution uses `Host`). Tests assert the strip ordering for both first-party roots and that a forged header cannot reach `/tradie-home`.
+The spoofed `x-custom-domain` request-header strip (WLA-017) runs for EVERY host immediately after the maintenance gate and CONTINUES the middleware decision tree — removal never terminates processing. Tradie routing, custom-domain rewriting, marketplace slug extraction and edge auth all still execute when the forged header is present, and the cleaned header set is forwarded on every next()/rewrite() response. Middleware-execution tests assert this against the real middleware function for the tradie root, a marketplace protected path, a marketplace slug host and a verified custom domain.
 
 Host authority: classification and routing read the request `Host` header only. `X-Forwarded-Host` is never consulted, so forged values cannot change classification or routing.
 
@@ -67,12 +67,12 @@ Privacy consent (`privacyAccepted`, server `PRIVACY_POLICY_VERSION`) is recorded
 
 ### Post-registration SaaS acceptance
 
-No public acceptance endpoint exists today. The provider dashboard renders an informational PENDING banner for SaaS providers. `lib/registration/accept-saas-terms.ts` provides the server-side primitive `recordSaasTermsAcceptance(providerId)`: it refuses while terms are unpublished or versionless, always records the SERVER version, is idempotent for same-version ACCEPTED providers, and touches only the agreement columns — activation, subscription and access controls are unaffected, so PENDING can never be mistaken for acceptance. Wiring this primitive to an authenticated dashboard acceptance UI is deliberate future work.
+The authenticated later-acceptance flow is `POST /api/instructor/saas-terms`. Ownership is structural: the route reads no provider identifier from the request — the acting provider derives solely from the authenticated session, so a caller can only accept for their own account. Marketplace providers are refused with 403 `NOT_SAAS`, leaving Instructor-Terms acceptance untouched; unauthenticated callers receive 401. The underlying primitive `recordSaasTermsAcceptance(providerId)` refuses while terms are unpublished (409 `TERMS_NOT_PUBLISHED`) or versionless (503), always records the SERVER version, is idempotent for same-version ACCEPTED providers, and writes only the agreement columns — activation, subscription and access controls are unaffected, so PENDING can never be mistaken for acceptance. The acceptance journey (PENDING provider → publication flip → server-version ACCEPTED, plus 401/403 refusals) is covered by `__tests__/integration/registration/saas-terms-acceptance.test.ts`.
 
 ## Landing, SEO and structured data
 
 - `/tradie-home` renders the tradie landing (`components/tradies/*`): four register CTAs; Builder, Handyman and Cleaner are labelled Coming soon with waitlist links to `/contact` — never industry substitution. The contact page does not read query parameters, so waitlist context lives in visible link copy.
-- Structured data on the tradie host is `Organization` + `SoftwareApplication` only. `LocalBusiness` is omitted — the page markets software, not a physical local business. Marketplace Organization/WebSite JSON-LD, RSS link and ads scripts remain on the marketplace host only; both first-party roots render platform scripts.
+- Structured data on the tradie host is `Organization` + `SoftwareApplication` only. `LocalBusiness` is omitted — the page markets software, not a physical local business. Marketplace Organization/WebSite/OfferCatalog JSON-LD and the RSS link remain marketplace-only. Platform scripts — including the shared Google Ads conversion tag — intentionally render on BOTH first-party roots so tradie landing conversions are tracked; per-domain Ads configuration remains a deployment-time decision.
 - Canonical/OG/JSON-LD bases resolve per host (`app/layout.tsx`): marketplace keeps the `NEXTAUTH_URL` base byte-for-byte; the tradie root is self-canonical on its origin.
 - Sitemaps and robots are host-aware (`app/sitemap.ts`, `app/robots.ts`): the tradie host emits a minimal one-URL sitemap and its own robots sitemap pointer; the marketplace host keeps the full existing output.
 
@@ -95,3 +95,7 @@ Rollback: revert the branch's commits, redeploy, optionally detach the Vercel do
 Sources: `lib/utils/host-classification.ts`, `lib/utils/tradie-routing.ts`, `middleware.ts`, `app/layout.tsx`, `app/sitemap.ts`, `app/robots.ts`, `app/tradie-home/page.tsx`, `app/unsupported-host/route.ts`, `app/register/tradies/page.tsx`, `app/api/register/route.ts`, `app/api/register/tradies/route.ts`, `lib/registration/schema.ts`, `lib/registration/rate-limit.ts`, `lib/registration/perform-registration.ts`, `lib/registration/accept-saas-terms.ts`, `components/tradies/*`, `.env.example`.
 
 Tests: `__tests__/unit/host-classification.tradie.test.ts`, `__tests__/unit/middleware-tradie-routing.test.ts`, `__tests__/integration/registration/{tradies-endpoint,marketplace-parity,concurrent-duplicate,rate-limit-shared-bucket}.test.ts`, `__tests__/integration/security/tradie-host-header.test.ts`.
+
+## Isolated test-database alignment procedure
+
+Database-backed registration suites run against the local isolated test database after two additive steps: `npx prisma migrate deploy` for tracked migrations, then `scripts/test-db-drift-alignment.sql` via `prisma db execute`. The alignment file carries schema columns that exist in production and in `prisma/schema.prisma` but were created historically outside tracked migrations (`User.ownershipOtp*`, `Provider.minAdvanceHours`); without them the generated client's User/Provider selects fail with P2022 before any registration logic executes. The file is additive-only and is NEVER executed against production.

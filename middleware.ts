@@ -4,27 +4,54 @@ import { getToken } from 'next-auth/jwt'
 import { isOwnDomain, normalizeHostname, isLocalhost, isVercelDomain, extractSubdomain, isTradieDomainFamily } from '@/lib/utils/host-classification'
 import { decideTradieRouting, marketplaceCanonicalOrigin, tradieCanonicalOrigin } from '@/lib/utils/tradie-routing'
 
-// Common request-header sanitisation (WLA-017) applied to EVERY host before any
-// host-family branch. A client-supplied x-custom-domain header must never reach
-// any downstream route — marketplace pages, the tradie landing rewrite, and the
-// custom-domain renderer alike. Hoisting this earlier than the previous
-// own-domain-only placement only tightens behaviour: no downstream consumer ever
-// read that request header on the custom-domain path (tenant resolution uses
-// the Host header), and the parity/security tests assert the strip for both
-// own-domain families.
-function stripSpoofedCustomDomainHeader(req: NextRequest): NextResponse | null {
+/**
+ * Request-header sanitisation (WLA-017) — CONTINUE-THROUGH, never terminal.
+ *
+ * A client-supplied x-custom-domain header must never reach any downstream
+ * route, but removing it must NOT end middleware processing: returning early
+ * here would let a forged header bypass tradie routing, custom-domain
+ * rewriting, marketplace slug extraction and the edge-auth checks. The
+ * sanitizer therefore returns the cleaned header set (or the original headers
+ * when nothing needs stripping) and every subsequent next()/rewrite() response
+ * is built with those forwarded request headers, preserving the full decision
+ * tree for all hosts.
+ */
+function forwardedHeadersWithoutSpoofedCustomDomain(req: NextRequest): Headers {
   if (req.headers.get('x-custom-domain')) {
     const cleaned = new Headers(req.headers)
     cleaned.delete('x-custom-domain')
-    return NextResponse.next({ request: { headers: cleaned } })
+    return cleaned
   }
-  return null
+  return req.headers
+}
+
+/**
+ * Static/public asset shapes that are deliberately re-included in the
+ * middleware matcher so host-family routing can cover them (unsupported .au
+ * labels must 404 even for images, and www/.au asset requests must still
+ * redirect). The marketplace root serves them unchanged, custom verified
+ * domains keep serving their assets via the asset skip below, and the bare
+ * tradie root passes its allow-listed artefacts through.
+ */
+const ASSET_PATH_RE = /\.(?:svg|png|jpe?g|gif|webp|ico)$/
+
+function isStaticAssetPath(pathname: string): boolean {
+  return (
+    pathname.startsWith('/_next/') ||
+    pathname.startsWith('/static/') ||
+    pathname.startsWith('/favicon') ||
+    pathname.startsWith('/manifest') ||
+    pathname.startsWith('/og-image') ||
+    pathname.startsWith('/logo') ||
+    ASSET_PATH_RE.test(pathname)
+  )
 }
 
 // Main middleware function
 export async function middleware(req: NextRequest) {
   const hostname = normalizeHostname(req.headers.get('host') || '')
   const url = req.nextUrl.clone()
+  const forwardedHeaders = forwardedHeadersWithoutSpoofedCustomDomain(req)
 
   // ─── MAINTENANCE MODE ──────────────────────────────────────────────────────
   const maintenanceMode = process.env.MAINTENANCE_MODE === 'true'
@@ -45,26 +72,22 @@ export async function middleware(req: NextRequest) {
     }
   }
 
-  // ─── COMMON SPOOFED-HEADER STRIP (all hosts) ───────────────────────────────
-  const stripped = stripSpoofedCustomDomainHeader(req)
-  if (stripped) return stripped
-
   // ─── TRADIE HOST FAMILY (drivebook.au) ─────────────────────────────────────
-  // Marketing-only host. Routing is method-aware (see lib/utils/tradie-routing):
-  // GET/HEAD non-landing paths 308-redirect to the canonical marketplace origin;
-  // non-GET requests are never forwarded — they receive 405 (landing path) or a
-  // direct 404 (everything else). Unknown .au labels — including nested labels —
-  // are the deterministic 404 family: no slug extraction, no tenant lookup, no
-  // auth or registration execution, no cached-success responses.
+  // Marketing-only host; method-aware decisions only (see lib/utils/tradie-routing).
+  // Non-GET requests are never forwarded — 405 on the landing path, direct 404
+  // everywhere else. Unsupported labels (including nested labels and asset
+  // paths, which the matcher now routes here) resolve to the deterministic 404
+  // family with no slug extraction, tenant lookup, auth or registration
+  // execution and no cacheable success responses.
   if (isTradieDomainFamily(hostname)) {
     const decision = decideTradieRouting(hostname, req.method, url.pathname)
     switch (decision?.kind) {
       case 'landing-rewrite': {
         url.pathname = '/tradie-home'
-        return NextResponse.rewrite(url)
+        return NextResponse.rewrite(url, { request: { headers: forwardedHeaders } })
       }
       case 'next': {
-        return NextResponse.next()
+        return NextResponse.next({ request: { headers: forwardedHeaders } })
       }
       case 'redirect-canonical': {
         const target = new URL(url.pathname + url.search, marketplaceCanonicalOrigin())
@@ -75,11 +98,10 @@ export async function middleware(req: NextRequest) {
         return NextResponse.redirect(target, 308)
       }
       case 'method-not-allowed': {
-        const res = NextResponse.json(
+        return NextResponse.json(
           { error: 'Method not allowed on this host.' },
           { status: 405, headers: { Allow: 'GET, HEAD', 'Cache-Control': 'no-store' } }
         )
-        return res
       }
       case 'unsupported-request': {
         return NextResponse.json(
@@ -89,28 +111,34 @@ export async function middleware(req: NextRequest) {
       }
       case 'unsupported-host-404': {
         url.pathname = '/unsupported-host'
-        return NextResponse.rewrite(url)
+        return NextResponse.rewrite(url, { request: { headers: forwardedHeaders } })
       }
       default:
         break
     }
-    return NextResponse.next()
+    return NextResponse.next({ request: { headers: forwardedHeaders } })
   }
 
   // ─── CUSTOM DOMAIN (Studio tier) ───────────────────────────────────────────
   const rootDomain = process.env.NEXT_PUBLIC_ROOT_DOMAIN ?? 'drivebook.com.au'
   const isOwnDomainResult = isOwnDomain(hostname, rootDomain)
   if (!isOwnDomainResult) {
+    // Assets (Next chunks, favicon/manifest/og/logo, image extensions) stay
+    // servable on verified tenant domains exactly as before the matcher was
+    // widened — they skip the /custom-domain page rewrite.
+    if (isStaticAssetPath(url.pathname)) {
+      return NextResponse.next({ request: { headers: forwardedHeaders } })
+    }
     const skipPaths = ['/api', '/_next', '/static', '/booking', '/book', '/login', '/register', '/dashboard', '/admin', '/client-dashboard', '/privacy', '/terms', '/sitemap.xml', '/robots.txt', '/rss.xml']
     const shouldRewrite = !skipPaths.some(p => url.pathname.startsWith(p))
     if (shouldRewrite) {
       const rest = url.pathname === '/' ? '' : url.pathname
       url.pathname = `/custom-domain${rest}`
-      const response = NextResponse.rewrite(url)
+      const response = NextResponse.rewrite(url, { request: { headers: forwardedHeaders } })
       response.headers.set('x-custom-domain', hostname)
       return response
     }
-    return NextResponse.next()
+    return NextResponse.next({ request: { headers: forwardedHeaders } })
   }
 
   // ─── SUBDOMAIN EXTRACTION (marketplace root only) ──────────────────────────
@@ -120,11 +148,11 @@ export async function middleware(req: NextRequest) {
     if (!url.pathname.startsWith('/api') && !url.pathname.startsWith('/_next') && !url.pathname.startsWith('/static') && !url.pathname.startsWith('/booking') && !url.pathname.startsWith('/login') && !url.pathname.startsWith('/register') && !url.pathname.startsWith('/book/') && url.pathname !== '/book' && url.pathname !== '/sitemap.xml' && url.pathname !== '/robots.txt' && url.pathname !== '/rss.xml') {
       const rest = url.pathname === '/' ? '' : url.pathname
       url.pathname = `/subdomain/${subdomain}${rest}`
-      const response = NextResponse.rewrite(url)
+      const response = NextResponse.rewrite(url, { request: { headers: forwardedHeaders } })
       response.headers.set('x-subdomain', subdomain)
       return response
     }
-    return NextResponse.next()
+    return NextResponse.next({ request: { headers: forwardedHeaders } })
   }
 
   // Skip middleware for public routes (non-subdomain)
@@ -140,7 +168,7 @@ export async function middleware(req: NextRequest) {
   ]
   const isPublicPath = publicPaths.some(path => url.pathname === path || url.pathname.startsWith(path))
   if (isPublicPath && !url.pathname.startsWith('/dashboard') && !url.pathname.startsWith('/admin') && !url.pathname.startsWith('/client-dashboard')) {
-    return NextResponse.next()
+    return NextResponse.next({ request: { headers: forwardedHeaders } })
   }
 
   // ─── EDGE AUTH (unchanged) ─────────────────────────────────────────────────
@@ -178,11 +206,26 @@ export async function middleware(req: NextRequest) {
       return NextResponse.redirect(loginUrl)
     }
   }
-  return NextResponse.next()
+  return NextResponse.next({ request: { headers: forwardedHeaders } })
 }
 
 export const config = {
   matcher: [
+    // Broad default: everything except internals/public files (unchanged).
     '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    // Targeted re-inclusions so HOST-FAMILY routing also covers asset shapes:
+    // unsupported .au labels must 404 for images/chunks too, and www/.au
+    // asset requests must still 308 to the bare tradie root. Marketplace and
+    // verified custom domains keep serving these paths unchanged via the
+    // asset-skip branches above.
+    '/_next/static/:path*',
+    '/_next/image/:path*',
+    '/favicon.ico',
+    '/:path*.svg',
+    '/:path*.png',
+    '/:path*.jpg',
+    '/:path*.jpeg',
+    '/:path*.gif',
+    '/:path*.webp',
   ]
 }

@@ -72,13 +72,18 @@ describe.skipIf(process.env.VITEST_SKIP_DB === '1')('POST /api/register/tradies'
     expect(body.commercialAgreementType).toBe('SAAS_TERMS')
     const provider = await prisma.provider.findUnique({
       where: { id: body.providerId },
-      select: { businessModel: true, paymentMode: true, industry: true, commercialAgreementStatus: true },
+      select: { businessModel: true, paymentMode: true, industry: true, commercialAgreementStatus: true, commercialAgreementVersion: true },
     })
     expect(provider?.businessModel).toBe('SAAS')
     expect(provider?.paymentMode).toBe('PLATFORM')
     expect(provider?.industry).toBe('plumber')
-    // Unpublished SaaS terms ⇒ PENDING with no acceptance recorded.
-    expect(['PENDING', 'ACCEPTED']).toContain(provider?.commercialAgreementStatus)
+    // Exact publication-derived agreement state — no permissive either/or.
+    const { SAAS_TERMS_PUBLISHED, SAAS_TERMS_VERSION } = await import('@/lib/config/registration-constants')
+    const expectedStatus = SAAS_TERMS_PUBLISHED && SAAS_TERMS_VERSION ? 'ACCEPTED' : 'PENDING'
+    expect(provider?.commercialAgreementStatus).toBe(expectedStatus)
+    expect(provider?.commercialAgreementVersion).toBe(
+      SAAS_TERMS_PUBLISHED && SAAS_TERMS_VERSION ? SAAS_TERMS_VERSION : null
+    )
   })
 
   for (const industry of ['electrician', 'beauty', 'tax']) {
@@ -134,8 +139,7 @@ describe.skipIf(process.env.VITEST_SKIP_DB === '1')('POST /api/register/tradies'
 
   it('later-acceptance primitive records the server version for a PENDING provider', async () => {
     const { recordSaasTermsAcceptance } = await import('@/lib/registration/accept-saas-terms')
-    // While terms are unpublished the primitive refuses — no ACCEPTED record
-    // without a published server version (fail-closed).
+    const { SAAS_TERMS_PUBLISHED, SAAS_TERMS_VERSION } = await import('@/lib/config/registration-constants')
     const email = track(`${PREFIX}accept@example.com`)
     const res = await tradieRegister(tradieRequest(basePayload({ email })))
     expect(res.status).toBe(201)
@@ -144,23 +148,23 @@ describe.skipIf(process.env.VITEST_SKIP_DB === '1')('POST /api/register/tradies'
       where: { id: body.providerId },
       select: { commercialAgreementStatus: true, commercialAgreementVersion: true },
     })
-    const refused = await recordSaasTermsAcceptance(body.providerId)
-    if (before?.commercialAgreementStatus === 'PENDING') {
-      expect(refused.ok).toBe(false)
-    }
-    // When the SaaS flip occurs (constants publish + version), the same
-    // primitive records ACCEPTED with the SERVER version — validated against
-    // the constants module, never a client value.
-    const { SAAS_TERMS_PUBLISHED, SAAS_TERMS_VERSION } = await import('@/lib/config/registration-constants')
-    if (SAAS_TERMS_PUBLISHED && SAAS_TERMS_VERSION) {
-      const accepted = await recordSaasTermsAcceptance(body.providerId)
-      expect(accepted).toEqual({ ok: true, status: 'ACCEPTED', version: SAAS_TERMS_VERSION })
-      const after = await prisma.provider.findUnique({
+    // Exact state before any later acceptance, derived from publication config.
+    expect(before?.commercialAgreementStatus).toBe(
+      SAAS_TERMS_PUBLISHED && SAAS_TERMS_VERSION ? 'ACCEPTED' : 'PENDING'
+    )
+    if (!SAAS_TERMS_PUBLISHED || !SAAS_TERMS_VERSION) {
+      // Fail-closed primitive: refuses until server publication exists.
+      const refused = await recordSaasTermsAcceptance(body.providerId)
+      expect(refused).toEqual({ ok: false, reason: 'TERMS_NOT_PUBLISHED' })
+      const unchanged = await prisma.provider.findUnique({
         where: { id: body.providerId },
         select: { commercialAgreementStatus: true, commercialAgreementVersion: true },
       })
-      expect(after?.commercialAgreementStatus).toBe('ACCEPTED')
-      expect(after?.commercialAgreementVersion).toBe(SAAS_TERMS_VERSION)
+      expect(unchanged?.commercialAgreementStatus).toBe('PENDING')
+      expect(unchanged?.commercialAgreementVersion).toBeNull()
+    } else {
+      const accepted = await recordSaasTermsAcceptance(body.providerId)
+      expect(accepted).toEqual({ ok: true, status: 'ACCEPTED', version: SAAS_TERMS_VERSION })
     }
   })
 })

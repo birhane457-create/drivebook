@@ -19,7 +19,7 @@ describe('tradie routing decision table', () => {
       expect(decideTradieRouting('drivebook.au', 'HEAD', '/')).toEqual({ kind: 'landing-rewrite' })
     })
     it('GET/HEAD allow-listed artefacts pass through', () => {
-      for (const p of ['/_next/static/chunk.js', '/static/x.css', '/favicon.ico', '/favicon.svg', '/manifest.webmanifest', '/sitemap.xml', '/robots.txt']) {
+      for (const p of ['/_next/static/chunk.js', '/static/x.css', '/favicon.ico', '/favicon.svg', '/manifest.webmanifest', '/sitemap.xml', '/robots.txt', '/og-image.png', '/logo.png']) {
         expect(decideTradieRouting('drivebook.au', 'GET', p)).toEqual({ kind: 'next' })
       }
     })

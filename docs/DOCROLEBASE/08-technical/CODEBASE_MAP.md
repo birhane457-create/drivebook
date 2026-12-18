@@ -541,3 +541,5 @@ Every confirmed booking must store:
 | Post-registration SaaS acceptance primitive | `lib/registration/accept-saas-terms.ts` |
 | Host-aware metadata | `app/layout.tsx` |
 | Host-aware sitemap / robots | `app/sitemap.ts`, `app/robots.ts` |
+| Authenticated SaaS terms acceptance | `app/api/instructor/saas-terms/route.ts` |
+| Tradie form payload helpers | `lib/registration/tradies-form.ts` |

@@ -38,6 +38,8 @@ export const TRADIE_ALLOWED_EXACT_PATHS = new Set<string>([
   '/manifest.webmanifest',
   '/sitemap.xml',
   '/robots.txt',
+  '/og-image.png',
+  '/logo.png',
 ])
 
 export function isTradieAllowedPath(pathname: string): boolean {
