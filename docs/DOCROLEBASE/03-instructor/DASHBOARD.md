@@ -110,14 +110,25 @@ Shown at the top of the instructor dashboard when action is needed:
 
 ---
 
+
+---
+
+
+---
+
+
+
+---
+
 ## Navigation
-Single source of truth: `components/nav-groups.ts` — `getNavGroups(businessType, paymentModel)` defines every provider nav item, group and permission gate. No component defines its own nav configuration.
 
-Production layout: `app/dashboard/layout.tsx` renders `components/DashboardHybridLayout.tsx` — a slim top bar (`components/DashboardTopBar.tsx`: logo, notifications, logout) plus a collapsible sidebar (`components/DashboardSidebar.tsx`).
+Single source of truth: `components/nav-groups.ts` â€” `getNavGroups(businessType, paymentModel)` defines every provider nav item, group and permission gate. No component defines its own nav configuration.
 
-Sidebar behaviour: expanded 260px full labels; collapsed 72px icon-only with tooltips; collapse preference persists per browser (localStorage `drivebook-sidebar-collapsed`); mobile opens an overlay drawer that always shows full labels regardless of the desktop collapse state; Escape, outside click and a focus trap govern the drawer.
+Production layout: `app/dashboard/layout.tsx` renders `components/DashboardHybridLayout.tsx` â€” a slim top bar (`components/DashboardTopBar.tsx`: logo, notifications, logout) plus a collapsible sidebar (`components/DashboardSidebar.tsx`).
 
-**Core items:** Dashboard · Bookings · Schedule · Customers · Earnings · Quotes (non-marketplace only)
+Sidebar behaviour: expanded 260px full labels; collapsed 72px icon-only with tooltips; the collapse preference is stored in the `drivebook-sidebar-collapsed` cookie, read server-side in `app/dashboard/layout.tsx` and passed into `components/DashboardHybridLayout.tsx`, so the first paint matches the stored state with no post-mount reflow; toggling writes the cookie for the next request; mobile opens an overlay drawer that always shows full labels regardless of the desktop collapse state; Escape, outside click and a focus trap govern the drawer.
+
+**Core items:** Dashboard Â· Bookings Â· Schedule Â· Customers Â· Earnings Â· Quotes (non-marketplace only)
 
 **Business group:** Business Records, Analytics, Payout Wallet (marketplace only), Tax & Payout, Security, Marketing Flyer and Business Cards (driving only)
 
@@ -127,11 +138,9 @@ Sidebar behaviour: expanded 260px full labels; collapsed 72px icon-only with too
 
 Callbacks is not a nav item: its entry is commented out in `nav-groups.ts` until the callback-inbox workstream ships its pages and the `/api/voice/browser` route they depend on.
 
-Mobile: the sidebar drawer coexists with `components/instructor/MobileBottomNav.tsx` (Home, Bookings, Schedule, Clients, Earnings) — both are rendered on mobile viewports.
+Mobile: `components/instructor/MobileBottomNav.tsx` (Home, Bookings, Schedule, Clients, Earnings) is deliberately retained alongside the sidebar drawer â€” it serves as the always-visible quick-tab pattern for the five highest-traffic destinations, while the hamburger drawer carries full navigation including Callbacks when enabled, all grouped sections and Quotes for non-marketplace providers.
 
-`components/DashboardNav.tsx` — the previous horizontal nav — remains in the codebase as the rollback navigation surface and consumes the same `nav-groups.ts` config.
-
----
+`components/DashboardNav.tsx` â€” the previous horizontal nav â€” remains in the codebase as the rollback navigation surface and consumes the same `nav-groups.ts` config.
 
 ## Stats Cards
 

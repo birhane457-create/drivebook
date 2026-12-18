@@ -1,6 +1,7 @@
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { redirect } from 'next/navigation'
+import { cookies } from 'next/headers'
 import { prisma } from '@/lib/prisma'
 import { Suspense } from 'react'
 import DashboardHybridLayout from '@/components/DashboardHybridLayout'
@@ -57,9 +58,14 @@ export default async function DashboardLayout({
   const isReadOnly = access.valid && (access as any).readOnly === true
   const approvalStatus = approvalStatusResult?.approvalStatus ?? null
 
+  // Sidebar collapse preference is read server-side so the first paint
+  // matches the user's stored state — no post-mount layout shift.
+  const navPref = (await cookies()).get('drivebook-sidebar-collapsed')?.value
+  const sidebarCollapsed = navPref === '1'
+
   return (
     <div className="dark" data-theme="dark">
-      <DashboardHybridLayout>
+      <DashboardHybridLayout initialCollapsed={sidebarCollapsed}>
         {/* Silently syncs Stripe subscription after portal return or payment */}
         <Suspense fallback={null}>
           <SubscriptionSyncTrigger />
