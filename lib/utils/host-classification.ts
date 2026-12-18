@@ -122,6 +122,45 @@ export function isOwnDomain(hostname: string, rootDomain: string): boolean {
  * For com.au: need 4+ parts (sub.domain.com.au)
  * For simple TLD: need 3+ parts (sub.domain.com)
  */
+export const TRADIE_ROOT_DOMAIN = normalizeHostname(
+  process.env.NEXT_PUBLIC_TRADIE_ROOT_DOMAIN || 'drivebook.au'
+)
+
+export type TradieHostFamily = 'BARE' | 'WWW' | 'UNSUPPORTED'
+
+export function isTradieDomainFamily(hostname: string): TradieHostFamily | null {
+  const h = normalizeHostname(hostname)
+  if (!h) return null
+  if (h === TRADIE_ROOT_DOMAIN) return 'BARE'
+  if (h === `www.${TRADIE_ROOT_DOMAIN}`) return 'WWW'
+  if (h.endsWith('.' + TRADIE_ROOT_DOMAIN)) return 'UNSUPPORTED'
+  return null
+}
+
+export type PlatformHostClass =
+  | 'LOCALHOST'
+  | 'VERCEL'
+  | 'MARKETPLACE_ROOT'
+  | 'TRADIE_ROOT'
+  | 'TRADIE_WWW'
+  | 'TRADIE_UNSUPPORTED'
+  | 'CUSTOM'
+
+export function classifyPlatformHost(hostname: string): PlatformHostClass {
+  const h = normalizeHostname(hostname)
+  if (isLocalhost(h)) return 'LOCALHOST'
+  if (isVercelDomain(h)) return 'VERCEL'
+  const marketplaceRoot = normalizeHostname(
+    process.env.NEXT_PUBLIC_ROOT_DOMAIN || 'drivebook.com.au'
+  )
+  if (h === marketplaceRoot || h.endsWith('.' + marketplaceRoot)) return 'MARKETPLACE_ROOT'
+  const tradieFamily = isTradieDomainFamily(h)
+  if (tradieFamily === 'BARE') return 'TRADIE_ROOT'
+  if (tradieFamily === 'WWW') return 'TRADIE_WWW'
+  if (tradieFamily === 'UNSUPPORTED') return 'TRADIE_UNSUPPORTED'
+  return 'CUSTOM'
+}
+
 const TWO_PART_TLDS = ['com.au', 'co.uk', 'co.nz', 'org.au', 'net.au', 'id.au'];
 
 /**
