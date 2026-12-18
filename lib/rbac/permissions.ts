@@ -79,6 +79,21 @@ export const PERM = {
 
   OPERATIONS_VOICE_LINES_VIEW:         'operations.voice_lines.view',
   OPERATIONS_VOICE_LINES_MANAGE:       'operations.voice_lines.manage',
+  // Phase 1 Extension (shared Twilio inventory) — approved spec additions.
+  // Kept separate so number purchasing and routing verification can be
+  // delegated without granting pool assignment/release powers.
+  // OPERATIONS_VOICE_LINES_PURCHASE : search and buy Twilio numbers for the pool
+  // OPERATIONS_VOICE_LINES_VERIFY   : run Twilio/Vapi routing verification
+  OPERATIONS_VOICE_LINES_PURCHASE:      'operations.voice_lines.purchase',
+  OPERATIONS_VOICE_LINES_VERIFY:        'operations.voice_lines.verify',
+
+  // AI Receptionist administration — separate from voice-line pool management.
+  // AI_RECEPTIONIST_VIEW       : read provider receptionist status and config
+  // AI_RECEPTIONIST_MANAGE     : suspend / reactivate a provider's voice line
+  // AI_RECEPTIONIST_VIEW_USAGE : view usage, callbacks and errors (Phase 3)
+  AI_RECEPTIONIST_VIEW:                'ai_receptionist.view',
+  AI_RECEPTIONIST_MANAGE:              'ai_receptionist.manage',
+  AI_RECEPTIONIST_VIEW_USAGE:          'ai_receptionist.view_usage',
 
   // ── Engagement ───────────────────────────────────────────────────────────
   ENGAGEMENT_REVIEWS_VIEW:             'engagement.reviews.view',

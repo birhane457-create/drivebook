@@ -1,9 +1,27 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { Save, Loader2, Plus, Trash2, Bot } from 'lucide-react'
+import { Save, Loader2, Plus, Trash2, Bot, Phone } from 'lucide-react'
 
 type FAQ = { question: string; answer: string }
+
+// Read-only dedicated-line summary served by /api/business/ai-config/line.
+type LineInfo = {
+  tierEligible: boolean
+  subscriptionTier: string | null
+  phoneNumber: string | null
+  voiceLineStatus: string
+  suspendedReason: string | null
+  businessConfigured: boolean
+  capabilitiesEnabled: boolean
+  businessActive: boolean
+  activity: {
+    callsAnswered: number
+    lastCallAt: string | null
+    callbacksLast30d: number
+  }
+  operationalHealth: 'unverified'
+}
 
 const ACTIONS = ['book', 'reschedule', 'cancel', 'quote', 'message', 'payment'] as const
 const ACTION_LABELS: Record<string, string> = {
@@ -24,6 +42,7 @@ export default function AIConfigPage() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving]   = useState(false)
   const [msg, setMsg]         = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+  const [line, setLine]       = useState<LineInfo | null>(null)
 
   useEffect(() => {
     fetch('/api/business/ai-config').then(r => r.json()).then(d => {
@@ -31,6 +50,9 @@ export default function AIConfigPage() {
         setForm({ businessDescription: d.businessDescription ?? '', openingHours: d.openingHours ?? 'Mon–Fri 9am–5pm', greetingScript: d.greetingScript ?? '', personality: d.personality ?? 'friendly', allowedActions: d.allowedActions ?? ['book', 'reschedule', 'cancel', 'message'], faq: d.faq ?? [] })
       }
       setLoading(false)
+    })
+    fetch('/api/business/ai-config/line').then(r => (r.ok ? r.json() : null)).then(d => {
+      if (d) setLine(d as LineInfo)
     })
   }, [])
 
@@ -55,6 +77,53 @@ export default function AIConfigPage() {
       <div>
         <h1 className="text-xl font-bold text-foreground">AI Receptionist</h1>
         <p className="mt-1 text-sm text-muted-foreground">Configure how your AI answers on your behalf.</p>
+      </div>
+
+      {/* Dedicated receptionist line — read-only provider view */}
+      <div className="rounded-xl bg-gray-900 border border-gray-800 p-6 space-y-3">
+        <h2 className="text-sm font-semibold text-foreground flex items-center gap-2">
+          <Phone className="h-4 w-4 text-primary" /> Your receptionist line
+        </h2>
+        {line === null ? (
+          <p className="text-sm text-muted-foreground/70">Loading line details…</p>
+        ) : !line.tierEligible ? (
+          <p className="text-sm text-muted-foreground">
+            A dedicated receptionist number is available on Pro and above. Your current plan is {line.subscriptionTier ?? 'BASIC'}.
+          </p>
+        ) : line.phoneNumber ? (
+          <div className="space-y-2">
+            <div className="font-mono text-lg text-foreground tracking-wide">{line.phoneNumber}</div>
+            <p className="text-xs text-muted-foreground">
+              Give this number to your customers — calls are answered by your AI receptionist using the configuration below.
+            </p>
+            <div className="flex flex-wrap gap-2 text-[10px]">
+              <span className={`rounded-full px-2 py-0.5 ${line.voiceLineStatus === 'ACTIVE' ? 'bg-green-900/40 text-emerald-400' : line.voiceLineStatus === 'SUSPENDED' ? 'bg-red-900/40 text-red-400' : 'bg-secondary/70 text-muted-foreground'}`}>
+                Line {line.voiceLineStatus.toLowerCase()}
+              </span>
+              <span className={`rounded-full px-2 py-0.5 ${line.businessConfigured ? 'bg-green-900/40 text-emerald-400' : 'bg-yellow-900/40 text-yellow-400'}`}>
+                {line.businessConfigured ? 'Configuration saved' : 'Configuration missing'}
+              </span>
+              <span className={`rounded-full px-2 py-0.5 ${line.capabilitiesEnabled ? 'bg-green-900/40 text-emerald-400' : 'bg-yellow-900/40 text-yellow-400'}`}>
+                {line.capabilitiesEnabled ? 'Receptionist enabled' : 'Enable receptionist in Capabilities'}
+              </span>
+            </div>
+            {line.voiceLineStatus === 'SUSPENDED' && line.suspendedReason && (
+              <p className="text-xs text-amber-400">{line.suspendedReason}</p>
+            )}
+            <div className="text-[10px] text-muted-foreground/80 space-y-0.5">
+              <div>Calls answered by your AI: {line.activity?.callsAnswered ?? 0}</div>
+              <div>Callbacks lodged (last 30 days): {line.activity?.callbacksLast30d ?? 0}</div>
+              <div>Last answered call: {line.activity?.lastCallAt ? new Date(line.activity.lastCallAt).toLocaleString('en-AU') : '—'}</div>
+            </div>
+            <p className="text-[10px] text-muted-foreground/70">
+              Status reflects your saved setup and resolved calls only — it does not confirm a live call will connect.
+            </p>
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            No dedicated number is assigned to your account yet. It is assigned automatically when your line is provisioned — contact DriveBook support if you need one sooner.
+          </p>
+        )}
       </div>
 
       {/* Business description */}

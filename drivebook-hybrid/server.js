@@ -6,7 +6,7 @@ const helmet     = require('helmet');
 const cors       = require('cors');
 const morgan     = require('morgan');
 const axios      = require('axios');
-const { randomUUID } = require('crypto');
+const { createHash, randomUUID } = require('crypto');
 const config     = require('./utils/config');
 const logger     = require('./utils/logger');
 const prisma     = require('./utils/prisma');
@@ -144,20 +144,18 @@ const TOOL_DISPATCH = {
   confirmOtp:                   { method: 'POST', targetPath: '/api/verifications/otp/confirm' },
   // ── Instructor lookup ──
   lookupInstructor:             { method: 'GET',  targetPath: '/api/voice/instructors/lookup' },
+  requestCallback:              { method: 'POST', targetPath: '/api/voice/callbacks' },
   // ── Internal ──
   healthCheck:                  { method: 'GET',  targetPath: '/api/health' },
 };
 
-async function dispatchToolCall(req, res, toolName, args) {
-  const dispatch = TOOL_DISPATCH[toolName];
-  if (!dispatch) {
-    logger.logWarning('[VAPI tool-call] Unknown tool', { toolName, requestId: req.requestId });
-    return res.status(400).json({ error: `Unknown tool: ${toolName}` });
-  }
+async function dispatchToolCall(req, toolCallId, callId, toolName, args) {
+  const dispatch = Object.hasOwn(TOOL_DISPATCH, toolName) && TOOL_DISPATCH[toolName];
+  if (!dispatch) return { error: 'Unknown tool' };
 
   // Resolve :id placeholder — never leak route params into query/body
   const id = args.id || args.bookingId || null;
-  const resolvedPath = id ? dispatch.targetPath.replace(':id', id) : dispatch.targetPath;
+  const resolvedPath = id ? dispatch.targetPath.replace(':id', encodeURIComponent(String(id))) : dispatch.targetPath;
   const baseUrl = config.DRIVEBOOK_BASE_URL.replace(/\/$/, '');
   let targetUrl = `${baseUrl}${resolvedPath}`;
 
@@ -192,6 +190,11 @@ async function dispatchToolCall(req, res, toolName, args) {
   if (config.DRIVEBOOK_API_KEY)   headers['x-api-key']     = config.DRIVEBOOK_API_KEY;
   if (config.VAPI_WEBHOOK_SECRET) headers['x-vapi-secret'] = config.VAPI_WEBHOOK_SECRET;
 
+  if (dispatch.method === 'POST') {
+    headers['idempotency-key'] = createHash('sha256')
+      .update(JSON.stringify([callId, toolCallId])).digest('hex');
+  }
+
   try {
     const response = await axios({
       method: dispatch.method,
@@ -204,54 +207,103 @@ async function dispatchToolCall(req, res, toolName, args) {
       httpsAgent,
     });
 
-    const contentType = response.headers?.['content-type'] || '';
-    res.status(response.status);
-
-    if (contentType.includes('application/json') && typeof response.data === 'object' && response.data !== null) {
-      // Only inject summary if upstream hasn't already included one
-      const outputData = (response.status >= 200 && response.status < 300)
-        ? { ...response.data, summary: response.data.summary || 'The request completed successfully.' }
-        : { ...response.data };
-      return res.json(outputData);
+    if (response.status >= 400) {
+      return { error: typeof response.data?.error === 'string' ? response.data.error : 'DriveBook rejected the request' };
     }
-    return res.send(typeof response.data === 'string' ? response.data : JSON.stringify(response.data));
-  } catch (error) {
-    logger.logError(error, { requestId: req.requestId, toolName, targetUrl });
-    return res.status(502).json({ error: 'Tool call failed — upstream error' });
+    return response.data;
+  } catch {
+    logger.logWarning('Voice tool upstream unavailable', { requestId: req.requestId, toolName });
+    return { error: 'DriveBook is temporarily unavailable' };
   }
 }
 
+async function resolveDedicatedLine(message) {
+  const number = message.phoneNumber?.number || message.call?.phoneNumber?.number;
+  if (typeof number !== 'string' || !number) return null;
+  try {
+    const response = await axios({
+      method: 'GET',
+      url: config.DRIVEBOOK_BASE_URL.replace(/\/$/, '') + '/api/voice/instructors/lookup',
+      params: { phone: number, context: 'receptionist' },
+      headers: { 'x-api-key': config.DRIVEBOOK_API_KEY },
+      timeout: 2500,
+    });
+    return response.data?.id && response.data?.workflow ? response.data : null;
+  } catch {
+    return null;
+  }
+}
+
+const dedicatedDrivingTools = new Set(['getPackages', 'getAvailableSlots', 'checkAvailability', 'checkServiceArea']);
+
 app.post('/', async (req, res) => {
-  const eventType = req.body?.message?.type || req.body?.type || 'unknown';
-  const callId    = req.body?.message?.call?.id || req.body?.call?.id || 'unknown';
-  logger.logInfo('[VAPI Event]', { eventType, callId, requestId: req.requestId });
+  const message = req.body?.message;
+  const dedicated = process.env.VAPI_DEDICATED_ROUTING === 'true';
 
-  // VAPI asks which assistant should handle this call.
-  // Return assistantId if configured, otherwise {} to use the phone number's linked assistant.
-  if (eventType === 'assistant-request') {
-    return res.json(config.VAPI_ASSISTANT_ID ? { assistantId: config.VAPI_ASSISTANT_ID } : {});
+  if (message?.type === 'assistant-request') {
+    if (!dedicated) {
+      return res.json(config.VAPI_ASSISTANT_ID ? { assistantId: config.VAPI_ASSISTANT_ID } : {});
+    }
+    const line = await resolveDedicatedLine(message);
+    const assistantId = line?.workflow === 'driving'
+      ? config.VAPI_ASSISTANT_ID : process.env.VAPI_TRADE_ASSISTANT_ID;
+    if (!line || !assistantId) return res.json({ error: 'This line is unavailable' });
+    return res.json({
+      assistantId,
+      assistantOverrides: { variableValues: {
+        businessName: line.businessName,
+        greeting: line.greeting,
+        faq: JSON.stringify(line.faq),
+      } },
+    });
   }
 
-  // VAPI is invoking a tool. Validate the tool name then dispatch.
-  if (eventType === 'tool-calls') {
-    const toolCall = req.body?.message?.toolCalls?.[0];
-    const toolName = toolCall?.function?.name;
-
-    if (!toolName) {
-      logger.logWarning('[VAPI tool-call] Missing tool name in payload', { requestId: req.requestId });
-      return res.status(400).json({ error: 'Missing tool name in tool-call payload' });
+  if (message?.type === 'tool-calls') {
+    const calls = message.toolCallList ?? message.toolCalls;
+    const callId = message.call?.id;
+    if (!Array.isArray(calls) || !calls.length || calls.some(call => typeof call?.id !== 'string' || !call.id)) {
+      return res.status(400).json({ error: 'Invalid tool call list' });
     }
-
-    let args = toolCall?.function?.arguments || {};
-    if (typeof args === 'string') {
-      try { args = JSON.parse(args); } catch { args = {}; }
+    const line = dedicated ? await resolveDedicatedLine(message) : null;
+    const results = [];
+    for (const call of calls) {
+      let result;
+      try {
+        const name = call.function?.name;
+        const raw = call.function?.arguments ?? {};
+        const args = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (!args || typeof args !== 'object' || Array.isArray(args) || typeof callId !== 'string' || !callId) {
+          throw new Error('Invalid arguments or call identity');
+        }
+        if (name === 'requestCallback') {
+          result = line
+            ? await dispatchToolCall(req, call.id, callId, name, {
+                providerId: line.id,
+                callId,
+                callerName: args.callerName,
+                callbackNumber: args.callbackNumber,
+                reason: args.reason,
+                preferredTime: args.preferredTime,
+              })
+            : { error: 'Callback requests require an active dedicated line' };
+        } else if (dedicated && (line?.workflow !== 'driving' || !dedicatedDrivingTools.has(name))) {
+          result = { error: 'This action is unavailable on this line' };
+        } else {
+          if (line) {
+            args.providerId = line.id;
+            args.instructorId = line.id;
+          }
+          result = await dispatchToolCall(req, call.id, callId, name, args);
+        }
+      } catch {
+        result = { error: 'Invalid tool arguments or call identity' };
+      }
+      results.push({ toolCallId: call.id, result: JSON.stringify(result ?? null) });
     }
-
-    return dispatchToolCall(req, res, toolName, args);
+    return res.json({ results });
   }
 
-  // All other lifecycle events (call-start, call-end, speech-update, transcript, status-update, hang)
-  res.json({ received: true });
+  return res.json({ received: true });
 });
 
 // ═════════════════════════════════════════════════════════════════════════════

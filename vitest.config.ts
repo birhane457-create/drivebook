@@ -9,6 +9,12 @@ export default defineConfig({
     // Worker threads in Node 20 have incomplete stdio which crashes modules
     // that touch process.stdout at load time.
     pool: 'forks',
+    // Serialize test files within a single fork. Suites share one PostgreSQL
+    // test database with unique-prefix fixtures; parallel forks have repeatedly
+    // produced transient unique-constraint/serialization flakes under combined
+    // runs. singleFork removes that contention without weakening per-file
+    // prefix isolation or safety guards.
+    poolOptions: { forks: { singleFork: true } },
     hookTimeout: 30000,
     testTimeout: 60000,
     setupFiles: [

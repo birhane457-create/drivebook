@@ -7,10 +7,14 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 
-// Fail hard if key not configured — no known fallback in production
-const VOICE_SERVICE_API_KEY = process.env.VOICE_SERVICE_API_KEY
+// Read the key at request time — capturing it at module load breaks when the
+// environment is provisioned after the module is imported (tests, runtime
+// secret rotation) and would permanently reject every voice request.
+function currentVoiceServiceKey(): string | undefined {
+  return process.env.VOICE_SERVICE_API_KEY;
+}
 
-if (!VOICE_SERVICE_API_KEY) {
+if (!currentVoiceServiceKey()) {
   console.error('[voiceServiceAuth] VOICE_SERVICE_API_KEY is not set — all voice requests will be rejected')
 };
 
@@ -30,7 +34,8 @@ export function authenticateVoiceService(req: NextRequest): {
   const vapiSecret = req.headers.get('x-vapi-secret');
 
   // Accept either the internal API key or the Vapi webhook secret (forwarded by the proxy)
-  const isValidApiKey = apiKey && VOICE_SERVICE_API_KEY && apiKey === VOICE_SERVICE_API_KEY;
+  const configuredKey = currentVoiceServiceKey();
+  const isValidApiKey = apiKey && configuredKey && apiKey === configuredKey;
   const isValidVapiSecret = vapiSecret && process.env.VAPI_WEBHOOK_SECRET && vapiSecret === process.env.VAPI_WEBHOOK_SECRET;
 
   if (!apiKey && !vapiSecret) {
