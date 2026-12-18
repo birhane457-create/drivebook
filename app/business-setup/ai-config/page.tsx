@@ -70,7 +70,7 @@ export default function AIConfigPage() {
     setMsg(r.ok ? { type: 'ok', text: 'Saved. Your AI receptionist is updated.' } : { type: 'err', text: d.error ?? 'Save failed.' })
   }
 
-  if (loading) return <div className="text-muted-foreground/60 text-sm">Loading…</div>
+  if (loading) return <div className="text-muted-foreground text-sm">Loading…</div>
 
   return (
     <div className="space-y-6 max-w-2xl">
@@ -159,7 +159,7 @@ export default function AIConfigPage() {
       {/* Allowed actions */}
       <div className="rounded-xl bg-gray-900 border border-gray-800 p-6 space-y-3">
         <h2 className="text-sm font-semibold text-foreground">What the AI can do</h2>
-        <p className="text-xs text-muted-foreground/60">Control which actions your AI receptionist is permitted to perform.</p>
+        <p className="text-xs text-muted-foreground">Control which actions your AI receptionist is permitted to perform.</p>
         <div className="grid grid-cols-2 gap-2">
           {ACTIONS.map(action => (
             <label key={action} className="flex items-center gap-3 cursor-pointer rounded-lg px-3 py-2.5 bg-gray-800 border border-gray-700 hover:border-gray-600 transition-colors">
