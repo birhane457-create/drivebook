@@ -414,14 +414,14 @@
      rows for consistent, snappy 100ms hover feedback across the dashboard.
   ---------------------------------------------------------------------------- */
   .dark [class*="hover:bg-secondary"]:hover {
-    background-color: hsl(var(--accent) / 0.12) !important;
+    background-color: hsl(var(--accent) / 0.72) !important;
     transition-property: background-color, color !important;
     transition-duration: 0.1s !important;
     transition-timing-function: ease !important;
   }
 
   .dark [class*="hover:bg-accent"]:hover {
-    background-color: hsl(var(--accent) / 0.12) !important;
+    background-color: hsl(var(--accent) / 0.72) !important;
     transition-property: background-color, color !important;
     transition-duration: 0.1s !important;
     transition-timing-function: ease !important;
