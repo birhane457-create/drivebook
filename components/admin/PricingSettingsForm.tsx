@@ -1,4 +1,4 @@
-'use client';
+Ôªø'use client';
 
 import { useState, useEffect } from 'react';
 import { DollarSign, Package, TrendingUp, Shield, Wallet, Percent, Zap, Save, CheckCircle, XCircle } from 'lucide-react';
@@ -115,7 +115,7 @@ export default function PricingSettingsForm() {
         showToast('error', data.error || 'Failed to save settings');
       }
     } catch {
-      showToast('error', 'Network error ó settings not saved');
+      showToast('error', 'Network error ‚Äî settings not saved');
     } finally {
       setSaving(false);
     }
@@ -187,14 +187,14 @@ export default function PricingSettingsForm() {
           </button>
           <div>
             <span className="text-sm font-medium text-foreground">Enable bulk discounts</span>
-            <p className="text-xs text-muted-foreground">Turning off sets all rates to 0% ó clients pay full hourly rate for any package size</p>
+            <p className="text-xs text-muted-foreground">Turning off sets all rates to 0% ‚Äî clients pay full hourly rate for any package size</p>
           </div>
         </div>
         {/* Developer note for tier structure changes */}
         <div className="mb-4 p-4 bg-amber-900/20 border border-amber-700/40 rounded-lg text-xs text-amber-200">
           <p className="font-semibold text-amber-100 mb-2 flex items-center gap-2">
-            <span className="text-base">??</span>
-            Important ó Marketing pages reference
+            <span className="text-base">‚ö†Ô∏è</span>
+            Important ‚Äî Marketing pages reference
           </p>
           <p className="mb-2">
             The booking flow reads tiers directly from this database table. Changes to discount % take effect immediately with no code deploy.
@@ -246,14 +246,14 @@ export default function PricingSettingsForm() {
                 <button
                   type="button"
                   onClick={() => {
-                    // Only one tier can be featured ó toggle this one on, clear others
+                    // Only one tier can be featured ‚Äî toggle this one on, clear others
                     const tiers = s.packageTiers.map((t, i) => ({ ...t, featured: i === idx ? !t.featured : false }));
                     set({ packageTiers: tiers });
                   }}
                   className={`w-6 h-6 rounded-full border-2 flex items-center justify-center transition-colors ${tier.featured ? 'bg-sky-500 border-sky-400' : 'border-border'}`}
                   title="Most Popular badge"
                 >
-                  {tier.featured && <span className="text-white text-xs font-black">?</span>}
+                  {tier.featured && <span className="text-white text-xs font-black">‚òÖ</span>}
                 </button>
               </div>
               <button
@@ -265,7 +265,7 @@ export default function PricingSettingsForm() {
                 className="text-destructive hover:text-red-400 text-sm font-bold transition-colors"
                 title="Remove tier"
               >
-                ?
+                ‚úï
               </button>
             </div>
           ))}
@@ -287,19 +287,19 @@ export default function PricingSettingsForm() {
             onChange={e => set({ discountPaidBy: e.target.value as Settings['discountPaidBy'] })}
             className="w-full max-w-sm border border-border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
           >
-            <option value="platform">Platform ó lower commission to cover it</option>
-            <option value="shared">Shared ó client saves, instructor gets slightly less</option>
-            <option value="instructor">Instructor ó full discount from their payout</option>
+            <option value="platform">Platform ‚Äî lower commission to cover it</option>
+            <option value="shared">Shared ‚Äî client saves, instructor gets slightly less</option>
+            <option value="instructor">Instructor ‚Äî full discount from their payout</option>
           </select>
         </Field>
         {/* Explain to admin how discount attribution works from the instructor and student perspective */}
         <div className="mt-3 bg-sky-900/20 border border-sky-700/40 rounded-lg px-4 py-3 text-xs text-primary space-y-1">
           <p className="font-semibold text-sky-200">How this appears to instructors and students</p>
           <p>
-            <span className="font-semibold">Students</span> see: &quot;Package discount applied by DriveBook&quot; ó they know it&apos;s a platform incentive, not a price cut by the instructor.
+            <span className="font-semibold">Students</span> see: &quot;Package discount applied by DriveBook&quot; ‚Äî they know it&apos;s a platform incentive, not a price cut by the instructor.
           </p>
           <p>
-            <span className="font-semibold">Instructors</span> see: their hourly rate and earnings display unchanged when <em>Platform</em> is selected. If you change to <em>Shared</em> or <em>Instructor</em>, their effective payout per hour drops ó communicate this change to instructors before activating.
+            <span className="font-semibold">Instructors</span> see: their hourly rate and earnings display unchanged when <em>Platform</em> is selected. If you change to <em>Shared</em> or <em>Instructor</em>, their effective payout per hour drops ‚Äî communicate this change to instructors before activating.
           </p>
           <p className="text-primary/70 italic">
             Recommended: keep &quot;Platform&quot; selected. This lets you offer real discounts to students without impacting instructor trust or earnings.
@@ -404,7 +404,7 @@ export default function PricingSettingsForm() {
         <h2 className="text-base font-semibold mb-4 flex items-center gap-2">
           <TrendingUp className="h-5 w-5 text-primary" />
           Live Revenue Preview
-          <span className="text-xs font-normal text-muted-foreground ml-1">ó {previewHours}-hr package, PRO tier, first booking</span>
+          <span className="text-xs font-normal text-muted-foreground ml-1">‚Äî {previewHours}-hr package, PRO tier, first booking</span>
         </h2>
         <div className="mb-4 flex items-center gap-3">
           <label className="text-sm text-foreground">Instructor hourly rate:</label>
@@ -421,8 +421,8 @@ export default function PricingSettingsForm() {
         <div className="grid sm:grid-cols-2 gap-6 text-sm">
           <div className="space-y-2">
             <p className="text-muted-foreground font-medium uppercase text-xs tracking-wide mb-2">Client pays</p>
-            <div className="flex justify-between"><span className="text-foreground">Subtotal ({previewHours} ◊ ${previewRate})</span><span>${subtotal.toFixed(2)}</span></div>
-            <div className="flex justify-between text-emerald-400"><span>Package discount ({previewDiscount}%)</span><span>-${discountAmt.toFixed(2)}</span></div>
+            <div className="flex justify-between"><span className="text-foreground">Subtotal ({previewHours} √ó ${previewRate})</span><span>${subtotal.toFixed(2)}</span></div>
+            <div className="flex justify-between text-emerald-400"><span>Package discount ({previewDiscount}%)</span><span>‚àí${discountAmt.toFixed(2)}</span></div>
             {s.gstEnabled && <div className="flex justify-between text-yellow-400"><span>GST ({s.gstRate}%)</span><span>+${gstAmt.toFixed(2)}</span></div>}
             <div className="flex justify-between text-foreground"><span>Platform fee ({s.platformFeePercentage}%)</span><span>+${platformFeeAmt.toFixed(2)}</span></div>
             <div className="flex justify-between font-bold text-foreground border-t border-border pt-2 text-base"><span>Total</span><span className="text-primary">${clientTotal.toFixed(2)}</span></div>
