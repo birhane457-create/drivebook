@@ -14,6 +14,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Search as SearchIcon,
+  MoreVertical,
 } from 'lucide-react'
 
 interface TwilioNumber {
@@ -83,6 +84,21 @@ export default function VoiceLinesAdminPage() {
   const [addForm, setAddForm] = useState({ sid: '', phoneNumber: '', friendlyName: '', areaCode: '', notes: '' })
   const [assignForm, setAssignForm] = useState<{ numberId: string; providerId: string } | null>(null)
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
+  // Row-actions kebab menu — one open menu per table, keeps the row compact.
+  // Opens upward when the trigger sits in the lower half of the viewport so
+  // the panel is never clipped by the table footer note.
+  const [menuRowId, setMenuRowId] = useState<string | null>(null)
+  const [menuUp, setMenuUp] = useState(false)
+
+  function toggleRowMenu(rowId: string, trigger: HTMLElement | null) {
+    if (menuRowId === rowId) {
+      setMenuRowId(null)
+      return
+    }
+    const rect = trigger?.getBoundingClientRect()
+    setMenuUp(!!rect && rect.top > (typeof window !== 'undefined' ? window.innerHeight / 2 : 0))
+    setMenuRowId(rowId)
+  }
 
   // Purchase flow state
   const [showPurchase, setShowPurchase] = useState(false)
@@ -320,7 +336,7 @@ export default function VoiceLinesAdminPage() {
           ].map(s => (
             <div key={s.label} className="rounded-xl border border-border bg-card p-3 text-center">
               <div className={`text-2xl font-bold ${s.color}`}>{s.value}</div>
-              <div className="text-[10px] text-muted-foreground/60 mt-1 uppercase tracking-wide">{s.label}</div>
+              <div className="text-[10px] text-gray-400 mt-1 uppercase tracking-wide">{s.label}</div>
             </div>
           ))}
         </div>
@@ -351,7 +367,7 @@ export default function VoiceLinesAdminPage() {
                 <div key={n.phoneNumber} className="flex items-center justify-between px-4 py-2">
                   <div>
                     <div className="font-mono text-sm text-foreground">{n.phoneNumber}</div>
-                    <div className="text-xs text-muted-foreground/70">{n.friendlyName ?? '—'} · {n.locality ?? 'AU'}</div>
+                    <div className="text-xs text-gray-300">{n.friendlyName ?? '—'} · {n.locality ?? 'AU'}</div>
                   </div>
                   <button
                     onClick={() => handlePurchase(n.phoneNumber)}
@@ -364,7 +380,7 @@ export default function VoiceLinesAdminPage() {
               ))}
             </div>
           )}
-          <p className="text-xs text-muted-foreground/70">
+          <p className="text-xs text-gray-300">
             Australian purchases may require a Twilio regulatory bundle; failures are recorded per number in the inventory below.
           </p>
         </div>
@@ -421,7 +437,7 @@ export default function VoiceLinesAdminPage() {
           <p className="text-sm mt-1">Purchase a number or add an existing Twilio number to get started.</p>
         </div>
       ) : (
-        <div className="rounded-xl border border-border overflow-hidden">
+        <div className="rounded-xl border border-border overflow-visible">
           <table className="w-full text-sm">
             <thead className="bg-secondary text-muted-foreground text-xs uppercase">
               <tr>
@@ -440,10 +456,10 @@ export default function VoiceLinesAdminPage() {
                 <tr key={num.id} className="bg-card hover:bg-secondary/50 align-top">
                   <td className="px-4 py-3">
                     <div className="font-mono font-medium text-foreground">{num.friendlyName || num.phoneNumber}</div>
-                    {num.friendlyName && <div className="font-mono text-xs text-muted-foreground/60">{num.phoneNumber}</div>}
-                    {num.areaCode && <div className="text-[10px] text-muted-foreground/60 mt-0.5">area {num.areaCode}</div>}
+                    {num.friendlyName && <div className="font-mono text-xs text-gray-400">{num.phoneNumber}</div>}
+                    {num.areaCode && <div className="text-[10px] text-gray-400 mt-0.5">area {num.areaCode}</div>}
                     {num.provisioningError && (
-                      <div className="mt-1 max-w-xs rounded border border-red-900/60 bg-red-950/40 px-2 py-1 text-[10px] text-red-300 break-words">
+                      <div className="mt-1 max-w-xs rounded border border-red-900/60 bg-red-950/40 px-2 py-1 text-[10px] text-red-200 break-words">
                         {num.provisioningError}
                       </div>
                     )}
@@ -457,7 +473,7 @@ export default function VoiceLinesAdminPage() {
                       )}
                     </div>
                   </td>
-                  <td className="px-4 py-3 font-mono text-[10px] text-muted-foreground/80 space-y-0.5">
+                  <td className="px-4 py-3 font-mono text-[10px] text-gray-300 space-y-0.5">
                     <div title="Twilio phone-number SID tail">Twilio …{num.sidTail ?? '——'}</div>
                     <div title="Vapi phone-number ID tail">Vapi …{num.vapiIdTail ?? '——'}</div>
                     <div title="Twilio account SID tail">Acct …{num.accountSidTail ?? '——'}</div>
@@ -471,7 +487,7 @@ export default function VoiceLinesAdminPage() {
                         >
                           {num.provider.name}
                         </a>
-                        <div className="text-xs text-muted-foreground/60">
+                        <div className="text-xs text-gray-400">
                           {num.provider.subscriptionTier} · {num.provider.voiceLineStatus}
                         </div>
                       </div>
@@ -479,12 +495,12 @@ export default function VoiceLinesAdminPage() {
                       <span className="text-muted-foreground">—</span>
                     )}
                   </td>
-                  <td className="px-4 py-3 text-[10px] text-muted-foreground/80 space-y-0.5">
+                  <td className="px-4 py-3 text-[10px] text-gray-300 space-y-0.5">
                     <div>assigned {fmtDate(num.assignedAt)}</div>
                     <div>purchased {fmtDate(num.purchasedAt)}</div>
                     <div title="Last successful routing verification">verified {fmtDate(num.lastVerifiedAt)}</div>
                   </td>
-                  <td className="px-4 py-3 text-[10px] text-muted-foreground/80 space-y-0.5">
+                  <td className="px-4 py-3 text-[10px] text-gray-300 space-y-0.5">
                     <div title="Lifetime calls answered by assistant resolution">calls {num.answeredCalls ?? 0}</div>
                     <div title="Callbacks lodged in the last 30 days">callbacks {num.callbacks30d ?? 0}</div>
                     <div title="Most recent resolved inbound call">last call {fmtDate(num.lastCallAt)}</div>
@@ -494,8 +510,31 @@ export default function VoiceLinesAdminPage() {
                       </span>
                     )}
                   </td>
-                  <td className="px-4 py-3">
-                    <div className="flex flex-wrap items-center justify-end gap-2">
+                  <td className="px-4 py-3 text-right">
+                    <div className="relative inline-block text-left">
+                      <button
+                        onClick={(e) => toggleRowMenu(num.id, e.currentTarget)}
+                        className="rounded border border-border px-2 py-1 text-xs text-gray-200 hover:text-white hover:bg-secondary"
+                        title="Row actions"
+                        aria-haspopup="menu"
+                        aria-expanded={menuRowId === num.id}
+                      >
+                        <MoreVertical className="h-4 w-4" />
+                      </button>
+                      {menuRowId === num.id && (
+                        <div
+                          className={`absolute right-0 z-40 w-80 rounded-lg border border-border bg-card p-3 shadow-xl space-y-2 text-left ${menuUp ? 'bottom-full mb-2' : 'top-full mt-1'}`}
+                          role="menu"
+                          onClick={(e) => {
+                            // Any button inside the menu performs (or cancels) an
+                            // action and dismisses the menu; typing in the assign
+                            // picker must keep it open, and the Assign trigger is
+                            // marked to persist so its picker remains reachable.
+                            const btn = (e.target as HTMLElement).closest('button')
+                            if (btn && !btn.hasAttribute('data-keep-menu')) setMenuRowId(null)
+                          }}
+                        >
+                    <div className="flex flex-col items-stretch gap-2">
                       {num.status === 'AVAILABLE' && !num.isQuarantined && (
                         <>
                           {assignForm?.numberId === num.id ? (
@@ -527,11 +566,12 @@ export default function VoiceLinesAdminPage() {
                                 >
                                   {actionLoading === num.id + 'assign' ? '…' : 'Assign'}
                                 </button>
-                                <button onClick={() => setAssignForm(null)} className="text-muted-foreground/60 hover:text-foreground text-xs">Cancel</button>
+                                <button onClick={() => setAssignForm(null)} className="text-gray-400 hover:text-foreground text-xs">Cancel</button>
                               </div>
                             </div>
                           ) : (
                             <button
+                              data-keep-menu
                               onClick={() => { setAssignForm({ numberId: num.id, providerId: '' }); setProviderQuery(''); setProviderOptions([]) }}
                               className="flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-secondary"
                             >
@@ -616,6 +656,9 @@ export default function VoiceLinesAdminPage() {
                       >
                         <ShieldCheck className="h-3 w-3" /> Verify routing
                       </button>
+                        </div>
+                        </div>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -625,7 +668,7 @@ export default function VoiceLinesAdminPage() {
         </div>
       )}
 
-      <div className="mt-6 rounded-xl border border-border bg-card/50 p-4 text-xs text-muted-foreground/70 space-y-1">
+      <div className="mt-6 rounded-xl border border-border bg-card/50 p-4 text-xs text-gray-300 space-y-1">
         <p><strong className="text-muted-foreground">Webhook URL to set in Twilio:</strong> <code className="bg-secondary px-1.5 py-0.5 rounded font-mono">https://voice.drivebook.com.au/api/voice/incoming</code></p>
         <p>All purchased numbers receive this webhook automatically; imported console numbers must already carry it.</p>
         <p><strong className="text-muted-foreground">Verification caveat:</strong> “Verify routing” confirms configured Twilio and Vapi endpoints only. It is not proof that a live call will connect or that a provider’s assistant is operationally healthy.</p>
