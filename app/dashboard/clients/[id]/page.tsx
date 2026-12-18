@@ -196,7 +196,7 @@ export default function InstructorClientDetailPage() {
           </div>
           <div className="bg-card rounded-xl border border-border p-4 text-center">
             <DollarSign className="w-5 h-5 text-purple-500 mx-auto mb-1" />
-            <p className="text-lg font-bold text-foreground">${totalSpend.toFixed(0)}</p>
+            <p className="text-lg font-bold text-foreground">${(Number(totalSpend) ?? 0).toFixed(0)}</p>
             <p className="text-xs text-muted-foreground">Total Spend</p>
           </div>
         </div>
@@ -269,7 +269,7 @@ export default function InstructorClientDetailPage() {
                       </p>
                     )}
                   </div>
-                  <p className="text-sm font-semibold text-foreground">${b.price.toFixed(2)}</p>
+                  <p className="text-sm font-semibold text-foreground">${Number(b.price).toFixed(2)}</p>
                 </Link>
               ))}
             </div>
