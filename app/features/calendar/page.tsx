@@ -1,14 +1,22 @@
-import Link from 'next/link';
+import type { Metadata } from 'next'
+import { currentMarketingContext } from '@/lib/marketing/domain-config'
+import { FEATURE_PAGE_META } from '@/lib/marketing/domain-config'
+import { buildFeatureMetadata } from '@/lib/marketing/feature-metadata'
+import { FeatureAudienceNote } from '@/components/marketing/MarketingChrome'
+
+export async function generateMetadata(): Promise<Metadata> {
+  const ctx = currentMarketingContext()
+  if (!FEATURE_PAGE_META['calendar']) return {}
+  return buildFeatureMetadata(ctx, '/features/calendar', FEATURE_PAGE_META['calendar'])
+}import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import PublicNav from '@/components/PublicNav';
 import { Calendar, Clock, Users, Zap } from 'lucide-react';
 
-export const metadata = {
-  title: 'Calendar & Scheduling | DriveBook',
-  description: 'Smart calendar and scheduling tools for service professionals',
-};
+
 
 export default function CalendarFeaturePage() {
+  const ctx = currentMarketingContext()
   return (
     <div className="light min-h-screen bg-background text-foreground">
       <PublicNav />
@@ -23,7 +31,7 @@ export default function CalendarFeaturePage() {
             Smart Calendar & Scheduling
           </h1>
           <p className="text-xl text-muted-foreground max-w-2xl mx-auto">
-            Manage your availability, schedule appointments, and sync with your favorite calendar apps—all in one place.
+            Manage your availability, schedule appointments, and sync with your favorite calendar appsâ€”all in one place.
           </p>
         </div>
 
@@ -63,7 +71,8 @@ export default function CalendarFeaturePage() {
         </div>
 
         {/* CTA */}
-        <div className="bg-gradient-to-r from-violet-600 to-purple-600 text-white rounded-xl p-8 text-center">
+        <FeatureAudienceNote ctx={ctx} />
+      <div className="bg-gradient-to-r from-violet-600 to-purple-600 text-white rounded-xl p-8 text-center">
           <h2 className="text-3xl font-bold mb-4">Ready to simplify your scheduling?</h2>
           <p className="text-lg mb-6 opacity-90">
             Join hundreds of professionals who save hours every week with DriveBook's smart calendar.
@@ -81,3 +90,4 @@ export default function CalendarFeaturePage() {
     </div>
   );
 }
+

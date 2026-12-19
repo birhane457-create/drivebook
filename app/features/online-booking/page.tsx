@@ -4,19 +4,18 @@ import { Calendar, CreditCard, Bell, CheckCircle, XCircle, ChevronRight, Zap, Cl
 import Logo from '@/components/Logo'
 import { FeatureHero, heroPresets } from '@/components/features'
 
+import { currentMarketingContext } from '@/lib/marketing/domain-config'
+import { FEATURE_PAGE_META } from '@/lib/marketing/domain-config'
+import { buildFeatureMetadata } from '@/lib/marketing/feature-metadata'
+import { FeatureAudienceNote } from '@/components/marketing/MarketingChrome'
+
+export async function generateMetadata(): Promise<Metadata> {
+  const ctx = currentMarketingContext()
+  return buildFeatureMetadata(ctx, '/features/online-booking', FEATURE_PAGE_META['online-booking'])
+}
+
 const BASE_URL = process.env.NEXTAUTH_URL || 'https://drivebook.com.au'
 
-export const metadata: Metadata = {
-  title: 'Online Booking for Driving Instructors — Ditch the Phone Tag',
-  description:
-    'DriveBook gives driving instructors a professional online booking page with real-time availability, instant confirmation, and automatic payment collection. No calls, no back-and-forth.',
-  openGraph: {
-    title: 'Online Booking for Driving Instructors | DriveBook',
-    description: 'Real-time availability, instant booking confirmation, automatic payment. Online booking software built for Australian driving instructors.',
-    url: `${BASE_URL}/features/online-booking`,
-  },
-  alternates: { canonical: `${BASE_URL}/features/online-booking` },
-}
 
 function SiteHeader() {
   return (
@@ -39,12 +38,13 @@ function SiteHeader() {
 function SiteFooter() {
   return (
     <footer className="border-t border-border py-10 mt-16 text-center text-foreground/40 text-sm">
-      <p>© {new Date().getFullYear()} DriveBook · <Link href="/privacy" className="hover:text-foreground/60 no-underline">Privacy</Link> · <Link href="/terms" className="hover:text-foreground/60 no-underline">Terms</Link></p>
+      <p>Â© {new Date().getFullYear()} DriveBook Â· <Link href="/privacy" className="hover:text-foreground/60 no-underline">Privacy</Link> Â· <Link href="/terms" className="hover:text-foreground/60 no-underline">Terms</Link></p>
     </footer>
   )
 }
 
 export default function OnlineBookingPage() {
+  const ctx = currentMarketingContext()
   const breadcrumbJsonLd = {
     '@context': 'https://schema.org',
     '@type': 'BreadcrumbList',
@@ -59,10 +59,10 @@ export default function OnlineBookingPage() {
     '@context': 'https://schema.org',
     '@type': 'FAQPage',
     mainEntity: [
-      { '@type': 'Question', name: 'Can students book at any time of day?', acceptedAnswer: { '@type': 'Answer', text: 'Yes. Your booking page is live 24/7. Students can book at midnight, on weekends, or on public holidays — within the availability windows you set.' } },
+      { '@type': 'Question', name: 'Can students book at any time of day?', acceptedAnswer: { '@type': 'Answer', text: 'Yes. Your booking page is live 24/7. Students can book at midnight, on weekends, or on public holidays â€” within the availability windows you set.' } },
       { '@type': 'Question', name: 'How do I get paid for online bookings?', acceptedAnswer: { '@type': 'Answer', text: 'Students pay into their DriveBook wallet at booking time using a credit or debit card. The lesson cost is deducted from their wallet. You receive a weekly payout covering all completed lessons from the prior week.' } },
       { '@type': 'Question', name: 'Can I also record cash and offline bookings?', acceptedAnswer: { '@type': 'Answer', text: 'Yes. DriveBook lets you manually record cash, bank transfer, or phone bookings. They appear in your calendar alongside online bookings so your schedule is always complete.' } },
-      { '@type': 'Question', name: 'What happens if a student cancels?', acceptedAnswer: { '@type': 'Answer', text: 'Your cancellation policy is applied automatically. Cancellations within your policy window trigger a charge deducted from the student\'s wallet. You set the policy — DriveBook enforces it.' } },
+      { '@type': 'Question', name: 'What happens if a student cancels?', acceptedAnswer: { '@type': 'Answer', text: 'Your cancellation policy is applied automatically. Cancellations within your policy window trigger a charge deducted from the student\'s wallet. You set the policy â€” DriveBook enforces it.' } },
       { '@type': 'Question', name: 'Is there a limit on how many bookings I can take?', acceptedAnswer: { '@type': 'Answer', text: 'Booking limits depend on your subscription tier. BASIC has a monthly cap; PRO and above have no booking limits.' } },
     ],
   }
@@ -100,7 +100,7 @@ export default function OnlineBookingPage() {
           }
           description="Replace the phone tag, the text messages, and the manual calendar. Give students a professional booking page where they can see your real availability, book instantly, and pay upfront."
           ctaHref="/teach-with-drivebook"
-          ctaText="Start Free Trial →"
+          ctaText="Start Free Trial â†’"
           ctaGradient={heroPresets.violet.ctaGradient}
           ctaShadow={heroPresets.violet.ctaShadow}
           secondaryLink={{
@@ -115,7 +115,7 @@ export default function OnlineBookingPage() {
           blobColor={heroPresets.violet.blobColor}
         />
 
-        {/* How it works — 3 steps */}
+        {/* How it works â€” 3 steps */}
         <section className="max-w-4xl mx-auto px-4 py-16 md:py-20">
           <div className="text-center mb-12">
             <h2 className="text-3xl font-bold text-foreground mb-3">How It Works</h2>
@@ -150,7 +150,7 @@ export default function OnlineBookingPage() {
                 { icon: Bell, title: 'Automatic reminders', desc: 'SMS and email reminders sent 24 hours before and on the day. No-show rates drop significantly without you doing anything.' },
                 { icon: Calendar, title: 'Offline booking recording', desc: 'Cash or phone bookings can be recorded manually in your dashboard. Your complete schedule is always in one place.' },
                 { icon: CheckCircle, title: 'Cancellation policy enforcement', desc: 'Set your cancellation policy once. DriveBook charges the appropriate fee automatically when a student cancels inside the window.' },
-                { icon: Zap, title: 'No double bookings', desc: 'Slot reservation prevents two students from booking the same time simultaneously. Atomic checkout — the first confirmation wins.' },
+                { icon: Zap, title: 'No double bookings', desc: 'Slot reservation prevents two students from booking the same time simultaneously. Atomic checkout â€” the first confirmation wins.' },
               ].map(({ icon: Icon, title, desc }) => (
                 <div key={title} className="flex gap-4 p-5 rounded-xl bg-white/[0.04] border border-border hover:border-white/20 transition-all">
                   <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-violet-600 to-indigo-600 flex items-center justify-center shrink-0">
@@ -201,7 +201,7 @@ export default function OnlineBookingPage() {
           <h2 className="text-2xl font-bold text-foreground mb-8 text-center">Common Questions</h2>
           <div className="space-y-3">
             {[
-              { q: 'Can students book at any time of day?', a: 'Yes. Your booking page is live 24/7. Students can book at midnight, on weekends, or on public holidays — within the availability windows you set.' },
+              { q: 'Can students book at any time of day?', a: 'Yes. Your booking page is live 24/7. Students can book at midnight, on weekends, or on public holidays â€” within the availability windows you set.' },
               { q: 'How do I get paid for online bookings?', a: 'Students pay into their DriveBook wallet at booking time. You receive a weekly payout covering all completed lessons.' },
               { q: 'Can I also record cash and offline bookings?', a: 'Yes. Manual cash or phone bookings can be recorded in your dashboard. They appear alongside online bookings so your schedule is always complete.' },
               { q: 'What happens if a student cancels?', a: 'Your cancellation policy is applied automatically. Cancellations within your policy window trigger the appropriate fee, deducted from the student\'s wallet.' },
@@ -239,12 +239,13 @@ export default function OnlineBookingPage() {
             <h2 className="text-2xl font-bold text-foreground mb-3">Your Booking Page is Ready in Minutes</h2>
             <p className="text-foreground/60 mb-6 text-sm max-w-md mx-auto">Set up your DriveBook profile, add your availability, and start taking online bookings today.</p>
             <Link href="/teach-with-drivebook" className="inline-block bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white px-10 py-3.5 rounded-xl font-bold no-underline transition-all hover:scale-105 shadow-lg shadow-violet-500/20">
-              Start Free Trial →
+              Start Free Trial â†’
             </Link>
-            <p className="text-foreground/30 text-xs mt-4">No credit card required · Live in under 10 minutes</p>
+            <p className="text-foreground/30 text-xs mt-4">No credit card required Â· Live in under 10 minutes</p>
           </div>
         </section>
       </main>
+      <FeatureAudienceNote ctx={ctx} />
       <SiteFooter />
     </div>
   )

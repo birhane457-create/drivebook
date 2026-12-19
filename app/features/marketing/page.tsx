@@ -1,14 +1,22 @@
-import Link from 'next/link';
+import type { Metadata } from 'next'
+import { currentMarketingContext } from '@/lib/marketing/domain-config'
+import { FEATURE_PAGE_META } from '@/lib/marketing/domain-config'
+import { buildFeatureMetadata } from '@/lib/marketing/feature-metadata'
+import { FeatureAudienceNote } from '@/components/marketing/MarketingChrome'
+
+export async function generateMetadata(): Promise<Metadata> {
+  const ctx = currentMarketingContext()
+  if (!FEATURE_PAGE_META['marketing']) return {}
+  return buildFeatureMetadata(ctx, '/features/marketing', FEATURE_PAGE_META['marketing'])
+}import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import PublicNav from '@/components/PublicNav';
 import { Megaphone, Search, Share2, Star } from 'lucide-react';
 
-export const metadata = {
-  title: 'Marketing & SEO | DriveBook',
-  description: 'Grow your business with powerful marketing tools',
-};
+
 
 export default function MarketingFeaturePage() {
+  const ctx = currentMarketingContext()
   return (
     <div className="light min-h-screen bg-background text-foreground">
       <PublicNav />
@@ -63,7 +71,8 @@ export default function MarketingFeaturePage() {
         </div>
 
         {/* CTA */}
-        <div className="bg-gradient-to-r from-violet-600 to-purple-600 text-white rounded-xl p-8 text-center">
+        <FeatureAudienceNote ctx={ctx} />
+      <div className="bg-gradient-to-r from-violet-600 to-purple-600 text-white rounded-xl p-8 text-center">
           <h2 className="text-3xl font-bold mb-4">Get More Clients</h2>
           <p className="text-lg mb-6 opacity-90">
             Stop relying on word-of-mouth alone. Let DriveBook help you attract and convert more clients online.
@@ -81,3 +90,4 @@ export default function MarketingFeaturePage() {
     </div>
   );
 }
+

@@ -4,19 +4,18 @@ import { CreditCard, CheckCircle, ChevronRight, Zap, Shield, Clock, BarChart3, P
 import Logo from '@/components/Logo'
 import { FeatureHero, heroPresets } from '@/components/features'
 
+import { currentMarketingContext } from '@/lib/marketing/domain-config'
+import { FEATURE_PAGE_META } from '@/lib/marketing/domain-config'
+import { buildFeatureMetadata } from '@/lib/marketing/feature-metadata'
+import { FeatureAudienceNote } from '@/components/marketing/MarketingChrome'
+
+export async function generateMetadata(): Promise<Metadata> {
+  const ctx = currentMarketingContext()
+  return buildFeatureMetadata(ctx, '/features/payments', FEATURE_PAGE_META['payments'])
+}
+
 const BASE_URL = process.env.NEXTAUTH_URL || 'https://drivebook.com.au'
 
-export const metadata: Metadata = {
-  title: 'Online Payments for Driving Instructors — Wallet, Packages & Payouts | DriveBook',
-  description:
-    'DriveBook handles all payment collection, lesson packages, weekly instructor payouts, and refunds. Students pay upfront. You get paid automatically. Powered by Stripe.',
-  openGraph: {
-    title: 'Payment System for Driving Instructors | DriveBook',
-    description: 'Upfront lesson payments, prepaid packages, automatic weekly payouts. No invoice chasing. Powered by Stripe.',
-    url: `${BASE_URL}/features/payments`,
-  },
-  alternates: { canonical: `${BASE_URL}/features/payments` },
-}
 
 function SiteHeader() {
   return (
@@ -37,12 +36,13 @@ function SiteHeader() {
 function SiteFooter() {
   return (
     <footer className="border-t border-border py-10 mt-16 text-center text-foreground/40 text-sm">
-      <p>© {new Date().getFullYear()} DriveBook · <Link href="/privacy" className="hover:text-foreground/60 no-underline">Privacy</Link> · <Link href="/terms" className="hover:text-foreground/60 no-underline">Terms</Link></p>
+      <p>Â© {new Date().getFullYear()} DriveBook Â· <Link href="/privacy" className="hover:text-foreground/60 no-underline">Privacy</Link> Â· <Link href="/terms" className="hover:text-foreground/60 no-underline">Terms</Link></p>
     </footer>
   )
 }
 
 export default function PaymentsPage() {
+  const ctx = currentMarketingContext()
   const breadcrumbJsonLd = {
     '@context': 'https://schema.org', '@type': 'BreadcrumbList',
     itemListElement: [
@@ -57,7 +57,7 @@ export default function PaymentsPage() {
     mainEntity: [
       { '@type': 'Question', name: 'How do students pay for lessons on DriveBook?', acceptedAnswer: { '@type': 'Answer', text: 'Students load credit into their DriveBook wallet using a card payment. When they book a lesson, the cost is deducted from their wallet automatically. They never need to pay again for each individual lesson once the wallet is loaded.' } },
       { '@type': 'Question', name: 'When do instructors get paid?', acceptedAnswer: { '@type': 'Answer', text: 'Instructors receive a weekly payout every Tuesday covering all completed lessons from the prior week. The payout is automatically calculated after deducting the platform commission.' } },
-      { '@type': 'Question', name: 'What payment methods do students use?', acceptedAnswer: { '@type': 'Answer', text: 'Students pay via credit or debit card through Stripe. All major Australian cards are accepted. DriveBook never stores card details — all payment processing is handled by Stripe.' } },
+      { '@type': 'Question', name: 'What payment methods do students use?', acceptedAnswer: { '@type': 'Answer', text: 'Students pay via credit or debit card through Stripe. All major Australian cards are accepted. DriveBook never stores card details â€” all payment processing is handled by Stripe.' } },
       { '@type': 'Question', name: 'Can I record cash payments in DriveBook?', acceptedAnswer: { '@type': 'Answer', text: 'Yes. Cash and bank transfer payments can be recorded manually in your DriveBook dashboard. They appear in your revenue records alongside online payments.' } },
       { '@type': 'Question', name: 'How are refunds handled?', acceptedAnswer: { '@type': 'Answer', text: 'Cancellation refunds are returned to the student\'s wallet automatically. Refunds to the original payment card are available on request through DriveBook support.' } },
     ],
@@ -73,7 +73,7 @@ export default function PaymentsPage() {
         <FeatureHero
           gradientClasses={heroPresets.emerald.gradient}
           badgeIcon={Shield}
-          badgeText="Powered by Stripe · PCI compliant"
+          badgeText="Powered by Stripe Â· PCI compliant"
           badgeColors={heroPresets.emerald.badgeColors}
           title={
             <>
@@ -83,7 +83,7 @@ export default function PaymentsPage() {
           }
           description="Students pay upfront when booking. Lesson costs are deducted automatically. You receive a weekly payout without lifting a finger."
           ctaHref="/teach-with-drivebook"
-          ctaText="Start Free Trial →"
+          ctaText="Start Free Trial â†’"
           ctaGradient={heroPresets.emerald.ctaGradient}
           ctaShadow={heroPresets.emerald.ctaShadow}
           breadcrumb={{
@@ -97,7 +97,7 @@ export default function PaymentsPage() {
         {/* How money flows */}
         <section className="max-w-4xl mx-auto px-4 py-16 md:py-20">
           <h2 className="text-3xl font-bold text-foreground text-center mb-3">How Money Flows</h2>
-          <p className="text-foreground/50 text-center text-sm mb-12">From student card to instructor bank account — fully automated.</p>
+          <p className="text-foreground/50 text-center text-sm mb-12">From student card to instructor bank account â€” fully automated.</p>
           <div className="space-y-3 max-w-2xl mx-auto">
             {[
               { n: '1', label: 'Student loads wallet', detail: 'Student pays via card into their DriveBook wallet. Stripe processes the payment. Card details never touch DriveBook servers.' },
@@ -149,8 +149,8 @@ export default function PaymentsPage() {
           <h2 className="text-2xl font-bold text-foreground mb-8 text-center">Common Questions</h2>
           <div className="space-y-3">
             {[
-              { q: 'How do students pay?', a: 'Students load credit into their DriveBook wallet via card. Lesson costs are deducted from the wallet at booking — no individual payments per lesson.' },
-              { q: 'When do instructors get paid?', a: 'Weekly payouts every Tuesday, covering all completed lessons from the prior week. Automatic — no action required.' },
+              { q: 'How do students pay?', a: 'Students load credit into their DriveBook wallet via card. Lesson costs are deducted from the wallet at booking â€” no individual payments per lesson.' },
+              { q: 'When do instructors get paid?', a: 'Weekly payouts every Tuesday, covering all completed lessons from the prior week. Automatic â€” no action required.' },
               { q: 'What payment methods are accepted?', a: 'Credit and debit cards via Stripe. All major Australian cards accepted. No card data stored on DriveBook.' },
               { q: 'Can I record cash payments?', a: 'Yes. Cash and bank transfer payments can be recorded manually and appear in your revenue records alongside online payments.' },
               { q: 'How are refunds handled?', a: 'Cancellation refunds go to the student wallet automatically. Refunds to the original card are available on request through support.' },
@@ -187,12 +187,13 @@ export default function PaymentsPage() {
             <h2 className="text-2xl font-bold text-foreground mb-3">Stop Chasing Payments</h2>
             <p className="text-foreground/60 mb-6 text-sm max-w-md mx-auto">DriveBook's payment system is included on all plans. Students pay upfront, you get paid weekly.</p>
             <Link href="/teach-with-drivebook" className="inline-block bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white px-10 py-3.5 rounded-xl font-bold no-underline transition-all hover:scale-105 shadow-lg shadow-emerald-500/20">
-              Start Free Trial →
+              Start Free Trial â†’
             </Link>
             <p className="text-foreground/30 text-xs mt-4">No credit card required</p>
           </div>
         </section>
       </main>
+      <FeatureAudienceNote ctx={ctx} />
       <SiteFooter />
     </div>
   )

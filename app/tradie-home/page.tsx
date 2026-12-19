@@ -7,49 +7,55 @@ import TradiePricingTiers from '@/components/tradies/PricingTiers'
 import TradieTrustBand from '@/components/tradies/TrustBand'
 import TradieFaq from '@/components/tradies/Faq'
 import TradieCtaFooter from '@/components/tradies/CtaFooter'
+import { resolveMarketingContext } from '@/lib/marketing/domain-config'
+import { MarketingHeader, MarketingFooter } from '@/components/marketing/MarketingChrome'
+
 
 /**
- * DriveBook for Tradies landing — served for GET/HEAD '/' on the bare
+ * DriveBook for Tradies landing â€” served for GET/HEAD '/' on the bare
  * drivebook.au host via middleware rewrite. Marketing surface only: every
  * account action links to the canonical marketplace domain.
  *
  * SEO: self-canonical on the tradie origin (no cross-domain duplication of the
  * marketplace landing copy), distinct title/description/OG, Organization +
- * SoftwareApplication JSON-LD only — LocalBusiness is intentionally omitted
+ * SoftwareApplication JSON-LD only â€” LocalBusiness is intentionally omitted
  * because this page markets SaaS software, not a physical local business.
  */
 export const dynamic = 'force-dynamic'
 
 const TRADIE_ORIGIN = `https://${TRADIE_ROOT_DOMAIN}`
 
-export const metadata: Metadata = {
-  metadataBase: new URL(TRADIE_ORIGIN),
-  title: 'DriveBook for Tradies — Job Booking & Business Management Software',
-  description:
-    'Run your trade business on DriveBook: online job booking, quotes, reminders, receipts and an AI phone receptionist that answers every call while you are on the tools. Built for plumbers, electricians, beauty and tax professionals.',
-  alternates: { canonical: TRADIE_ORIGIN },
-  robots: { index: true, follow: true },
-  openGraph: {
-    type: 'website',
-    locale: 'en_AU',
-    url: TRADIE_ORIGIN,
-    siteName: 'DriveBook for Tradies',
-    title: 'DriveBook for Tradies — Booking & Business Management Software',
+export async function generateMetadata(): Promise<Metadata> {
+  return {
+    metadataBase: new URL(TRADIE_ORIGIN),
+    title: 'DriveBook for Tradies â€” Job Booking & Business Management Software',
     description:
-      'Online job booking, quotes, reminders, receipts and a 24/7 AI phone receptionist for Australian trade and service businesses.',
-    images: [{ url: '/og-image.png', width: 1200, height: 630, alt: 'DriveBook for Tradies' }],
-  },
-  twitter: {
-    card: 'summary_large_image',
-    title: 'DriveBook for Tradies — Booking & Business Management Software',
-    description: 'Job booking, quotes and an AI phone receptionist for Australian trade businesses.',
-    images: ['/og-image.png'],
-  },
+      'Run your trade business on DriveBook: online job booking, quotes, reminders, receipts and an AI phone receptionist that answers every call while you are on the tools. Built for plumbers, electricians, beauty and tax professionals.',
+    alternates: { canonical: TRADIE_ORIGIN },
+    robots: { index: true, follow: true },
+    openGraph: {
+      type: 'website',
+      locale: 'en_AU',
+      url: TRADIE_ORIGIN,
+      siteName: 'DriveBook for Tradies',
+      title: 'DriveBook for Tradies â€” Booking & Business Management Software',
+      description:
+        'Online job booking, quotes, reminders, receipts and a 24/7 AI phone receptionist for Australian trade and service businesses.',
+      images: [{ url: '/og-image.png', width: 1200, height: 630, alt: 'DriveBook for Tradies' }],
+    },
+    twitter: {
+      card: 'summary_large_image',
+      title: 'DriveBook for Tradies â€” Booking & Business Management Software',
+      description: 'Job booking, quotes and an AI phone receptionist for Australian trade businesses.',
+      images: ['/og-image.png'],
+    },
+  }
 }
 
 const REGISTER_URL = `https://${process.env.NEXT_PUBLIC_ROOT_DOMAIN || 'drivebook.com.au'}/register/tradies`
 
 export default function TradieHomePage() {
+  const ctx = resolveMarketingContext('TRADIE_ROOT')
   const tiers = [
     {
       tier: 'Basic',

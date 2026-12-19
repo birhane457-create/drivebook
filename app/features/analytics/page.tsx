@@ -1,14 +1,22 @@
-import Link from 'next/link';
+import type { Metadata } from 'next'
+import { currentMarketingContext } from '@/lib/marketing/domain-config'
+import { FEATURE_PAGE_META } from '@/lib/marketing/domain-config'
+import { buildFeatureMetadata } from '@/lib/marketing/feature-metadata'
+import { FeatureAudienceNote } from '@/components/marketing/MarketingChrome'
+
+export async function generateMetadata(): Promise<Metadata> {
+  const ctx = currentMarketingContext()
+  if (!FEATURE_PAGE_META['analytics']) return {}
+  return buildFeatureMetadata(ctx, '/features/analytics', FEATURE_PAGE_META['analytics'])
+}import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import PublicNav from '@/components/PublicNav';
 import { BarChart3, TrendingUp, PieChart, DollarSign } from 'lucide-react';
 
-export const metadata = {
-  title: 'Analytics & Insights | DriveBook',
-  description: 'Track your business performance with powerful analytics',
-};
+
 
 export default function AnalyticsFeaturePage() {
+  const ctx = currentMarketingContext()
   return (
     <div className="light min-h-screen bg-background text-foreground">
       <PublicNav />
@@ -63,7 +71,8 @@ export default function AnalyticsFeaturePage() {
         </div>
 
         {/* CTA */}
-        <div className="bg-gradient-to-r from-violet-600 to-purple-600 text-white rounded-xl p-8 text-center">
+        <FeatureAudienceNote ctx={ctx} />
+      <div className="bg-gradient-to-r from-violet-600 to-purple-600 text-white rounded-xl p-8 text-center">
           <h2 className="text-3xl font-bold mb-4">Turn Data Into Growth</h2>
           <p className="text-lg mb-6 opacity-90">
             Get the insights you need to grow your business smarter, not harder.
@@ -81,3 +90,4 @@ export default function AnalyticsFeaturePage() {
     </div>
   );
 }
+

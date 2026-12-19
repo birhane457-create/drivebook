@@ -1,22 +1,20 @@
+
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { Users, BarChart3, CheckCircle, XCircle, ChevronRight, Zap, Calendar, CreditCard, Building } from 'lucide-react'
 import Logo from '@/components/Logo'
 import { FeatureHero, heroPresets } from '@/components/features'
+import { notFound } from 'next/navigation'
+import { currentMarketingContext } from '@/lib/marketing/domain-config'
+
+export async function generateMetadata() {
+  const ctx = currentMarketingContext()
+  if (ctx.audience === 'tradies') return { robots: { index: false } }
+  return { title: 'Driving School Management Software â€” Multi-Instructor Dashboard | DriveBook', description: 'Manage multiple driving instructors from one dashboard.', alternates: { canonical: ctx.canonicalOrigin + '/features/multi-instructor' } }
+}
 
 const BASE_URL = process.env.NEXTAUTH_URL || 'https://drivebook.com.au'
 
-export const metadata: Metadata = {
-  title: 'Driving School Management Software — Multi-Instructor Dashboard | DriveBook',
-  description:
-    'Manage multiple driving instructors from one dashboard. Individual calendars, per-instructor reporting, centralised payouts, and school-level branding. DriveBook STUDIO and BUSINESS plans.',
-  openGraph: {
-    title: 'Multi-Instructor Driving School Management | DriveBook',
-    description: 'One dashboard for your whole driving school. Individual instructor calendars, performance reports, centralised payouts.',
-    url: `${BASE_URL}/features/multi-instructor`,
-  },
-  alternates: { canonical: `${BASE_URL}/features/multi-instructor` },
-}
 
 function SiteHeader() {
   return (
@@ -37,12 +35,14 @@ function SiteHeader() {
 function SiteFooter() {
   return (
     <footer className="border-t border-border py-10 mt-16 text-center text-foreground/40 text-sm">
-      <p>© {new Date().getFullYear()} DriveBook · <Link href="/privacy" className="hover:text-foreground/60 no-underline">Privacy</Link> · <Link href="/terms" className="hover:text-foreground/60 no-underline">Terms</Link></p>
+      <p>Â© {new Date().getFullYear()} DriveBook Â· <Link href="/privacy" className="hover:text-foreground/60 no-underline">Privacy</Link> Â· <Link href="/terms" className="hover:text-foreground/60 no-underline">Terms</Link></p>
     </footer>
   )
 }
 
 export default function MultiInstructorPage() {
+  const ctx = currentMarketingContext()
+  if (ctx.audience === 'tradies') notFound()
   const breadcrumbJsonLd = {
     '@context': 'https://schema.org', '@type': 'BreadcrumbList',
     itemListElement: [
@@ -57,7 +57,7 @@ export default function MultiInstructorPage() {
     mainEntity: [
       { '@type': 'Question', name: 'Can each instructor manage their own availability?', acceptedAnswer: { '@type': 'Answer', text: 'Yes. Each instructor has their own login and manages their own calendar. The school admin can view all instructor availability centrally but instructors operate independently.' } },
       { '@type': 'Question', name: 'How do payouts work for multiple instructors?', acceptedAnswer: { '@type': 'Answer', text: 'DriveBook calculates each instructor\'s earnings weekly and the admin sees a payout breakdown per instructor. Platform commission is deducted automatically before the payout calculation.' } },
-      { '@type': 'Question', name: 'Is there a limit on the number of instructors?', acceptedAnswer: { '@type': 'Answer', text: 'STUDIO supports 2–6 instructors. BUSINESS supports unlimited instructors. Both plans include the full multi-instructor management feature set.' } },
+      { '@type': 'Question', name: 'Is there a limit on the number of instructors?', acceptedAnswer: { '@type': 'Answer', text: 'STUDIO supports 2â€“6 instructors. BUSINESS supports unlimited instructors. Both plans include the full multi-instructor management feature set.' } },
       { '@type': 'Question', name: 'Can I give instructors different permission levels?', acceptedAnswer: { '@type': 'Answer', text: 'Role-based access is available on the BUSINESS plan. Admin, manager, and instructor roles each have different levels of visibility and control.' } },
     ],
   }
@@ -80,9 +80,9 @@ export default function MultiInstructorPage() {
               <span className="bg-gradient-to-r from-pink-300 to-violet-300 bg-clip-text text-transparent">From One Dashboard</span>
             </>
           }
-          description="Individual instructor calendars, per-instructor earnings, student assignment, and school-level branding — all visible to the school owner from one admin view."
+          description="Individual instructor calendars, per-instructor earnings, student assignment, and school-level branding â€” all visible to the school owner from one admin view."
           ctaHref="/teach-with-drivebook"
-          ctaText="Start Free Trial →"
+          ctaText="Start Free Trial â†’"
           ctaGradient={heroPresets.pink.ctaGradient}
           ctaShadow={heroPresets.pink.ctaShadow}
           breadcrumb={{
@@ -99,7 +99,7 @@ export default function MultiInstructorPage() {
           <div className="grid md:grid-cols-3 gap-5">
             {[
               { icon: Calendar, colour: 'from-violet-600 to-indigo-600', title: 'All instructor calendars', desc: 'See every instructor\'s bookings, availability, and gaps in one view. Spot scheduling issues before they become problems.' },
-              { icon: BarChart3, colour: 'from-pink-600 to-rose-600', title: 'Per-instructor performance', desc: 'Booking completion rate, cancellation rate, revenue, review scores, and student count — per instructor, per period.' },
+              { icon: BarChart3, colour: 'from-pink-600 to-rose-600', title: 'Per-instructor performance', desc: 'Booking completion rate, cancellation rate, revenue, review scores, and student count â€” per instructor, per period.' },
               { icon: Users, colour: 'from-emerald-600 to-teal-600', title: 'Student assignment', desc: 'Assign new students to specific instructors from the admin panel. Reassign students when an instructor is unavailable or leaves.' },
               { icon: CreditCard, colour: 'from-amber-500 to-orange-500', title: 'Centralised payouts', desc: 'Weekly payout run covers all instructors. Each instructor\'s earnings are calculated separately with the school commission deducted.' },
               { icon: Zap, colour: 'from-indigo-600 to-blue-600', title: 'School branding', desc: 'One logo and colour applied to all instructor profiles. Consistent brand appearance across every instructor on your team.' },
@@ -169,8 +169,8 @@ export default function MultiInstructorPage() {
             {[
               { q: 'Can each instructor manage their own availability?', a: 'Yes. Each instructor has their own login and manages their own calendar. The school admin can view all availability centrally.' },
               { q: 'How do payouts work for multiple instructors?', a: 'DriveBook calculates each instructor\'s earnings weekly. The admin sees a payout breakdown per instructor. Platform commission is deducted automatically.' },
-              { q: 'Is there a limit on instructor count?', a: 'STUDIO supports 2–6 instructors. BUSINESS supports unlimited.' },
-              { q: 'Can I give instructors different permission levels?', a: 'Role-based access is available on BUSINESS — admin, manager, and instructor roles with different visibility and control.' },
+              { q: 'Is there a limit on instructor count?', a: 'STUDIO supports 2â€“6 instructors. BUSINESS supports unlimited.' },
+              { q: 'Can I give instructors different permission levels?', a: 'Role-based access is available on BUSINESS â€” admin, manager, and instructor roles with different visibility and control.' },
             ].map(({ q, a }) => (
               <div key={q} className="bg-white/[0.04] border border-border rounded-xl p-5">
                 <p className="font-semibold text-foreground mb-2 text-sm">{q}</p>
@@ -202,9 +202,9 @@ export default function MultiInstructorPage() {
         <section className="max-w-3xl mx-auto px-4 pb-16">
           <div className="rounded-2xl bg-gradient-to-br from-pink-900/60 to-violet-900/60 border border-pink-500/30 p-10 text-center">
             <h2 className="text-2xl font-bold text-foreground mb-3">Ready to Manage Your School Properly?</h2>
-            <p className="text-foreground/60 mb-6 text-sm max-w-md mx-auto">Start on STUDIO for 2–6 instructors. Upgrade to BUSINESS when you need unlimited.</p>
+            <p className="text-foreground/60 mb-6 text-sm max-w-md mx-auto">Start on STUDIO for 2â€“6 instructors. Upgrade to BUSINESS when you need unlimited.</p>
             <Link href="/teach-with-drivebook" className="inline-block bg-gradient-to-r from-pink-600 to-violet-600 hover:from-pink-500 hover:to-violet-500 text-white px-10 py-3.5 rounded-xl font-bold no-underline transition-all hover:scale-105 shadow-lg shadow-pink-500/20">
-              Start Free Trial →
+              Start Free Trial â†’
             </Link>
             <p className="text-foreground/30 text-xs mt-4">No credit card required</p>
           </div>

@@ -42,8 +42,23 @@ export const TRADIE_ALLOWED_EXACT_PATHS = new Set<string>([
   '/logo.png',
 ])
 
+/** Feature routes exclusive to the marketplace audience; the bare tradie host
+ * 308-redirects these paths to the canonical marketplace origin so driving-
+ * school surfaces (student progress, multi-instructor) never render under the
+ * tradies marketing domain. */
+const TRADIE_EXCLUSIVE_PATH_PREFIXES = [
+  '/features/student-progress',
+  '/features/multi-instructor',
+]
+
+function isTradieExclusivePath(pathname: string): boolean {
+  return TRADIE_EXCLUSIVE_PATH_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + '/'))
+}
+
 export function isTradieAllowedPath(pathname: string): boolean {
   if (pathname.startsWith('/_next/') || pathname.startsWith('/static/')) return true
+  if (pathname.startsWith('/features/') || pathname.startsWith('/industries/')) return true
+  if (pathname.startsWith('/register/') || pathname.startsWith('/blog/') || pathname.startsWith('/compare/')) return true
   return TRADIE_ALLOWED_EXACT_PATHS.has(pathname)
 }
 
@@ -81,6 +96,9 @@ export function decideTradieRouting(
   }
 
   // family === 'BARE'
+  if (isTradieExclusivePath(pathname)) {
+    return { kind: 'redirect-canonical' }
+  }
   if (m !== 'GET' && m !== 'HEAD') {
     return pathname === '/'
       ? { kind: 'method-not-allowed' }

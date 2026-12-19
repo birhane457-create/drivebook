@@ -1,21 +1,27 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { BarChart3, CheckCircle, ChevronRight, Zap, BookOpen, MessageSquare, TrendingUp } from 'lucide-react'
+import { notFound } from 'next/navigation'
 import Logo from '@/components/Logo'
 import { FeatureHero, heroPresets } from '@/components/features'
+import { currentMarketingContext } from '@/lib/marketing/domain-config'
+import { FEATURE_PAGE_META } from '@/lib/marketing/domain-config'
+import { buildFeatureMetadata } from '@/lib/marketing/feature-metadata'
 
 const BASE_URL = process.env.NEXTAUTH_URL || 'https://drivebook.com.au'
 
-export const metadata: Metadata = {
-  title: 'Student Progress Tracking for Driving Instructors | DriveBook',
-  description:
-    'Log lesson notes after every session. Track student skill development toward PDA readiness. Students see their own progress dashboard. All included in DriveBook.',
-  openGraph: {
-    title: 'Student Progress Tracking for Driving Instructors | DriveBook',
-    description: 'Track student skill development, log lesson notes, and prepare students for their PDA — all from one dashboard.',
-    url: `${BASE_URL}/features/student-progress`,
-  },
-  alternates: { canonical: `${BASE_URL}/features/student-progress` },
+export async function generateMetadata(): Promise<Metadata> {
+  const ctx = currentMarketingContext()
+  if (ctx.audience === 'tradies') return { robots: { index: false } }
+  return buildFeatureMetadata(ctx, '/features/student-progress', {
+    marketplace: {
+      title: 'Student Progress Tracking for Driving Instructors | DriveBook',
+      description: 'Log lesson notes after every session. Track student skill development toward PDA readiness. Students see their own progress dashboard. All included in DriveBook.',
+      ogTitle: 'Student Progress Tracking for Driving Instructors | DriveBook',
+      ogDescription: 'Track student skill development, log lesson notes, and prepare students for their PDA â€” all from one dashboard.',
+    },
+    tradies: { title: '', description: '', ogTitle: '', ogDescription: '' },
+  })
 }
 
 function SiteHeader() {
@@ -37,12 +43,14 @@ function SiteHeader() {
 function SiteFooter() {
   return (
     <footer className="border-t border-border py-10 mt-16 text-center text-foreground/40 text-sm">
-      <p>© {new Date().getFullYear()} DriveBook · <Link href="/privacy" className="hover:text-foreground/60 no-underline">Privacy</Link> · <Link href="/terms" className="hover:text-foreground/60 no-underline">Terms</Link></p>
+      <p>Â© {new Date().getFullYear()} DriveBook Â· <Link href="/privacy" className="hover:text-foreground/60 no-underline">Privacy</Link> Â· <Link href="/terms" className="hover:text-foreground/60 no-underline">Terms</Link></p>
     </footer>
   )
 }
 
 export default function StudentProgressPage() {
+  const ctx = currentMarketingContext()
+  if (ctx.audience === 'tradies') notFound()
   const breadcrumbJsonLd = {
     '@context': 'https://schema.org',
     '@type': 'BreadcrumbList',
@@ -60,7 +68,7 @@ export default function StudentProgressPage() {
       { '@type': 'Question', name: 'Can students see their own progress?', acceptedAnswer: { '@type': 'Answer', text: 'Yes. Students have their own dashboard where they can view lesson notes and progress after each session. Instructors control what feedback is visible.' } },
       { '@type': 'Question', name: 'Does DriveBook tell students when they are ready for the PDA?', acceptedAnswer: { '@type': 'Answer', text: 'No. DriveBook displays progress as a teaching guide. Only the instructor determines PDA readiness. The platform includes a disclaimer making this clear.' } },
       { '@type': 'Question', name: 'Can I track progress for multiple students at once?', acceptedAnswer: { '@type': 'Answer', text: 'Yes. Your instructor dashboard shows all active students and their progress status at a glance. You can click into any student to see their full lesson history.' } },
-      { '@type': 'Question', name: 'How long does it take to log lesson notes?', acceptedAnswer: { '@type': 'Answer', text: 'Most instructors complete a lesson note in 2–3 minutes. The interface is designed for quick entry immediately after a lesson — while parked, before moving to the next student.' } },
+      { '@type': 'Question', name: 'How long does it take to log lesson notes?', acceptedAnswer: { '@type': 'Answer', text: 'Most instructors complete a lesson note in 2â€“3 minutes. The interface is designed for quick entry immediately after a lesson â€” while parked, before moving to the next student.' } },
     ],
   }
 
@@ -86,7 +94,7 @@ export default function StudentProgressPage() {
           }
           description="Log lesson notes after each session. Track skill development over time. Let students see their own progress. Prepare them precisely for their PDA."
           ctaHref="/teach-with-drivebook"
-          ctaText="Start Free Trial →"
+          ctaText="Start Free Trial â†’"
           ctaGradient={heroPresets.violet.ctaGradient}
           ctaShadow={heroPresets.violet.ctaShadow}
           breadcrumb={{
@@ -103,9 +111,9 @@ export default function StudentProgressPage() {
           <p className="text-foreground/50 text-center mb-12 text-sm">Three minutes after each lesson. Visible to the student immediately.</p>
           <div className="grid md:grid-cols-3 gap-6">
             {[
-              { n: '1', icon: MessageSquare, colour: 'from-violet-600 to-purple-600', title: 'Log notes after the lesson', desc: 'After each lesson ends, open DriveBook and spend 2–3 minutes logging what was covered, what went well, and what needs work next session.' },
-              { n: '2', icon: BarChart3, colour: 'from-pink-600 to-rose-600', title: 'Skills tracked over time', desc: 'Each note contributes to a running picture of the student\'s development across key skill areas — from road positioning to PDA manoeuvres.' },
-              { n: '3', icon: TrendingUp, colour: 'from-emerald-600 to-teal-600', title: 'Student sees their dashboard', desc: 'Students log into their DriveBook dashboard and see their progress, lesson history, and what their instructor noted — keeping them engaged between sessions.' },
+              { n: '1', icon: MessageSquare, colour: 'from-violet-600 to-purple-600', title: 'Log notes after the lesson', desc: 'After each lesson ends, open DriveBook and spend 2â€“3 minutes logging what was covered, what went well, and what needs work next session.' },
+              { n: '2', icon: BarChart3, colour: 'from-pink-600 to-rose-600', title: 'Skills tracked over time', desc: 'Each note contributes to a running picture of the student\'s development across key skill areas â€” from road positioning to PDA manoeuvres.' },
+              { n: '3', icon: TrendingUp, colour: 'from-emerald-600 to-teal-600', title: 'Student sees their dashboard', desc: 'Students log into their DriveBook dashboard and see their progress, lesson history, and what their instructor noted â€” keeping them engaged between sessions.' },
             ].map(({ n, icon: Icon, colour, title, desc }) => (
               <div key={n} className="relative bg-white/[0.04] border border-border rounded-2xl p-6 hover:border-white/20 transition-all">
                 <div className={`w-10 h-10 rounded-xl bg-gradient-to-br ${colour} flex items-center justify-center mb-4 shadow-lg`}>
@@ -166,7 +174,7 @@ export default function StudentProgressPage() {
               { icon: BookOpen, title: 'Never repeat yourself', desc: 'Starting a new lesson without notes means asking the student what you covered last time. With DriveBook, you open their record and know instantly.' },
               { icon: TrendingUp, title: 'Students stay engaged', desc: 'Students who can see their own progress between lessons are more motivated and more likely to book their next session promptly.' },
               { icon: CheckCircle, title: 'Dispute protection', desc: 'If a student later disputes their lesson history or PDA readiness, your logged notes are a factual record of what was covered and when.' },
-              { icon: BarChart3, title: 'Identify patterns', desc: 'Across your full student base, you can spot which skills consistently take longer to develop — and adjust your teaching approach accordingly.' },
+              { icon: BarChart3, title: 'Identify patterns', desc: 'Across your full student base, you can spot which skills consistently take longer to develop â€” and adjust your teaching approach accordingly.' },
             ].map(({ icon: Icon, title, desc }) => (
               <div key={title} className="flex gap-4 p-5 rounded-xl bg-white/[0.04] border border-border hover:border-white/20 transition-all">
                 <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-violet-600 to-indigo-600 flex items-center justify-center shrink-0">
@@ -187,9 +195,9 @@ export default function StudentProgressPage() {
           <div className="space-y-3">
             {[
               { q: 'Can students see their own progress?', a: 'Yes. Students have their own dashboard showing lesson notes and progress after each session. Instructors control what feedback is visible.' },
-              { q: 'Does DriveBook tell students when they\'re ready for the PDA?', a: 'No. DriveBook displays progress as a teaching guide only. PDA readiness is always determined by the instructor — not the platform.' },
+              { q: 'Does DriveBook tell students when they\'re ready for the PDA?', a: 'No. DriveBook displays progress as a teaching guide only. PDA readiness is always determined by the instructor â€” not the platform.' },
               { q: 'Can I track progress for multiple students?', a: 'Yes. Your dashboard shows all active students and their progress status at a glance. Click any student for their full lesson history.' },
-              { q: 'How long does logging take?', a: 'Most instructors complete a lesson note in 2–3 minutes — designed for quick entry while parked immediately after a lesson.' },
+              { q: 'How long does logging take?', a: 'Most instructors complete a lesson note in 2â€“3 minutes â€” designed for quick entry while parked immediately after a lesson.' },
             ].map(({ q, a }) => (
               <div key={q} className="bg-white/[0.04] border border-border rounded-xl p-5">
                 <p className="font-semibold text-foreground mb-2 text-sm">{q}</p>
@@ -222,7 +230,7 @@ export default function StudentProgressPage() {
             <h2 className="text-2xl font-bold text-foreground mb-3">Build Better Students, Faster</h2>
             <p className="text-foreground/60 mb-6 text-sm max-w-md mx-auto">Progress tracking is included on every DriveBook plan.</p>
             <Link href="/teach-with-drivebook" className="inline-block bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white px-10 py-3.5 rounded-xl font-bold no-underline transition-all hover:scale-105 shadow-lg shadow-violet-500/20">
-              Start Free Trial →
+              Start Free Trial â†’
             </Link>
             <p className="text-foreground/30 text-xs mt-4">No credit card required</p>
           </div>

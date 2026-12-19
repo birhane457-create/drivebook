@@ -4,19 +4,18 @@ import { Phone, Clock, CheckCircle, XCircle, ChevronRight, Zap, MessageSquare, C
 import Logo from '@/components/Logo'
 import { FeatureHero, heroPresets } from '@/components/features'
 
+import { currentMarketingContext } from '@/lib/marketing/domain-config'
+import { FEATURE_PAGE_META } from '@/lib/marketing/domain-config'
+import { buildFeatureMetadata } from '@/lib/marketing/feature-metadata'
+import { FeatureAudienceNote } from '@/components/marketing/MarketingChrome'
+
+export async function generateMetadata(): Promise<Metadata> {
+  const ctx = currentMarketingContext()
+  return buildFeatureMetadata(ctx, '/features/ai-receptionist', FEATURE_PAGE_META['ai-receptionist'])
+}
+
 const BASE_URL = process.env.NEXTAUTH_URL || 'https://drivebook.com.au'
 
-export const metadata: Metadata = {
-  title: 'AI Phone Receptionist for Driving Schools — 24/7 Booking Automation',
-  description:
-    'DriveBook\'s AI receptionist answers every call, checks your live calendar, books the lesson, and sends an SMS confirmation — while you\'re teaching. No missed calls. No lost bookings.',
-  openGraph: {
-    title: 'AI Phone Receptionist for Driving Schools | DriveBook',
-    description: 'Answer every call 24/7 with AI. Books lessons, sends confirmations, never misses a booking. For driving instructors in Australia.',
-    url: `${BASE_URL}/features/ai-receptionist`,
-  },
-  alternates: { canonical: `${BASE_URL}/features/ai-receptionist` },
-}
 
 function SiteHeader() {
   return (
@@ -39,12 +38,13 @@ function SiteHeader() {
 function SiteFooter() {
   return (
     <footer className="border-t border-border py-10 mt-16 text-center text-foreground/40 text-sm">
-      <p>© {new Date().getFullYear()} DriveBook · <Link href="/privacy" className="hover:text-foreground/60 no-underline">Privacy</Link> · <Link href="/terms" className="hover:text-foreground/60 no-underline">Terms</Link></p>
+      <p>Â© {new Date().getFullYear()} DriveBook Â· <Link href="/privacy" className="hover:text-foreground/60 no-underline">Privacy</Link> Â· <Link href="/terms" className="hover:text-foreground/60 no-underline">Terms</Link></p>
     </footer>
   )
 }
 
 export default function AIReceptionistPage() {
+  const ctx = currentMarketingContext()
   const softwareJsonLd = {
     '@context': 'https://schema.org',
     '@type': 'SoftwareApplication',
@@ -69,7 +69,7 @@ export default function AIReceptionistPage() {
       'Duplicate booking detection',
     ],
     description:
-      'DriveBook AI Receptionist is a voice AI that answers phone calls for driving instructors 24/7. It books lessons, checks live availability, sends SMS confirmations, and handles cancellations — all without the instructor needing to configure anything.',
+      'DriveBook AI Receptionist is a voice AI that answers phone calls for driving instructors 24/7. It books lessons, checks live availability, sends SMS confirmations, and handles cancellations â€” all without the instructor needing to configure anything.',
     url: `${BASE_URL}/features/ai-receptionist`,
     provider: {
       '@type': 'Organization',
@@ -99,8 +99,8 @@ export default function AIReceptionistPage() {
       { '@type': 'Question', name: 'Does the AI receptionist work with my existing phone number?', acceptedAnswer: { '@type': 'Answer', text: 'DriveBook provides a dedicated AU phone number for your AI receptionist. You can forward your existing number to it or use the DriveBook number directly on your marketing materials.' } },
       { '@type': 'Question', name: 'What happens if the AI can\'t answer a question?', acceptedAnswer: { '@type': 'Answer', text: 'For anything outside of booking, availability, and basic pricing, the AI directs callers to message you directly. It doesn\'t make up answers for complex questions.' } },
       { '@type': 'Question', name: 'Can the AI book in languages other than English?', acceptedAnswer: { '@type': 'Answer', text: 'Yes. The AI can detect and respond in multiple languages. This is particularly useful for instructors who teach students who prefer Arabic, Mandarin, or other languages.' } },
-      { '@type': 'Question', name: 'Is the AI available 24 hours a day?', acceptedAnswer: { '@type': 'Answer', text: 'Yes. The AI receptionist answers calls at any time — including outside your working hours, on weekends, and on public holidays. Bookings are only offered within your available slots, but the AI itself is always available.' } },
-      { '@type': 'Question', name: 'Will students know they\'re talking to an AI?', acceptedAnswer: { '@type': 'Answer', text: 'The AI introduces itself as a booking assistant for your driving school. It is professional and efficient. Most students simply want to book a lesson quickly — the AI does this well.' } },
+      { '@type': 'Question', name: 'Is the AI available 24 hours a day?', acceptedAnswer: { '@type': 'Answer', text: 'Yes. The AI receptionist answers calls at any time â€” including outside your working hours, on weekends, and on public holidays. Bookings are only offered within your available slots, but the AI itself is always available.' } },
+      { '@type': 'Question', name: 'Will students know they\'re talking to an AI?', acceptedAnswer: { '@type': 'Answer', text: 'The AI introduces itself as a booking assistant for your driving school. It is professional and efficient. Most students simply want to book a lesson quickly â€” the AI does this well.' } },
     ],
   }
 
@@ -135,9 +135,9 @@ export default function AIReceptionistPage() {
               <span className="bg-gradient-to-r from-pink-300 to-violet-300 bg-clip-text text-transparent">24/7 AI Receptionist</span>
             </>
           }
-          description="Every missed call is a potential booking lost. DriveBook's AI receptionist answers immediately, checks your live calendar, confirms the lesson, and sends the student an SMS — while you're in the car teaching."
+          description="Every missed call is a potential booking lost. DriveBook's AI receptionist answers immediately, checks your live calendar, confirms the lesson, and sends the student an SMS â€” while you're in the car teaching."
           ctaHref="/teach-with-drivebook"
-          ctaText="Start Free Trial →"
+          ctaText="Start Free Trial â†’"
           ctaGradient={heroPresets.pink.ctaGradient}
           ctaShadow={heroPresets.pink.ctaShadow}
           secondaryLink={{
@@ -158,14 +158,14 @@ export default function AIReceptionistPage() {
             <div>
               <h2 className="text-3xl font-bold text-foreground mb-4">You're in the car. The phone rings. You can't answer.</h2>
               <p className="text-foreground/60 leading-relaxed mb-4">
-                Driving instructors miss calls constantly — because teaching requires full attention. A student who doesn't reach you on the first call rarely calls back. They move on to the next instructor in the search results.
+                Driving instructors miss calls constantly â€” because teaching requires full attention. A student who doesn't reach you on the first call rarely calls back. They move on to the next instructor in the search results.
               </p>
               <p className="text-foreground/60 leading-relaxed">
-                The AI receptionist solves this completely. It picks up every call, handles the booking conversation, and confirms the lesson — without you doing anything.
+                The AI receptionist solves this completely. It picks up every call, handles the booking conversation, and confirms the lesson â€” without you doing anything.
               </p>
             </div>
             <div className="space-y-3">
-              {['A student calls during your 10am lesson', 'AI answers immediately — no hold music', 'AI checks your calendar in real time', 'Offers 3 available slots this week', 'Student confirms a time', 'SMS confirmation sent to student', 'Booking appears in your dashboard'].map((step, i) => (
+              {['A student calls during your 10am lesson', 'AI answers immediately â€” no hold music', 'AI checks your calendar in real time', 'Offers 3 available slots this week', 'Student confirms a time', 'SMS confirmation sent to student', 'Booking appears in your dashboard'].map((step, i) => (
                 <div key={step} className="flex items-center gap-3 p-3 rounded-xl bg-white/[0.04] border border-border">
                   <div className="w-6 h-6 rounded-full bg-gradient-to-br from-pink-600 to-violet-600 flex items-center justify-center text-xs font-bold text-white shrink-0">{i + 1}</div>
                   <span className="text-foreground/80 text-sm">{step}</span>
@@ -182,11 +182,11 @@ export default function AIReceptionistPage() {
             <h2 className="text-3xl font-bold text-foreground text-center mb-12">What the AI Receptionist Does</h2>
             <div className="grid md:grid-cols-3 gap-6">
               {[
-                { icon: Clock, colour: 'from-pink-600 to-rose-600', title: '24/7 — Including Weekends', desc: 'Answers calls any time of day or night. Students who search on Sunday evenings can book immediately rather than waiting until Monday morning.' },
+                { icon: Clock, colour: 'from-pink-600 to-rose-600', title: '24/7 â€” Including Weekends', desc: 'Answers calls any time of day or night. Students who search on Sunday evenings can book immediately rather than waiting until Monday morning.' },
                 { icon: Calendar, colour: 'from-violet-600 to-purple-600', title: 'Real-Time Calendar Access', desc: 'Only offers slots that are genuinely available. It cannot double-book or offer times outside your working hours. Your availability is always live.' },
                 { icon: MessageSquare, colour: 'from-cyan-600 to-blue-600', title: 'Instant SMS Confirmation', desc: 'The moment a booking is confirmed, the student receives an SMS with date, time, instructor name, and pickup address. Professional and immediate.' },
                 { icon: Phone, colour: 'from-emerald-600 to-teal-600', title: 'Multi-Language Support', desc: 'The AI detects the caller\'s language and responds accordingly. Removes barriers for students who prefer Arabic, Mandarin, or other languages.' },
-                { icon: Zap, colour: 'from-amber-500 to-orange-500', title: 'Zero Setup Per Call', desc: 'No scripting, no training, no maintenance. The AI reads your calendar and acts on it. You change your availability — the AI adapts immediately.' },
+                { icon: Zap, colour: 'from-amber-500 to-orange-500', title: 'Zero Setup Per Call', desc: 'No scripting, no training, no maintenance. The AI reads your calendar and acts on it. You change your availability â€” the AI adapts immediately.' },
                 { icon: CheckCircle, colour: 'from-indigo-600 to-violet-600', title: 'Bookings in Your Dashboard', desc: 'Every AI-created booking appears in your DriveBook dashboard exactly like a manually created one. Full lesson details, student record, payment status.' },
               ].map(({ icon: Icon, colour, title, desc }) => (
                 <div key={title} className="bg-white/[0.04] border border-border rounded-2xl p-6 hover:border-white/20 transition-all">
@@ -246,9 +246,9 @@ export default function AIReceptionistPage() {
             {[
               { q: 'Does it work with my existing phone number?', a: 'DriveBook provides a dedicated AU phone number. You can forward your existing number to it, or use the DriveBook number directly on your marketing materials.' },
               { q: 'What if the AI can\'t answer a question?', a: 'For anything outside booking, availability, and basic pricing, the AI directs callers to message you. It doesn\'t make up answers.' },
-              { q: 'Can it book in other languages?', a: 'Yes. The AI detects and responds in multiple languages — useful for instructors teaching students who prefer Arabic, Mandarin, or other languages.' },
-              { q: 'Is it available 24 hours a day?', a: 'Yes — including weekends and public holidays. Bookings are only offered within your available slots, but the AI itself always answers.' },
-              { q: 'Will students know they\'re talking to an AI?', a: 'The AI introduces itself as a booking assistant. It is professional and efficient. Most students just want to book quickly — the AI does that well.' },
+              { q: 'Can it book in other languages?', a: 'Yes. The AI detects and responds in multiple languages â€” useful for instructors teaching students who prefer Arabic, Mandarin, or other languages.' },
+              { q: 'Is it available 24 hours a day?', a: 'Yes â€” including weekends and public holidays. Bookings are only offered within your available slots, but the AI itself always answers.' },
+              { q: 'Will students know they\'re talking to an AI?', a: 'The AI introduces itself as a booking assistant. It is professional and efficient. Most students just want to book quickly â€” the AI does that well.' },
             ].map(({ q, a }) => (
               <div key={q} className="bg-white/[0.04] border border-border rounded-xl p-5">
                 <p className="font-semibold text-foreground mb-2 text-sm">{q}</p>
@@ -282,12 +282,13 @@ export default function AIReceptionistPage() {
             <h2 className="text-2xl font-bold text-foreground mb-3">Stop Missing Calls. Start Growing.</h2>
             <p className="text-foreground/60 mb-6 text-sm max-w-md mx-auto">The AI receptionist is included in every DriveBook PRO plan. Start your free trial today.</p>
             <Link href="/teach-with-drivebook" className="inline-block bg-gradient-to-r from-pink-600 to-violet-600 hover:from-pink-500 hover:to-violet-500 text-white px-10 py-3.5 rounded-xl font-bold no-underline transition-all hover:scale-105 shadow-lg shadow-pink-500/20">
-              Start Free Trial →
+              Start Free Trial â†’
             </Link>
-            <p className="text-foreground/30 text-xs mt-4">No credit card required · Full PRO features during trial</p>
+            <p className="text-foreground/30 text-xs mt-4">No credit card required Â· Full PRO features during trial</p>
           </div>
         </section>
       </main>
+      <FeatureAudienceNote ctx={ctx} />
       <SiteFooter />
     </div>
   )
