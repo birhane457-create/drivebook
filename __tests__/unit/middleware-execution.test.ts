@@ -112,6 +112,27 @@ describe('middleware execution — forged x-custom-domain continues routing', ()
     expect(res.headers.get('x-subdomain')).toBe('john')
     expect(forwardedHeaders(res)!.get('x-custom-domain')).toBeNull()
   })
+
+  it('marketplace slug hosts pass asset-shaped paths through without subdomain page rewriting', async () => {
+    const assetPaths = [
+      '/og-image.png',
+      '/logo.png',
+      '/_next/image?url=%2Fog-image.png&w=640&q=75',
+      '/_next/static/chunks/app.js',
+      '/favicon.ico',
+    ]
+    for (const path of assetPaths) {
+      const res = (await middleware(
+        req('john.drivebook.com.au', path, { spoofHeader: 'evil.example' })
+      )) as StubResponse
+      expect(res.status).toBe(200)
+      expect(res.headers.get('x-middleware-rewrite')).toBeNull()
+      expect(res.headers.get('x-subdomain')).toBeNull()
+      expect(res.headers.get('location')).toBeNull()
+      expect(forwardedHeaders(res)!.get('x-custom-domain')).toBeNull()
+      expect(forwardedHeaders(res)!.get('host')).toBe('john.drivebook.com.au')
+    }
+  })
 })
 
 describe('middleware execution — asset-shaped paths across host families', () => {

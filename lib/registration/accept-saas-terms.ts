@@ -7,17 +7,18 @@ import {
 /**
  * Post-registration SaaS acceptance primitive.
  *
- * Today no public endpoint performs later SaaS acceptance: registration is the
- * only writer of commercialAgreementStatus, and the provider dashboard renders
- * an informational PENDING banner (app/dashboard/page.tsx). This server-side
- * primitive closes that gap for existing PENDING providers without adding a
- * public route in this phase. Callers must hold an authenticated provider
- * session when wiring it to the dashboard acceptance UI (deliberate future
- * work, documented in DUAL_DOMAIN_LANDING.md).
+ * The user-accessible acceptance flow is POST /api/instructor/saas-terms,
+ * backed by the dashboard acceptance action for PENDING SaaS providers
+ * (components/dashboard/SaasTermsAcceptance.tsx renders the published terms
+ * link and version, and posts the affirmative { accepted: true } signal this
+ * route requires). This helper is the server-side writer that route calls.
  *
  * Semantics (fail-closed everywhere):
- *  - Refuses when SaaS terms are not published or the published version is
- *    absent — an ACCEPTED record without a server version must never persist.
+ *  - Provider/model gates run FIRST: only the session-owned SAAS provider's
+ *    agreement may be completed; Marketplace providers deterministically see
+ *    NOT_SAAS regardless of publication state.
+ *  - Refuses when SaaS terms are unpublished or the published version is
+ *    absent — an ACCEPTED record without a server version never persists.
  *  - Version is ALWAYS the server constant; callers cannot supply one.
  *  - Idempotent for providers who already ACCEPTED the same version.
  *  - Updates only the agreement columns — activation, subscription and access
@@ -29,9 +30,6 @@ export type SaasAcceptanceResult =
   | { ok: false; reason: 'TERMS_NOT_PUBLISHED' | 'VERSION_UNAVAILABLE' | 'PROVIDER_NOT_FOUND' | 'NOT_SAAS' }
 
 export async function recordSaasTermsAcceptance(providerId: string): Promise<SaasAcceptanceResult> {
-  // Ownership/model gates run FIRST so their outcomes are deterministic
-  // regardless of publication state: a Marketplace provider must always see
-  // NOT_SAAS, never a publication-dependent 409.
   const provider = await prisma.provider.findUnique({
     where: { id: providerId },
     select: { businessModel: true, commercialAgreementStatus: true, commercialAgreementVersion: true },
@@ -39,9 +37,6 @@ export async function recordSaasTermsAcceptance(providerId: string): Promise<Saa
   if (!provider) {
     return { ok: false, reason: 'PROVIDER_NOT_FOUND' }
   }
-  // Only a SaaS provider's own agreement may be completed here. Marketplace
-  // providers hold Instructor-Terms acceptance and must never be mutated
-  // through this path.
   if (provider.businessModel !== 'SAAS') {
     return { ok: false, reason: 'NOT_SAAS' }
   }
@@ -57,7 +52,6 @@ export async function recordSaasTermsAcceptance(providerId: string): Promise<Saa
   ) {
     return { ok: true, status: 'ACCEPTED', version: SAAS_TERMS_VERSION }
   }
-
   await prisma.provider.update({
     where: { id: providerId },
     data: {
@@ -67,6 +61,5 @@ export async function recordSaasTermsAcceptance(providerId: string): Promise<Saa
       commercialAgreementAcceptedAt: new Date(),
     },
   })
-
   return { ok: true, status: 'ACCEPTED', version: SAAS_TERMS_VERSION }
 }

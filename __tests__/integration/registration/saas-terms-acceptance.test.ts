@@ -65,8 +65,11 @@ async function loadRoute() {
   }
 }
 
-function post() {
-  return new NextRequest('http://localhost:3000/api/instructor/saas-terms', { method: 'POST' })
+function post(body: unknown = { accepted: true }) {
+  return new NextRequest('http://localhost:3000/api/instructor/saas-terms', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
 }
 
 beforeAll(() => {
@@ -111,6 +114,35 @@ describe.skipIf(process.env.VITEST_SKIP_DB === '1')('POST /api/instructor/saas-t
     expect(after?.commercialAgreementVersion).toBe('2.0')
   })
 
+  it('rejects authenticated requests lacking the affirmative acceptance signal with zero writes', async () => {
+    const provider = await createProvider(`${PREFIX}consent@example.com`, 'SAAS')
+    getServerSession.mockResolvedValue({ user: { providerId: provider.id } })
+    const route = await loadRoute()
+
+    const missingBody = await route.POST(new NextRequest('http://localhost:3000/api/instructor/saas-terms', { method: 'POST' }))
+    expect(missingBody.status).toBe(400)
+
+    const falseSignal = await route.POST(post({ accepted: false }))
+    expect(falseSignal.status).toBe(400)
+    const falseBody = await falseSignal.json()
+    expect(falseBody.code).toBe('ACCEPTANCE_REQUIRED')
+
+    const malformed = new NextRequest('http://localhost:3000/api/instructor/saas-terms', {
+      method: 'POST',
+      body: 'not-json',
+    })
+    const malformedRes = await route.POST(malformed)
+    expect(malformedRes.status).toBe(400)
+
+    // No agreement mutation may result from any consent-less request.
+    const row = await prisma.provider.findUnique({
+      where: { id: provider.id },
+      select: { commercialAgreementStatus: true, commercialAgreementVersion: true },
+    })
+    expect(row?.commercialAgreementStatus).toBe('PENDING')
+    expect(row?.commercialAgreementVersion).toBeNull()
+  })
+
   it('journeys a PENDING SaaS provider from unpublished refusal to published server-version acceptance', async () => {
     const provider = await createProvider(`${PREFIX}saas@example.com`, 'SAAS')
     getServerSession.mockResolvedValue({ user: { providerId: provider.id } })
@@ -132,7 +164,17 @@ describe.skipIf(process.env.VITEST_SKIP_DB === '1')('POST /api/instructor/saas-t
     process.env.SAAS_TERMS_PUBLISHED_OVERRIDE = 'true'
     process.env.SAAS_TERMS_VERSION_OVERRIDE = '9.9-test'
     const publishedRoute = await loadRoute()
-    const accepted = await publishedRoute.POST(post())
+    // Affirmative signal is required even after publication: a consent-less
+    // authenticated POST must not record acceptance.
+    const consentless = await publishedRoute.POST(post({ accepted: false }))
+    expect(consentless.status).toBe(400)
+    const stillPending = await prisma.provider.findUnique({
+      where: { id: provider.id },
+      select: { commercialAgreementStatus: true },
+    })
+    expect(stillPending?.commercialAgreementStatus).toBe('PENDING')
+
+    const accepted = await publishedRoute.POST(post({ accepted: true }))
     expect(accepted.status).toBe(200)
     const acceptedBody = await accepted.json()
     expect(acceptedBody.status).toBe('ACCEPTED')
@@ -146,8 +188,11 @@ describe.skipIf(process.env.VITEST_SKIP_DB === '1')('POST /api/instructor/saas-t
     expect(acceptedRow?.commercialAgreementType).toBe('SAAS_TERMS')
     expect(acceptedRow?.commercialAgreementAcceptedAt).toBeTruthy()
 
-    // Idempotent repeat under the same publication state.
-    const repeat = await publishedRoute.POST(post())
+    // Idempotent repeat under the same publication state, still requiring the
+    // affirmative signal.
+    const repeatConsentless = await publishedRoute.POST(post({}))
+    expect(repeatConsentless.status).toBe(400)
+    const repeat = await publishedRoute.POST(post({ accepted: true }))
     expect(repeat.status).toBe(200)
     expect((await repeat.json()).version).toBe('9.9-test')
 

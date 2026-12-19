@@ -3,10 +3,7 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Wrench, Zap, Sparkles, Calculator } from 'lucide-react'
-import {
-  resolveInitialIndustry,
-  buildTradieSubmission,
-} from '@/lib/registration/tradies-form'
+import { buildTradieSubmission } from '@/lib/registration/tradies-form'
 
 const INDUSTRIES = [
   { id: 'plumber', name: 'Plumbing', icon: Wrench },
@@ -20,19 +17,19 @@ const STRUCTURES = [
   { id: 'REGISTERED_BUSINESS', label: 'Registered business (ABN/ACN)' },
 ] as const
 
-export default function TradieRegisterForm({ saasTermsPublished }: { saasTermsPublished: boolean }) {
+export default function TradieRegisterForm({
+  saasTermsPublished,
+  initialIndustry,
+}: {
+  saasTermsPublished: boolean
+  initialIndustry: string
+}) {
   const router = useRouter()
-  // Industry state initialises from the validated ?industry= parameter (landing
-  // CTAs), and every subsequent card click updates the SAME state used at
-  // submission — the preselection bug where beauty/tax CTAs submitted plumber
-  // is structurally impossible now.
-  const [industry, setIndustry] = useState<string>(() =>
-    resolveInitialIndustry(
-      typeof window !== 'undefined'
-        ? new URLSearchParams(window.location.search).get('industry')
-        : null
-    )
-  )
+  // SSR-safe initial industry: the server page resolves and validates the
+  // ?industry= parameter and passes the plain value here, so server and first
+  // client render are identical. Card clicks update this same state, and the
+  // submit builder re-validates against the allow-list.
+  const [industry, setIndustry] = useState<string>(initialIndustry)
   const [structure, setStructure] = useState<string>('SOLE_TRADER')
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')

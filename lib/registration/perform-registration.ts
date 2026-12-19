@@ -46,20 +46,38 @@ export type RegistrationOutcome =
   | { ok: false; status: 400; code?: string; body: Record<string, unknown> }
 
 /**
- * Concurrent-duplicate race translator. The pre-write duplicate check cannot
- * guarantee uniqueness under parallel submissions; the database unique
- * constraint is the final authority. A Prisma unique-constraint failure on the
- * registration transaction maps to the SAME duplicate 400 outcome the
- * pre-write check produces, so the losing concurrent request never surfaces as
- * a 500 — the accepted race contract is exactly one 201 and one duplicate 400.
+ * Concurrent-duplicate race translator — EMAIL-UNIQUE-ONLY classification.
+ *
+ * The pre-write duplicate check cannot guarantee uniqueness under parallel
+ * submissions; the User.email unique constraint is the final authority. A
+ * transaction failure is treated as a duplicate EMAIL only when the Prisma
+ * error positively identifies that specific constraint (constraint name
+ * User_email_key / users_email_key, or a User-model email field target).
+ * Any other unique-constraint failure — e.g. Provider or trial-subscription
+ * uniqueness inside the same transaction — is a genuine error: it is logged
+ * and rethrown so the route maps it to a 500, never misreported as
+ * 'Email already registered'.
  */
 function isDuplicateEmailRace(error: unknown): boolean {
-  const e = error as { code?: string; message?: string; meta?: { target?: string[] } }
+  const e = error as {
+    code?: string
+    message?: string
+    meta?: { target?: string | string[]; modelName?: string; constraint?: string }
+  }
   if (!e) return false
-  if (e.code === 'P2002') return true
-  if (e.message && /unique constraint/i.test(e.message)) return true
+  if (e.code !== 'P2002') return false
+
   const target = e.meta?.target
-  return Array.isArray(target) && target.some((t) => String(t).toLowerCase().includes('email'))
+  const targetString = Array.isArray(target) ? target.join('.') : String(target ?? '')
+  const constraint = String(e.meta?.constraint ?? '')
+  const message = String(e.message ?? '')
+  const descriptors = `${constraint} ${targetString} ${message}`
+
+  // Positive identification of the User.email uniqueness constraint only.
+  if (/user_email_key|users_email_key/i.test(descriptors)) return true
+  if (Array.isArray(target) && target.includes('email') && e.meta?.modelName === 'User') return true
+  if (/unique constraint/i.test(message) && /\buser\b/i.test(message) && /email/i.test(message)) return true
+  return false
 }
 
 export async function performRegistration(
@@ -183,6 +201,11 @@ export async function performRegistration(
     if (isDuplicateEmailRace(raceError)) {
       return { ok: false, status: 400, body: { error: 'Email already registered' } }
     }
+    console.error(
+      '[register] Registration transaction failed (non-duplicate)',
+      (raceError as { code?: string; message?: string })?.code,
+      (raceError as { message?: string })?.message
+    )
     throw raceError
   }
 

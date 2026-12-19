@@ -144,6 +144,13 @@ export async function middleware(req: NextRequest) {
   // ─── SUBDOMAIN EXTRACTION (marketplace root only) ──────────────────────────
   const isVercelPreview = isVercelDomain(hostname)
   const subdomain = isVercelPreview ? null : extractSubdomain(hostname)
+  if (subdomain && isStaticAssetPath(url.pathname)) {
+    // Asset-shaped requests on provider slug hosts (og/logo images, Next
+    // chunks/image optimizer, favicons) pass through unchanged since the
+    // matcher was widened to cover them — they must never be rewritten into
+    // the /subdomain/[slug] page route.
+    return NextResponse.next({ request: { headers: forwardedHeaders } })
+  }
   if (subdomain && !url.pathname.startsWith('/dashboard') && !url.pathname.startsWith('/admin') && !url.pathname.startsWith('/client-dashboard')) {
     if (!url.pathname.startsWith('/api') && !url.pathname.startsWith('/_next') && !url.pathname.startsWith('/static') && !url.pathname.startsWith('/booking') && !url.pathname.startsWith('/login') && !url.pathname.startsWith('/register') && !url.pathname.startsWith('/book/') && url.pathname !== '/book' && url.pathname !== '/sitemap.xml' && url.pathname !== '/robots.txt' && url.pathname !== '/rss.xml') {
       const rest = url.pathname === '/' ? '' : url.pathname
