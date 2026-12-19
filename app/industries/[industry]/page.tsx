@@ -1,4 +1,4 @@
-import { notFound } from 'next/navigation'
+import { notFound, redirect } from 'next/navigation'
 import Link from 'next/link'
 import { CheckCircle, Clock } from 'lucide-react'
 import {
@@ -19,13 +19,10 @@ import type { Metadata } from 'next'
 /**
  * Industry pages (Stage 2).
  *
- * Four supported industries (plumber, electrician, beauty, tax) render a full
- * marketing page on BOTH first-party hosts with host-aware canonical/OG via
- * buildIndustryMetadata; their register CTA targets the canonical tradie
- * registration route on the marketplace domain. Builder, handyman and cleaner
- * render clearly-labelled Coming-soon pages with a waitlist contact link and
- * no active registration path. Unknown slugs 404. No LocalBusiness JSON-LD —
- * the page markets software, not a physical business.
+ * Finding 2 correction: restricted to the tradie audience only.
+ * On the marketplace host, 308-redirect to the tradie canonical origin so
+ * driving-school visitors are never shown service-business industry marketing.
+ * Unknown slugs notFound() on both hosts.
  */
 export function generateStaticParams() {
   return [...SUPPORTED_INDUSTRY_SLUGS, 'builder', 'handyman', 'cleaner'].map((industry) => ({
@@ -40,13 +37,16 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const ctx = currentMarketingContext()
   const slug = params.industry
+  if (ctx.audience !== 'tradies') {
+    return { robots: { index: false } }
+  }
   if (isSupportedIndustrySlug(slug)) {
     return buildIndustryMetadata(ctx, slug, INDUSTRY_MARKETING[slug])
   }
   if (isComingSoonIndustrySlug(slug)) {
     const name = COMING_SOON_INDUSTRY_COPY[slug].name
     return {
-      title: `${name} software — coming soon | ${ctx.siteName}`,
+      title: `${name} software \u2014 coming soon | ${ctx.siteName}`,
       description: `${name} on DriveBook is coming soon. Join the waitlist and hear first when registration opens.`,
       robots: { index: false, follow: true },
       alternates: { canonical: `${ctx.canonicalOrigin}/industries/${slug}` },
@@ -65,6 +65,13 @@ export default async function IndustryPage({
 
   if (!isSupportedIndustrySlug(slug) && !isComingSoonIndustrySlug(slug)) {
     notFound()
+  }
+
+  // Marketplace audience: redirect to the tradie canonical origin.
+  // The middleware already handles the common case at the edge, but
+  // this redirect catches any direct-access path that bypasses it.
+  if (ctx.audience !== 'tradies') {
+    redirect(`https://drivebook.au/industries/${slug}`)
   }
 
   if (isComingSoonIndustrySlug(slug)) {
