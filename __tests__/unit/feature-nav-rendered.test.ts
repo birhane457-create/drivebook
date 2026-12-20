@@ -127,8 +127,8 @@ describe('NavContent rendered output — tradie audience', () => {
     expect(html).toContain('Industries')
   })
 
-  it('renders tradie nav item: Features → /features/ai-receptionist', () => {
-    expect(html).toContain('href="/features/ai-receptionist"')
+  it('renders tradie nav item: Features → /features overview', () => {
+    expect(html).toContain('href="/features"')
     expect(html).toContain('Features')
   })
 
@@ -168,7 +168,7 @@ describe('NavContent rendered output — tradie audience', () => {
     expect(html).toContain('md:hidden')
     const desktopNavSection = html.match(/hidden md:flex[^<]*([\s\S]*?)<\/nav>/)?.[0] ?? ''
     expect(desktopNavSection).toContain('href="/industries/plumber"')
-    expect(desktopNavSection).toContain('href="/features/ai-receptionist"')
+    expect(desktopNavSection).toContain('href="/features"')
     expect(desktopNavSection).toContain('href="/#pricing"')
   })
 })

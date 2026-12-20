@@ -78,7 +78,7 @@ function tradiesContext(hostClass: PlatformHostClass): MarketingContext {
     siteName: 'DriveBook for Tradies',
     navItems: [
       { label: 'Industries', href: '/industries/plumber' },
-      { label: 'Features', href: '/features/ai-receptionist' },
+      { label: 'Features', href: '/features' },
       { label: 'Pricing', href: '/#pricing' },
     ],
     primaryCta: {

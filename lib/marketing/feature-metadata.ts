@@ -29,6 +29,20 @@ export function buildFeatureMetadata(
   }
 }
 
+/** Host-aware metadata builder for the tradie capability overview (/features). */
+export function buildFeaturesIndexMetadata(ctx: MarketingContext): Metadata {
+  const url = `${ctx.canonicalOrigin}/features`
+  const title = 'DriveBook for Tradies Features — Booking, Payments, CRM, Website & AI Receptionist'
+  const description =
+    'Every capability your trade business runs on: online job booking, quotes and payments, customer records, job calendar, analytics, your own business domain and a 24/7 AI phone receptionist. Included in DriveBook plans for Australian trade businesses.'
+  return {
+    title,
+    description,
+    openGraph: { title, description, url },
+    alternates: { canonical: url },
+  }
+}
+
 /** Host-aware metadata builder for industry pages (both audiences served). */
 export function buildIndustryMetadata(
   ctx: MarketingContext,

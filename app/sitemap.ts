@@ -45,6 +45,12 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
         priority: 0.9,
       })),
       {
+        url: `${BASE_URL}/features`,
+        lastModified: now,
+        changeFrequency: 'monthly' as const,
+        priority: 0.9,
+      },
+      {
         url: `${BASE_URL}/features/ai-receptionist`,
         lastModified: now,
         changeFrequency: 'monthly' as const,

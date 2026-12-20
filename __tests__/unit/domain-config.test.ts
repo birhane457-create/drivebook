@@ -9,7 +9,9 @@ import {
   isComingSoonIndustrySlug,
   FEATURE_PAGE_META,
   MARKETPLACE_EXCLUSIVE_FEATURE_PATHS,
+  SHARED_FEATURE_SLUGS,
 } from '@/lib/marketing/domain-config'
+import { isTradieAllowedPath } from '@/lib/utils/tradie-routing'
 
 /**
  * Stage 2 — central marketing config unit tests.
@@ -65,7 +67,28 @@ describe('resolveMarketingContext', () => {
       // Nav items on the tradie host must not point at marketplace-exclusive
       // authenticated paths (/dashboard, /admin, /api/*)
       expect(item.href).not.toMatch(/^\/(dashboard|admin|api)/)
+      // Every tradie nav destination must survive bare-host routing. The
+      // Pricing item carries a fragment; fragments never reach routing, so
+      // evaluate the path portion — '/' is served by the landing rewrite.
+      const routable = item.href.replace(/#.*$/, '')
+      if (routable === '/') continue
+      expect(isTradieAllowedPath(routable)).toBe(true)
     }
+  })
+
+  it('tradie Features nav item points at the /features overview, not one capability', () => {
+    const ctx = resolveMarketingContext('TRADIE_ROOT')
+    const features = ctx.navItems.find((i) => i.label === 'Features')
+    expect(features).toBeDefined()
+    expect(features!.href).toBe('/features')
+  })
+
+  it('all eight shared capability slugs have tradie copy for the overview page', () => {
+    for (const slug of SHARED_FEATURE_SLUGS) {
+      expect(FEATURE_PAGE_META[slug].tradies.title.length).toBeGreaterThan(0)
+      expect(FEATURE_PAGE_META[slug].tradies.description.length).toBeGreaterThan(0)
+    }
+    expect(SHARED_FEATURE_SLUGS.length).toBe(8)
   })
 })
 

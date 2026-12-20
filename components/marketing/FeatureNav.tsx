@@ -7,24 +7,20 @@ import {
 } from '@/lib/marketing/domain-config'
 
 /**
- * Audience-aware navigation for shared feature pages.
+ * Audience-aware navigation for shared feature surfaces.
  *
  * Self-resolving: reads the host from the request headers server-side and
  * renders either marketplace or tradie navigation accordingly. Client-
  * supplied hostname values cannot influence the rendered navigation.
  *
+ * Single source of truth: nav items, CTA label, destination and gradient all
+ * come from the MarketingContext resolved by lib/marketing/domain-config.ts.
+ * This component defines no navigation arrays of its own, so the landing,
+ * shared feature pages and industry-page chrome can never drift apart.
+ *
  * Desktop (md and above): full nav row with all audience items and CTA.
- * Mobile (below md): hamburger menu via MobileNavMenu client component,
- * exposing every navigation destination for the active audience — the same
- * items and CTA as desktop, not a reduced subset.
- *
- * Marketplace host (drivebook.com.au): Logo, For Instructors, Platform,
- * Blog and Start Free Trial CTA — identical items and destinations to the
- * Stage 1 baseline.
- *
- * Tradie host (drivebook.au): Logo linking to the tradie landing,
- * Features, Industries, Pricing and a Register-your-trade-business CTA
- * pointing to the canonical marketplace registration endpoint.
+ * Mobile (below md): hamburger menu via MobileNavMenu exposing the identical
+ * destinations — never a reduced subset.
  */
 export default function FeatureNav() {
   const ctx = currentMarketingContext()
@@ -41,38 +37,20 @@ export function NavContent({ ctx }: { ctx: MarketingContext }) {
   const isTradie = ctx.audience === 'tradies'
   const rootHref = isTradie ? ctx.canonicalOrigin : '/'
 
-  const navItems = isTradie
-    ? [
-        { label: 'Features', href: '/features/ai-receptionist' },
-        { label: 'Industries', href: '/industries/plumber' },
-        { label: 'Pricing', href: '/#pricing' },
-      ]
-    : [
-        { label: 'For Instructors', href: '/for-instructors' },
-        { label: 'Platform', href: '/platform' },
-        { label: 'Blog', href: '/blog' },
-      ]
-
-  const cta = isTradie
-    ? {
-        label: 'Register your trade business',
-        shortLabel: 'Register',
-        href: ctx.registerUrl,
-        grad: 'from-violet-600 to-purple-600',
-      }
-    : {
-        label: 'Start Free Trial',
-        shortLabel: 'Free Trial',
-        href: '/teach-with-drivebook',
-        grad: 'from-pink-600 to-violet-600',
-      }
+  const navItems = ctx.navItems
+  const cta = {
+    label: ctx.primaryCta.label,
+    shortLabel: isTradie ? 'Register' : 'Free Trial',
+    href: ctx.primaryCta.href,
+    grad: ctx.primaryCta.gradient,
+  }
 
   return (
     <header className="border-b border-border bg-background/80 backdrop-blur-xl sticky top-0 z-40">
       <div className="max-w-7xl mx-auto px-4 py-4 flex items-center justify-between">
         <Link href={rootHref} className="no-underline"><Logo size={34} dark /></Link>
 
-        {/* Desktop navigation — full audience items, unchanged */}
+        {/* Desktop navigation — full audience items from the central config */}
         <nav className="hidden md:flex items-center gap-1 text-sm" aria-label="Main navigation">
           {navItems.map((item) => (
             <Link

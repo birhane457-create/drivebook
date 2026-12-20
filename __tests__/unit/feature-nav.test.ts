@@ -68,6 +68,11 @@ describe('FeatureNav audience split — tradie context', () => {
     expect(labels).not.toContain('Blog')
   })
 
+  it('Features nav item points at the /features overview route, not one capability', () => {
+    const features = ctx.navItems.find((n) => n.label === 'Features')
+    expect(features?.href).toBe('/features')
+  })
+
   it('primary CTA is Register your trade business', () => {
     expect(ctx.primaryCta.label).toBe('Register your trade business')
   })
@@ -98,6 +103,31 @@ describe('navigation labels — audience separation', () => {
     for (const label of tradieLabels) {
       expect(marketplaceLabels).not.toContain(label)
     }
+  })
+})
+
+describe('FeatureNav consumes the central marketing config — no duplicated nav arrays', () => {
+  const root = process.cwd()
+
+  it('FeatureNav derives items and CTA from ctx.navItems and ctx.primaryCta', () => {
+    const src = readFileSync(join(root, 'components', 'marketing', 'FeatureNav.tsx'), 'utf-8')
+    expect(src).toContain('ctx.navItems')
+    expect(src).toContain('ctx.primaryCta')
+  })
+
+  it('FeatureNav defines no hardcoded audience nav labels or CTA destinations', () => {
+    const src = readFileSync(join(root, 'components', 'marketing', 'FeatureNav.tsx'), 'utf-8')
+    expect(src).not.toContain("label: 'For Instructors'")
+    expect(src).not.toContain("label: 'Features'")
+    expect(src).not.toContain("'/teach-with-drivebook'")
+    expect(src).not.toContain("'/features/ai-receptionist'")
+  })
+
+  it('MarketingHeader likewise consumes ctx.navItems and ctx.primaryCta', () => {
+    const src = readFileSync(join(root, 'components', 'marketing', 'MarketingChrome.tsx'), 'utf-8')
+    expect(src).toContain('ctx.navItems')
+    expect(src).toContain('ctx.primaryCta')
+    expect(src).not.toContain("label: 'For Instructors'")
   })
 })
 

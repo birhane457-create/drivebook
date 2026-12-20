@@ -57,6 +57,11 @@ function isTradieExclusivePath(pathname: string): boolean {
 
 export function isTradieAllowedPath(pathname: string): boolean {
   if (pathname.startsWith('/_next/') || pathname.startsWith('/static/')) return true
+  // Exact '/features' is the tradie capability overview route; the prefixed
+  // forms below remain the per-capability pages. Marketplace-exclusive
+  // feature paths still fall through to redirect-canonical via the
+  // TRADIE_EXCLUSIVE_PATH_PREFIXES check in decideTradieRouting.
+  if (pathname === '/features') return true
   if (pathname.startsWith('/features/') || pathname.startsWith('/industries/')) return true
   if (pathname.startsWith('/register/') || pathname.startsWith('/blog/') || pathname.startsWith('/compare/')) return true
   return TRADIE_ALLOWED_EXACT_PATHS.has(pathname)
