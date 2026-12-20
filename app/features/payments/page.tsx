@@ -3,6 +3,7 @@ import Link from 'next/link'
 import { CreditCard, CheckCircle, ChevronRight, Zap, Shield, Clock, BarChart3, Package, FileText } from 'lucide-react'
 import Logo from '@/components/Logo'
 import { FeatureHero, heroPresets } from '@/components/features'
+import FeatureNav, { FeatureFooter } from '@/components/marketing/FeatureNav'
 import { currentMarketingContext } from '@/lib/marketing/domain-config'
 import { FEATURE_PAGE_META } from '@/lib/marketing/domain-config'
 import { buildFeatureMetadata } from '@/lib/marketing/feature-metadata'
@@ -14,29 +15,6 @@ export async function generateMetadata(): Promise<Metadata> {
   return buildFeatureMetadata(ctx, '/features/payments', FEATURE_PAGE_META['payments'])
 }
 
-function SiteHeader({ ctaHref, ctaLabel, ctaGrad }: { ctaHref: string; ctaLabel: string; ctaGrad: string }) {
-  return (
-    <header className="border-b border-border bg-background/80 backdrop-blur-xl sticky top-0 z-40">
-      <div className="max-w-7xl mx-auto px-4 py-4 flex items-center justify-between">
-        <Link href="/" className="no-underline"><Logo size={34} dark /></Link>
-        <nav className="hidden md:flex items-center gap-1 text-sm">
-          <Link href="/for-instructors" className="text-foreground/70 hover:text-foreground px-3 py-2 rounded-lg hover:bg-secondary transition-colors no-underline">For Instructors</Link>
-          <Link href="/platform" className="text-foreground/70 hover:text-foreground px-3 py-2 rounded-lg hover:bg-secondary transition-colors no-underline">Platform</Link>
-          <Link href="/blog" className="text-foreground/70 hover:text-foreground px-3 py-2 rounded-lg hover:bg-secondary transition-colors no-underline">Blog</Link>
-          <Link href={ctaHref} className={`ml-2 bg-gradient-to-r ${ctaGrad} text-white px-5 py-2 rounded-xl font-bold text-sm no-underline transition-all`}>{ctaLabel}</Link>
-        </nav>
-      </div>
-    </header>
-  )
-}
-function SiteFooter({ base }: { base: string }) {
-  return (
-    <footer className="border-t border-border py-10 mt-16 text-center text-foreground/40 text-sm">
-      <p>&copy; {new Date().getFullYear()} DriveBook &middot; <Link href={`${base}/privacy`} className="hover:text-foreground/60 no-underline">Privacy</Link> &middot; <Link href={`${base}/terms`} className="hover:text-foreground/60 no-underline">Terms</Link></p>
-    </footer>
-  )
-}
-
 function TradiePaymentsPage({ registerUrl, base }: { registerUrl: string; base: string }) {
   const breadcrumbLd = { '@context': 'https://schema.org', '@type': 'BreadcrumbList', itemListElement: [{ '@type': 'ListItem', position: 1, name: 'Home', item: base }, { '@type': 'ListItem', position: 2, name: 'Features', item: `${base}/features` }, { '@type': 'ListItem', position: 3, name: 'Payments', item: `${base}/features/payments` }] }
   const faqLd = { '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: [{ '@type': 'Question', name: 'How does payment work for trade jobs?', acceptedAnswer: { '@type': 'Answer', text: 'For appointment-based services, customers pay at booking time via card. For quote-based jobs, DriveBook records the quote and allows you to issue an invoice and collect payment when the job is complete.' } }, { '@type': 'Question', name: 'When do tradies get paid?', acceptedAnswer: { '@type': 'Answer', text: 'Platform payments are transferred weekly on Tuesdays, covering all completed jobs from the prior week. The payout is calculated after deducting the platform commission.' } }, { '@type': 'Question', name: 'Can I issue professional receipts and invoices?', acceptedAnswer: { '@type': 'Answer', text: 'Yes. DriveBook generates professional receipts for every payment and invoices for quote-based jobs. These can be shared with customers directly from the dashboard.' } }, { '@type': 'Question', name: 'Can I record cash or bank transfer payments?', acceptedAnswer: { '@type': 'Answer', text: 'Yes. Cash and bank transfer payments can be recorded manually in your DriveBook dashboard. They appear in your records alongside online payments.' } }] }
@@ -44,7 +22,7 @@ function TradiePaymentsPage({ registerUrl, base }: { registerUrl: string; base: 
     <div className="light min-h-screen bg-background text-foreground">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbLd) }} />
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqLd) }} />
-      <SiteHeader ctaHref={registerUrl} ctaLabel="Register your trade business" ctaGrad="from-violet-600 to-purple-600" />
+      <FeatureNav />
       <main>
         <FeatureHero gradientClasses={heroPresets.emerald.gradient} badgeIcon={Shield} badgeText="Powered by Stripe \u00b7 PCI compliant" badgeColors={heroPresets.emerald.badgeColors} title={<>Quotes, Receipts and Payouts.<br /><span className="bg-gradient-to-r from-emerald-300 to-cyan-300 bg-clip-text text-transparent">No Paperwork.</span></>} description="Capture job quotes, issue professional receipts, collect deposits and receive automatic weekly payouts. DriveBook keeps your trade business&apos;s finances clean without admin." ctaHref={registerUrl} ctaText="Register your trade business \u2192" ctaGradient={heroPresets.emerald.ctaGradient} ctaShadow={heroPresets.emerald.ctaShadow} breadcrumb={{ parent: 'Features', parentHref: `${base}/features`, current: 'Payments' }} blobColor={heroPresets.emerald.blobColor} />
         <section className="max-w-4xl mx-auto px-4 py-16 md:py-20">
@@ -89,7 +67,7 @@ function TradiePaymentsPage({ registerUrl, base }: { registerUrl: string; base: 
           </div>
         </section>
       </main>
-      <SiteFooter base={base} />
+      <FeatureFooter />
     </div>
   )
 }
@@ -102,7 +80,7 @@ function MarketplacePaymentsPage() {
     <div className="light min-h-screen bg-background text-foreground">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbJsonLd) }} />
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd) }} />
-      <SiteHeader ctaHref="/teach-with-drivebook" ctaLabel="Start Free Trial" ctaGrad="from-emerald-600 to-teal-600" />
+      <FeatureNav />
       <main>
         <FeatureHero gradientClasses={heroPresets.emerald.gradient} badgeIcon={Shield} badgeText="Powered by Stripe \u00b7 PCI compliant" badgeColors={heroPresets.emerald.badgeColors} title={<>Get Paid Automatically.<br /><span className="bg-gradient-to-r from-emerald-300 to-cyan-300 bg-clip-text text-transparent">Chase Nothing.</span></>} description="Students pay upfront when booking. Lesson costs are deducted automatically. You receive a weekly payout without lifting a finger." ctaHref="/teach-with-drivebook" ctaText="Start Free Trial \u2192" ctaGradient={heroPresets.emerald.ctaGradient} ctaShadow={heroPresets.emerald.ctaShadow} breadcrumb={{ parent: 'For Instructors', parentHref: '/for-instructors', current: 'Payments' }} blobColor={heroPresets.emerald.blobColor} />
         <section className="max-w-4xl mx-auto px-4 py-16 md:py-20">
@@ -147,7 +125,7 @@ function MarketplacePaymentsPage() {
           </div>
         </section>
       </main>
-      <SiteFooter base={MARKETPLACE_BASE_URL} />
+      <FeatureFooter />
     </div>
   )
 }

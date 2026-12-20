@@ -1,7 +1,7 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
-import PublicNav from '@/components/PublicNav'
+import FeatureNav, { FeatureFooter } from '@/components/marketing/FeatureNav'
 import { Users, FileText, Star, Search } from 'lucide-react'
 import { currentMarketingContext } from '@/lib/marketing/domain-config'
 import { FEATURE_PAGE_META } from '@/lib/marketing/domain-config'
@@ -33,7 +33,7 @@ export default async function ClientManagementPage() {
   ]
   return (
     <div className="light min-h-screen bg-background text-foreground">
-      <PublicNav />
+      <FeatureNav />
       <div className="max-w-6xl mx-auto px-4 py-16">
         <div className="text-center mb-16">
           <div className="inline-flex items-center justify-center w-16 h-16 bg-emerald-100 dark:bg-emerald-900/30 rounded-xl mb-6">

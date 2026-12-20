@@ -3,17 +3,18 @@ import Link from 'next/link'
 import { Phone, Clock, CheckCircle, XCircle, ChevronRight, Zap, MessageSquare, Calendar, Wrench } from 'lucide-react'
 import Logo from '@/components/Logo'
 import { FeatureHero, heroPresets } from '@/components/features'
+import FeatureNav, { FeatureFooter } from '@/components/marketing/FeatureNav'
 import { currentMarketingContext } from '@/lib/marketing/domain-config'
 import { FEATURE_PAGE_META } from '@/lib/marketing/domain-config'
 import { buildFeatureMetadata } from '@/lib/marketing/feature-metadata'
 
 /**
- * AI Receptionist feature page — host-aware rendering.
+ * AI Receptionist feature page \u2014” host-aware rendering.
  *
  * Marketplace host (drivebook.com.au): driving-school-specific content,
  * byte-identical to the Stage 1 baseline (restored from 0304041db).
  *
- * Tradie host (drivebook.au): genuine service-business content — different
+ * Tradie host (drivebook.au): genuine service-business content \u2014” different
  * hero, body copy, comparison table, FAQs, structured data, internal links
  * and registration CTA. No driving-school claims on the tradie path.
  */
@@ -25,31 +26,8 @@ export async function generateMetadata(): Promise<Metadata> {
   return buildFeatureMetadata(ctx, '/features/ai-receptionist', FEATURE_PAGE_META['ai-receptionist'])
 }
 
-// ── Shared chrome ─────────────────────────────────────────────────────────────
-function SiteHeader({ ctaHref, ctaLabel, ctaGrad }: { ctaHref: string; ctaLabel: string; ctaGrad: string }) {
-  return (
-    <header className="border-b border-border bg-background/80 backdrop-blur-xl sticky top-0 z-40">
-      <div className="max-w-7xl mx-auto px-4 py-4 flex items-center justify-between">
-        <Link href="/" className="no-underline"><Logo size={34} dark /></Link>
-        <nav className="hidden md:flex items-center gap-1 text-sm">
-          <Link href="/for-instructors" className="text-foreground/70 hover:text-foreground px-3 py-2 rounded-lg hover:bg-secondary transition-colors no-underline">For Instructors</Link>
-          <Link href="/platform" className="text-foreground/70 hover:text-foreground px-3 py-2 rounded-lg hover:bg-secondary transition-colors no-underline">Platform</Link>
-          <Link href="/blog" className="text-foreground/70 hover:text-foreground px-3 py-2 rounded-lg hover:bg-secondary transition-colors no-underline">Blog</Link>
-          <Link href={ctaHref} className={`ml-2 bg-gradient-to-r ${ctaGrad} text-white px-5 py-2 rounded-xl font-bold text-sm no-underline transition-all`}>{ctaLabel}</Link>
-        </nav>
-      </div>
-    </header>
-  )
-}
-function SiteFooter({ base }: { base: string }) {
-  return (
-    <footer className="border-t border-border py-10 mt-16 text-center text-foreground/40 text-sm">
-      <p>&copy; {new Date().getFullYear()} DriveBook &middot; <Link href={`${base}/privacy`} className="hover:text-foreground/60 no-underline">Privacy</Link> &middot; <Link href={`${base}/terms`} className="hover:text-foreground/60 no-underline">Terms</Link></p>
-    </footer>
-  )
-}
-
-// ── Tradie page ───────────────────────────────────────────────────────────────
+// â”€â”€ Shared chrome â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// â”€â”€ Tradie page â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 function TradieAIReceptionistPage({ registerUrl, base }: { registerUrl: string; base: string }) {
   const softwareLd = {
     '@context': 'https://schema.org', '@type': 'SoftwareApplication',
@@ -95,7 +73,7 @@ function TradieAIReceptionistPage({ registerUrl, base }: { registerUrl: string; 
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(softwareLd) }} />
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbLd) }} />
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqLd) }} />
-      <SiteHeader ctaHref={registerUrl} ctaLabel="Register your trade business" ctaGrad="from-violet-600 to-purple-600" />
+      <FeatureNav />
       <main>
         <FeatureHero
           gradientClasses={heroPresets.pink.gradient}
@@ -103,7 +81,7 @@ function TradieAIReceptionistPage({ registerUrl, base }: { registerUrl: string; 
           badgeText="Available on PRO and above"
           badgeColors={heroPresets.pink.badgeColors}
           title={<>Your Trade Business&apos;s<br /><span className="bg-gradient-to-r from-pink-300 to-violet-300 bg-clip-text text-transparent">24/7 AI Receptionist</span></>}
-          description="Every missed call is a job you lose to a competitor. DriveBook&apos;s AI receptionist answers immediately, captures the job request, lodges the callback — while you are on the tools."
+          description="Every missed call is a job you lose to a competitor. DriveBook&apos;s AI receptionist answers immediately, captures the job request, lodges the callback \u2014” while you are on the tools."
           ctaHref={registerUrl}
           ctaText="Register your trade business &rarr;"
           ctaGradient={heroPresets.pink.ctaGradient}
@@ -206,12 +184,12 @@ function TradieAIReceptionistPage({ registerUrl, base }: { registerUrl: string; 
           </div>
         </section>
       </main>
-      <SiteFooter base={base} />
+      <FeatureFooter />
     </div>
   )
 }
 
-// ── Marketplace page (unchanged from Stage 1 baseline) ────────────────────────
+// â”€â”€ Marketplace page (unchanged from Stage 1 baseline) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 function MarketplaceAIReceptionistPage() {
   const BASE_URL = MARKETPLACE_BASE_URL
   const softwareJsonLd = { '@context': 'https://schema.org', '@type': 'SoftwareApplication', name: 'DriveBook AI Receptionist', applicationCategory: 'BusinessApplication', operatingSystem: 'Web, iOS, Android', offers: { '@type': 'Offer', price: '0', priceCurrency: 'AUD', description: 'Included in DriveBook PRO plan and above' }, featureList: ['AI voice receptionist for driving schools', '24/7 phone answering', 'Automated lesson booking via phone', 'Real-time calendar integration', 'SMS booking confirmation', 'Multi-language support', 'Cancellation and reschedule handling', 'Call drop recovery', 'Duplicate booking detection'], description: 'DriveBook AI Receptionist is a voice AI that answers phone calls for driving instructors 24/7. It books lessons, checks live availability, sends SMS confirmations, and handles cancellations \u2014 all without the instructor needing to configure anything.', url: `${BASE_URL}/features/ai-receptionist`, provider: { '@type': 'Organization', name: 'DriveBook', url: BASE_URL }, audience: { '@type': 'Audience', audienceType: 'Driving instructors and driving schools in Australia' } }
@@ -223,7 +201,7 @@ function MarketplaceAIReceptionistPage() {
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(softwareJsonLd) }} />
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbJsonLd) }} />
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd) }} />
-      <SiteHeader ctaHref="/teach-with-drivebook" ctaLabel="Start Free Trial" ctaGrad="from-pink-600 to-violet-600" />
+      <FeatureNav />
       <main>
         <FeatureHero gradientClasses={heroPresets.pink.gradient} badgeIcon={Zap} badgeText="Available on PRO and above" badgeColors={heroPresets.pink.badgeColors} title={<>Your Driving School&apos;s<br /><span className="bg-gradient-to-r from-pink-300 to-violet-300 bg-clip-text text-transparent">24/7 AI Receptionist</span></>} description="Every missed call is a potential booking lost. DriveBook&apos;s AI receptionist answers immediately, checks your live calendar, confirms the lesson, and sends the student an SMS \u2014 while you&apos;re in the car teaching." ctaHref="/teach-with-drivebook" ctaText="Start Free Trial \u2192" ctaGradient={heroPresets.pink.ctaGradient} ctaShadow={heroPresets.pink.ctaShadow} secondaryLink={{ href: '/blog/drivebook-ai-phone-receptionist-driving-instructors', text: 'How It Works' }} breadcrumb={{ parent: 'For Instructors', parentHref: '/for-instructors', current: 'AI Receptionist' }} blobColor={heroPresets.pink.blobColor} />
         <section className="max-w-4xl mx-auto px-4 py-16 md:py-20">
@@ -285,12 +263,12 @@ function MarketplaceAIReceptionistPage() {
           </div>
         </section>
       </main>
-      <SiteFooter base={MARKETPLACE_BASE_URL} />
+      <FeatureFooter />
     </div>
   )
 }
 
-// ── Root export ───────────────────────────────────────────────────────────────
+// â”€â”€ Root export â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 export default async function AIReceptionistPage() {
   const ctx = currentMarketingContext()
   if (ctx.audience === 'tradies') {

@@ -3,6 +3,7 @@ import Link from 'next/link'
 import { Calendar, CreditCard, Bell, CheckCircle, XCircle, ChevronRight, Zap, Clock, Users } from 'lucide-react'
 import Logo from '@/components/Logo'
 import { FeatureHero, heroPresets } from '@/components/features'
+import FeatureNav, { FeatureFooter } from '@/components/marketing/FeatureNav'
 import { currentMarketingContext } from '@/lib/marketing/domain-config'
 import { FEATURE_PAGE_META } from '@/lib/marketing/domain-config'
 import { buildFeatureMetadata } from '@/lib/marketing/feature-metadata'
@@ -14,29 +15,6 @@ export async function generateMetadata(): Promise<Metadata> {
   return buildFeatureMetadata(ctx, '/features/online-booking', FEATURE_PAGE_META['online-booking'])
 }
 
-function SiteHeader({ ctaHref, ctaLabel, ctaGrad }: { ctaHref: string; ctaLabel: string; ctaGrad: string }) {
-  return (
-    <header className="border-b border-border bg-background/80 backdrop-blur-xl sticky top-0 z-40">
-      <div className="max-w-7xl mx-auto px-4 py-4 flex items-center justify-between">
-        <Link href="/" className="no-underline"><Logo size={34} dark /></Link>
-        <nav className="hidden md:flex items-center gap-1 text-sm">
-          <Link href="/for-instructors" className="text-foreground/70 hover:text-foreground px-3 py-2 rounded-lg hover:bg-secondary transition-colors no-underline">For Instructors</Link>
-          <Link href="/platform" className="text-foreground/70 hover:text-foreground px-3 py-2 rounded-lg hover:bg-secondary transition-colors no-underline">Platform</Link>
-          <Link href="/blog" className="text-foreground/70 hover:text-foreground px-3 py-2 rounded-lg hover:bg-secondary transition-colors no-underline">Blog</Link>
-          <Link href={ctaHref} className={`ml-2 bg-gradient-to-r ${ctaGrad} text-white px-5 py-2 rounded-xl font-bold text-sm no-underline transition-all`}>{ctaLabel}</Link>
-        </nav>
-      </div>
-    </header>
-  )
-}
-function SiteFooter({ base }: { base: string }) {
-  return (
-    <footer className="border-t border-border py-10 mt-16 text-center text-foreground/40 text-sm">
-      <p>&copy; {new Date().getFullYear()} DriveBook &middot; <Link href={`${base}/privacy`} className="hover:text-foreground/60 no-underline">Privacy</Link> &middot; <Link href={`${base}/terms`} className="hover:text-foreground/60 no-underline">Terms</Link></p>
-    </footer>
-  )
-}
-
 function TradieOnlineBookingPage({ registerUrl, base }: { registerUrl: string; base: string }) {
   const breadcrumbLd = { '@context': 'https://schema.org', '@type': 'BreadcrumbList', itemListElement: [{ '@type': 'ListItem', position: 1, name: 'Home', item: base }, { '@type': 'ListItem', position: 2, name: 'Features', item: `${base}/features` }, { '@type': 'ListItem', position: 3, name: 'Online Job Booking', item: `${base}/features/online-booking` }] }
   const faqLd = { '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: [{ '@type': 'Question', name: 'Can customers book jobs at any time of day?', acceptedAnswer: { '@type': 'Answer', text: 'Yes. Your booking page is live 24/7. Customers can request a job or appointment at midnight, on weekends, or on public holidays \u2014 within the availability windows you set.' } }, { '@type': 'Question', name: 'How does payment work for online bookings?', acceptedAnswer: { '@type': 'Answer', text: 'Payment depends on your business type. For appointment-based trades, customers pay at booking time via card. For quote-based jobs, the AI captures the job request and you follow up with a quote. Payment is collected separately.' } }, { '@type': 'Question', name: 'Can I also record phone and offline bookings?', acceptedAnswer: { '@type': 'Answer', text: 'Yes. Phone, cash or in-person bookings can be recorded manually in your DriveBook dashboard. They appear alongside online bookings so your schedule is always complete.' } }, { '@type': 'Question', name: 'What happens if a customer cancels?', acceptedAnswer: { '@type': 'Answer', text: 'Your cancellation policy is applied automatically. Cancellations within your policy window trigger a charge or forfeit the deposit, depending on your settings.' } }] }
@@ -45,7 +23,7 @@ function TradieOnlineBookingPage({ registerUrl, base }: { registerUrl: string; b
     <div className="light min-h-screen bg-background text-foreground">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbLd) }} />
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqLd) }} />
-      <SiteHeader ctaHref={registerUrl} ctaLabel="Register your trade business" ctaGrad="from-violet-600 to-purple-600" />
+      <FeatureNav />
       <main>
         <FeatureHero gradientClasses={heroPresets.violet.gradient} badgeIcon={Zap} badgeText="Available on all plans" badgeColors={heroPresets.violet.badgeColors} title={<>Online Job Booking for<br /><span className="bg-gradient-to-r from-violet-300 to-cyan-300 bg-clip-text text-transparent">Trade Businesses</span></>} description="Replace the phone tag, the missed calls and the manual calendar. Give customers a professional booking page where they can see your real availability, book instantly and lodge job requests while you are on-site." ctaHref={registerUrl} ctaText="Register your trade business \u2192" ctaGradient={heroPresets.violet.ctaGradient} ctaShadow={heroPresets.violet.ctaShadow} breadcrumb={{ parent: 'Features', parentHref: `${base}/features`, current: 'Online Job Booking' }} blobColor={heroPresets.violet.blobColor} />
         <section className="max-w-4xl mx-auto px-4 py-16 md:py-20">
@@ -101,7 +79,7 @@ function TradieOnlineBookingPage({ registerUrl, base }: { registerUrl: string; b
           </div>
         </section>
       </main>
-      <SiteFooter base={base} />
+      <FeatureFooter />
     </div>
   )
 }
@@ -115,7 +93,7 @@ function MarketplaceOnlineBookingPage() {
     <div className="light min-h-screen bg-background text-foreground">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbJsonLd) }} />
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd) }} />
-      <SiteHeader ctaHref="/teach-with-drivebook" ctaLabel="Start Free Trial" ctaGrad="from-violet-600 to-indigo-600" />
+      <FeatureNav />
       <main>
         <FeatureHero gradientClasses={heroPresets.violet.gradient} badgeIcon={Zap} badgeText="Available on all plans" badgeColors={heroPresets.violet.badgeColors} title={<>Online Booking for<br /><span className="bg-gradient-to-r from-violet-300 to-cyan-300 bg-clip-text text-transparent">Driving Instructors</span></>} description="Replace the phone tag, the text messages, and the manual calendar. Give students a professional booking page where they can see your real availability, book instantly, and pay upfront." ctaHref="/teach-with-drivebook" ctaText="Start Free Trial \u2192" ctaGradient={heroPresets.violet.ctaGradient} ctaShadow={heroPresets.violet.ctaShadow} secondaryLink={{ href: '/blog/why-online-booking-increases-revenue-driving-instructors', text: 'Why Online Booking Works' }} breadcrumb={{ parent: 'For Instructors', parentHref: '/for-instructors', current: 'Online Booking' }} blobColor={heroPresets.violet.blobColor} />
         <section className="max-w-4xl mx-auto px-4 py-16 md:py-20">
@@ -171,7 +149,7 @@ function MarketplaceOnlineBookingPage() {
           </div>
         </section>
       </main>
-      <SiteFooter base={MARKETPLACE_BASE_URL} />
+      <FeatureFooter />
     </div>
   )
 }

@@ -3,6 +3,7 @@ import Link from 'next/link'
 import { Globe, CheckCircle, XCircle, ChevronRight, Zap, Star, Shield } from 'lucide-react'
 import Logo from '@/components/Logo'
 import { FeatureHero, heroPresets } from '@/components/features'
+import FeatureNav, { FeatureFooter } from '@/components/marketing/FeatureNav'
 import { currentMarketingContext } from '@/lib/marketing/domain-config'
 import { FEATURE_PAGE_META } from '@/lib/marketing/domain-config'
 import { buildFeatureMetadata } from '@/lib/marketing/feature-metadata'
@@ -14,29 +15,6 @@ export async function generateMetadata(): Promise<Metadata> {
   return buildFeatureMetadata(ctx, '/features/custom-domain', FEATURE_PAGE_META['custom-domain'])
 }
 
-function SiteHeader({ ctaHref, ctaLabel, ctaGrad }: { ctaHref: string; ctaLabel: string; ctaGrad: string }) {
-  return (
-    <header className="border-b border-border bg-background/80 backdrop-blur-xl sticky top-0 z-40">
-      <div className="max-w-7xl mx-auto px-4 py-4 flex items-center justify-between">
-        <Link href="/" className="no-underline"><Logo size={34} dark /></Link>
-        <nav className="hidden md:flex items-center gap-1 text-sm">
-          <Link href="/for-instructors" className="text-foreground/70 hover:text-foreground px-3 py-2 rounded-lg hover:bg-secondary transition-colors no-underline">For Instructors</Link>
-          <Link href="/platform" className="text-foreground/70 hover:text-foreground px-3 py-2 rounded-lg hover:bg-secondary transition-colors no-underline">Platform</Link>
-          <Link href="/blog" className="text-foreground/70 hover:text-foreground px-3 py-2 rounded-lg hover:bg-secondary transition-colors no-underline">Blog</Link>
-          <Link href={ctaHref} className={`ml-2 bg-gradient-to-r ${ctaGrad} text-white px-5 py-2 rounded-xl font-bold text-sm no-underline transition-all`}>{ctaLabel}</Link>
-        </nav>
-      </div>
-    </header>
-  )
-}
-function SiteFooter({ base }: { base: string }) {
-  return (
-    <footer className="border-t border-border py-10 mt-16 text-center text-foreground/40 text-sm">
-      <p>&copy; {new Date().getFullYear()} DriveBook &middot; <Link href={`${base}/privacy`} className="hover:text-foreground/60 no-underline">Privacy</Link> &middot; <Link href={`${base}/terms`} className="hover:text-foreground/60 no-underline">Terms</Link></p>
-    </footer>
-  )
-}
-
 function TradieCustomDomainPage({ registerUrl, base }: { registerUrl: string; base: string }) {
   const breadcrumbLd = { '@context': 'https://schema.org', '@type': 'BreadcrumbList', itemListElement: [{ '@type': 'ListItem', position: 1, name: 'Home', item: base }, { '@type': 'ListItem', position: 2, name: 'Features', item: `${base}/features` }, { '@type': 'ListItem', position: 3, name: 'Custom Domain', item: `${base}/features/custom-domain` }] }
   const faqLd = { '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: [{ '@type': 'Question', name: 'Do I need to buy a domain first?', acceptedAnswer: { '@type': 'Answer', text: 'Yes. Purchase your domain from any registrar (GoDaddy, Namecheap, Google Domains), then configure it in DriveBook using a CNAME record. DriveBook provides step-by-step instructions.' } }, { '@type': 'Question', name: 'Can I use a .com.au domain for my trade business?', acceptedAnswer: { '@type': 'Answer', text: 'Yes. Any domain works \u2014 .com.au, .com, .net, .au. A .com.au domain provides the strongest Australian trust signal for local service businesses.' } }, { '@type': 'Question', name: 'Is SSL included?', acceptedAnswer: { '@type': 'Answer', text: 'Yes. HTTPS is automatically provisioned for your custom domain at no extra cost. Customers always see a secure padlock in their browser.' } }, { '@type': 'Question', name: 'How long does setup take?', acceptedAnswer: { '@type': 'Answer', text: 'DNS configuration takes under 10 minutes. DNS propagation typically completes within 1\u201324 hours depending on your registrar. Most trade businesses are live the same day.' } }] }
@@ -44,7 +22,7 @@ function TradieCustomDomainPage({ registerUrl, base }: { registerUrl: string; ba
     <div className="light min-h-screen bg-background text-foreground">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbLd) }} />
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqLd) }} />
-      <SiteHeader ctaHref={registerUrl} ctaLabel="Register your trade business" ctaGrad="from-violet-600 to-purple-600" />
+      <FeatureNav />
       <main>
         <FeatureHero gradientClasses={heroPresets.blue.gradient} badgeIcon={Zap} badgeText="Available on PRO and above" badgeColors={heroPresets.blue.badgeColors} title={<>Your Trade Business Website<br /><span className="bg-gradient-to-r from-indigo-300 to-cyan-300 bg-clip-text text-transparent">Without Building One</span></>} description="Connect your own domain to DriveBook and give your trade business a professional booking website at your own address. No website builder, no developer, no maintenance." ctaHref={registerUrl} ctaText="Register your trade business \u2192" ctaGradient={heroPresets.blue.ctaGradient} ctaShadow={heroPresets.blue.ctaShadow} breadcrumb={{ parent: 'Features', parentHref: `${base}/features`, current: 'Custom Domain' }} blobColor={heroPresets.blue.blobColor} />
         <section className="max-w-4xl mx-auto px-4 py-16 md:py-20">
@@ -111,7 +89,7 @@ function TradieCustomDomainPage({ registerUrl, base }: { registerUrl: string; ba
           </div>
         </section>
       </main>
-      <SiteFooter base={base} />
+      <FeatureFooter />
     </div>
   )
 }
@@ -124,7 +102,7 @@ function MarketplaceCustomDomainPage() {
     <div className="light min-h-screen bg-background text-foreground">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbJsonLd) }} />
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd) }} />
-      <SiteHeader ctaHref="/teach-with-drivebook" ctaLabel="Start Free Trial" ctaGrad="from-indigo-600 to-blue-600" />
+      <FeatureNav />
       <main>
         <FeatureHero gradientClasses={heroPresets.blue.gradient} badgeIcon={Zap} badgeText="Available on PRO and above" badgeColors={heroPresets.blue.badgeColors} title={<>Your Own Driving School<br /><span className="bg-gradient-to-r from-indigo-300 to-cyan-300 bg-clip-text text-transparent">Website \u2014 Without Building One</span></>} description="Connect your own domain to DriveBook and give your driving school a professional web presence at your own address \u2014 like perthdriving.com.au. No website builder. No developer. No maintenance." ctaHref="/teach-with-drivebook" ctaText="Start Free Trial \u2192" ctaGradient={heroPresets.blue.ctaGradient} ctaShadow={heroPresets.blue.ctaShadow} secondaryLink={{ href: '/blog/connecting-your-custom-domain-drivebook', text: 'Setup Guide' }} breadcrumb={{ parent: 'For Instructors', parentHref: '/for-instructors', current: 'Custom Domain' }} blobColor={heroPresets.blue.blobColor} />
         <section className="max-w-4xl mx-auto px-4 py-16 md:py-20">
@@ -192,7 +170,7 @@ function MarketplaceCustomDomainPage() {
           </div>
         </section>
       </main>
-      <SiteFooter base={MARKETPLACE_BASE_URL} />
+      <FeatureFooter />
     </div>
   )
 }

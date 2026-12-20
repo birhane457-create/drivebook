@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation'
 import { BarChart3, CheckCircle, ChevronRight, Zap, BookOpen, MessageSquare, TrendingUp } from 'lucide-react'
 import Logo from '@/components/Logo'
 import { FeatureHero, heroPresets } from '@/components/features'
+import FeatureNav, { FeatureFooter } from '@/components/marketing/FeatureNav'
 import { currentMarketingContext } from '@/lib/marketing/domain-config'
 
 /**
@@ -36,29 +37,6 @@ export async function generateMetadata(): Promise<Metadata> {
   }
 }
 
-function SiteHeader() {
-  return (
-    <header className="border-b border-border bg-background/80 backdrop-blur-xl sticky top-0 z-40">
-      <div className="max-w-7xl mx-auto px-4 py-4 flex items-center justify-between">
-        <Link href="/" className="no-underline"><Logo size={34} dark /></Link>
-        <nav className="hidden md:flex items-center gap-1 text-sm">
-          <Link href="/for-instructors" className="text-foreground/70 hover:text-foreground px-3 py-2 rounded-lg hover:bg-secondary transition-colors no-underline">For Instructors</Link>
-          <Link href="/platform" className="text-foreground/70 hover:text-foreground px-3 py-2 rounded-lg hover:bg-secondary transition-colors no-underline">Platform</Link>
-          <Link href="/blog" className="text-foreground/70 hover:text-foreground px-3 py-2 rounded-lg hover:bg-secondary transition-colors no-underline">Blog</Link>
-          <Link href="/teach-with-drivebook" className="ml-2 bg-gradient-to-r from-violet-600 to-indigo-600 text-white px-5 py-2 rounded-xl font-bold text-sm no-underline hover:from-violet-500 hover:to-indigo-500 transition-all">Start Free Trial</Link>
-        </nav>
-      </div>
-    </header>
-  )
-}
-function SiteFooter() {
-  return (
-    <footer className="border-t border-border py-10 mt-16 text-center text-foreground/40 text-sm">
-      <p>&copy; {new Date().getFullYear()} DriveBook &middot; <Link href="/privacy" className="hover:text-foreground/60 no-underline">Privacy</Link> &middot; <Link href="/terms" className="hover:text-foreground/60 no-underline">Terms</Link></p>
-    </footer>
-  )
-}
-
 export default async function StudentProgressPage() {
   const ctx = currentMarketingContext()
   if (ctx.audience === 'tradies') notFound()
@@ -70,7 +48,7 @@ export default async function StudentProgressPage() {
     <div className="light min-h-screen bg-background text-foreground">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbJsonLd) }} />
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd) }} />
-      <SiteHeader />
+      <FeatureNav />
       <main>
         <FeatureHero gradientClasses={heroPresets.violet.gradient} badgeIcon={Zap} badgeText="Available on PRO and above" badgeColors={heroPresets.violet.badgeColors} title={<>Track Every Student&apos;s<br /><span className="bg-gradient-to-r from-violet-300 to-cyan-300 bg-clip-text text-transparent">Progress Toward Their Licence</span></>} description="Log lesson notes after every session. Map skill development to the PDA framework. Give students a dashboard to follow their own journey \u2014 all without leaving DriveBook." ctaHref="/teach-with-drivebook" ctaText="Start Free Trial \u2192" ctaGradient={heroPresets.violet.ctaGradient} ctaShadow={heroPresets.violet.ctaShadow} breadcrumb={{ parent: 'For Instructors', parentHref: '/for-instructors', current: 'Student Progress' }} blobColor={heroPresets.violet.blobColor} />
         <section className="max-w-4xl mx-auto px-4 py-16 md:py-20">
@@ -118,7 +96,7 @@ export default async function StudentProgressPage() {
           </div>
         </section>
       </main>
-      <SiteFooter />
+      <FeatureFooter />
     </div>
   )
 }
