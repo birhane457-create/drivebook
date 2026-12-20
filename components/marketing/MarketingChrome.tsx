@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import Logo from '@/components/Logo'
+import MobileNavMenu from '@/components/marketing/MobileNavMenu'
 import type { MarketingContext } from '@/lib/marketing/domain-config'
 
 /**
@@ -11,14 +12,20 @@ import type { MarketingContext } from '@/lib/marketing/domain-config'
  * when served on the tradie root. Nav, CTA labels, CTA destinations and footer
  * links all come from the central server-resolved MarketingContext — never
  * from client input.
+ *
+ * The header renders the same audience navigation on every breakpoint: the
+ * full nav row at md and above, and the MobileNavMenu hamburger below md —
+ * identical destinations, never a reduced subset.
  */
 export function MarketingHeader({ ctx }: { ctx: MarketingContext }) {
+  const rootHref = ctx.audience === 'tradies' ? ctx.canonicalOrigin : '/'
+  const shortLabel = ctx.audience === 'tradies' ? 'Register' : 'Free Trial'
   return (
     <header className="border-b border-border bg-background/80 backdrop-blur-xl sticky top-0 z-40">
       <div className="max-w-7xl mx-auto px-4 py-4 flex items-center justify-between">
-        <Link href="/" className="no-underline"><Logo size={34} dark /></Link>
+        <Link href={rootHref} className="no-underline"><Logo size={34} dark /></Link>
         <div className="flex items-center gap-3">
-          <nav className="hidden md:flex items-center gap-1 text-sm">
+          <nav className="hidden md:flex items-center gap-1 text-sm" aria-label="Main navigation">
             {ctx.navItems.map((item) => (
               <Link
                 key={item.href}
@@ -35,6 +42,15 @@ export function MarketingHeader({ ctx }: { ctx: MarketingContext }) {
           >
             {ctx.primaryCta.label}
           </Link>
+          <MobileNavMenu
+            items={ctx.navItems}
+            cta={{
+              label: ctx.primaryCta.label,
+              shortLabel,
+              href: ctx.primaryCta.href,
+              grad: ctx.primaryCta.gradient,
+            }}
+          />
         </div>
       </div>
     </header>
