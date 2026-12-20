@@ -8,7 +8,8 @@
  * commit 0304041dbfdc46afaf7febc70d31ae4964d7dae5:
  *
  *   • ALL five FAQ question texts are present in rendered HTML
- *   • ALL five FAQ answer texts are present in rendered HTML
+ *   • Selected FAQ answer phrases checked (two phrases per page — not all
+ *     five full answer texts; see individual test names for exact coverage)
  *   • ALL internal blog link hrefs are present in rendered HTML
  *   • Primary hero CTA href (/teach-with-drivebook) is present
  *   • Structured-data @type values (SoftwareApplication where applicable,

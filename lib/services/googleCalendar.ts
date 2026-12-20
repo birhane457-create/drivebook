@@ -1,11 +1,17 @@
-import { google } from 'googleapis'
+// Build-compatibility note: googleapis v171 ships a JSDoc parse error in
+// ondemandscanning/v1beta1.d.ts. Importing the package barrel pulls every API
+// declaration into the type graph, so this file imports only the calendar API
+// sub-module (which declares `calendar` and `auth`) and keeps `parseISO` on the
+// date-fns sub-path that has its own typed declaration.
+import { calendar, auth } from 'googleapis/build/src/apis/calendar'
 import { prisma } from '../prisma'
 import { resolveTimezone, timezoneFromState } from '@/lib/utils/timezone'
-import { addMinutes, parseISO } from 'date-fns'
+import { addMinutes } from 'date-fns'
+import { parseISO } from 'date-fns/parseISO'
 import { signOAuthState } from '../oauth-state'
 import { encryptToken, decryptToken } from '../encryption/oauth-tokens' // INT-M-03A
 
-const oauth2Client = new google.auth.OAuth2(
+const oauth2Client = new auth.OAuth2(
   process.env.GOOGLE_CLIENT_ID,
   process.env.GOOGLE_CLIENT_SECRET,
   process.env.GOOGLE_REDIRECT_URI
@@ -115,7 +121,7 @@ export class GoogleCalendarService {
       oauth2Client.setCredentials(credentials)
     }
 
-    return google.calendar({ version: 'v3', auth: oauth2Client })
+    return calendar({ version: 'v3', auth: oauth2Client })
   }
 
   // Sync calendar events and create availability exceptions
