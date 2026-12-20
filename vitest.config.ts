@@ -18,12 +18,13 @@ export default defineConfig({
     hookTimeout: 30000,
     testTimeout: 60000,
     setupFiles: [
-      './lib/services/receipt/__tests__/setup.ts',
-      './__tests__/setup/email-mock.ts',
+      path.resolve(__dirname, './lib/services/receipt/__tests__/setup.ts'),
+      path.resolve(__dirname, './__tests__/setup/email-mock.ts'),
     ],
     include: [
       'lib/**/__tests__/**/*.test.ts',
       '__tests__/**/*.test.ts',
+      '__tests__/**/*.test.tsx',
     ],
     exclude: ['node_modules', 'dist', '.next'],
     env: {
