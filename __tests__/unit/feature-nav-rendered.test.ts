@@ -127,9 +127,11 @@ describe('NavContent rendered output — tradie audience', () => {
     expect(html).toContain('Industries')
   })
 
-  it('renders tradie nav item: Features → /features overview', () => {
-    expect(html).toContain('href="/features"')
+  it('renders tradie nav item: Features — dropdown trigger button', () => {
+    // Features renders as a DesktopDropdown (button trigger) in the desktop nav.
+    // The trigger carries the label and aria-haspopup; the panel is closed on SSR.
     expect(html).toContain('Features')
+    expect(html).toContain('aria-haspopup="true"')
   })
 
   it('renders tradie nav item: Pricing → /#pricing', () => {
@@ -161,15 +163,17 @@ describe('NavContent rendered output — tradie audience', () => {
     expect(html).not.toContain('href="/teach-with-drivebook"')
   })
 
-  it('mobile menu contains the same tradie nav items as desktop', () => {
-    // MobileNavMenu is a 'use client' component; SSR with useState(false) means
-    // the dropdown is not rendered in static markup. Verify the mobile wrapper
-    // is present and the desktop nav contains all tradie items.
+  it('mobile menu contains all tradie destinations (hamburger closed on SSR)', () => {
+    // MobileNavMenu SSR: open=false → panel absent; md:hidden wrapper is present.
+    // Flat items (Industries, Pricing) have direct hrefs in the mobile area
+    // through MobileNavMenu's closed-state rendering.
     expect(html).toContain('md:hidden')
+    // Desktop nav still has flat items as links
     const desktopNavSection = html.match(/hidden md:flex[^<]*([\s\S]*?)<\/nav>/)?.[0] ?? ''
     expect(desktopNavSection).toContain('href="/industries/plumber"')
-    expect(desktopNavSection).toContain('href="/features"')
     expect(desktopNavSection).toContain('href="/#pricing"')
+    // Features is a dropdown trigger (button), not a plain link
+    expect(desktopNavSection).toContain('aria-haspopup')
   })
 })
 

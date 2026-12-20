@@ -76,11 +76,23 @@ describe('resolveMarketingContext', () => {
     }
   })
 
-  it('tradie Features nav item points at the /features overview, not one capability', () => {
+  it('tradie Features nav item has dropdown children for all eight capabilities', () => {
     const ctx = resolveMarketingContext('TRADIE_ROOT')
     const features = ctx.navItems.find((i) => i.label === 'Features')
     expect(features).toBeDefined()
     expect(features!.href).toBe('/features')
+    expect(features!.children).toBeDefined()
+    const groups = features!.children!.groups
+    expect(groups.length).toBe(2)
+    expect(groups[0].heading).toBe('Manage your business')
+    expect(groups[1].heading).toBe('Grow your business')
+    const allChildHrefs = groups.flatMap(g => g.items.map(i => i.href))
+    expect(allChildHrefs).toHaveLength(8)
+    for (const slug of SHARED_FEATURE_SLUGS) {
+      expect(allChildHrefs).toContain(`/features/${slug}`)
+    }
+    expect(features!.children!.overviewHref).toBe('/features')
+    expect(features!.children!.overviewLabel).toBe('See all features')
   })
 
   it('all eight shared capability slugs have tradie copy for the overview page', () => {

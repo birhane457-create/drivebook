@@ -1,21 +1,15 @@
 import Link from 'next/link'
 import Logo from '@/components/Logo'
+import DesktopDropdown from '@/components/marketing/DesktopDropdown'
 import MobileNavMenu from '@/components/marketing/MobileNavMenu'
 import type { MarketingContext } from '@/lib/marketing/domain-config'
 
 /**
  * Domain-specific marketing chrome (Stage 2).
  *
- * Marketplace pages keep their existing inline SiteHeader/SiteFooter markup —
- * this chrome renders only where an audience-specific shell is required: the
- * tradie homepage, industry pages on both hosts, and shared feature routes
- * when served on the tradie root. Nav, CTA labels, CTA destinations and footer
- * links all come from the central server-resolved MarketingContext — never
- * from client input.
- *
- * The header renders the same audience navigation on every breakpoint: the
- * full nav row at md and above, and the MobileNavMenu hamburger below md —
- * identical destinations, never a reduced subset.
+ * Uses the same DesktopDropdown and MobileNavMenu as FeatureNav so industry
+ * pages and feature pages share identical dropdown / accordion behaviour —
+ * no independent rendering logic.
  */
 export function MarketingHeader({ ctx }: { ctx: MarketingContext }) {
   const rootHref = ctx.audience === 'tradies' ? ctx.canonicalOrigin : '/'
@@ -26,15 +20,19 @@ export function MarketingHeader({ ctx }: { ctx: MarketingContext }) {
         <Link href={rootHref} className="no-underline"><Logo size={34} dark /></Link>
         <div className="flex items-center gap-3">
           <nav className="hidden md:flex items-center gap-1 text-sm" aria-label="Main navigation">
-            {ctx.navItems.map((item) => (
-              <Link
-                key={item.href}
-                href={item.href}
-                className="text-foreground/70 hover:text-foreground px-3 py-2 rounded-lg hover:bg-secondary transition-colors no-underline"
-              >
-                {item.label}
-              </Link>
-            ))}
+            {ctx.navItems.map((item) =>
+              item.children ? (
+                <DesktopDropdown key={item.href} item={item} />
+              ) : (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className="text-foreground/70 hover:text-foreground px-3 py-2 rounded-lg hover:bg-secondary transition-colors no-underline"
+                >
+                  {item.label}
+                </Link>
+              )
+            )}
           </nav>
           <Link
             href={ctx.primaryCta.href}

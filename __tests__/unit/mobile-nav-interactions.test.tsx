@@ -37,7 +37,34 @@ const marketplaceCta: MobileNavCta = {
 }
 
 const tradieItems: MobileNavItem[] = [
-  { label: 'Features', href: '/features/ai-receptionist' },
+  {
+    label: 'Features',
+    href: '/features',
+    children: {
+      groups: [
+        {
+          heading: 'Manage your business',
+          items: [
+            { label: 'Online Booking', href: '/features/online-booking' },
+            { label: 'Calendar & Scheduling', href: '/features/calendar' },
+            { label: 'Customer Management', href: '/features/client-management' },
+            { label: 'Payments', href: '/features/payments' },
+          ],
+        },
+        {
+          heading: 'Grow your business',
+          items: [
+            { label: 'AI Receptionist', href: '/features/ai-receptionist' },
+            { label: 'Website & Custom Domain', href: '/features/custom-domain' },
+            { label: 'Marketing Tools', href: '/features/marketing' },
+            { label: 'Analytics', href: '/features/analytics' },
+          ],
+        },
+      ],
+      overviewHref: '/features',
+      overviewLabel: 'See all features',
+    },
+  },
   { label: 'Industries', href: '/industries/plumber' },
   { label: 'Pricing', href: '/#pricing' },
 ]
@@ -187,9 +214,122 @@ function runInteractionMatrix(
 }
 
 // ─── Run the interaction matrix for both audiences ─────────────────────────────
+// The matrix tests flat nav items (Industries and Pricing for tradies).
+// Features accordion behaviour is covered in the dedicated accordion tests below.
 
 runInteractionMatrix('marketplace', marketplaceItems, marketplaceCta)
-runInteractionMatrix('tradies', tradieItems, tradieCta)
+
+// For tradie, pass only the flat items to the standard matrix; accordion tested separately
+const flatTradieItems: MobileNavItem[] = [
+  { label: 'Industries', href: '/industries/plumber' },
+  { label: 'Pricing', href: '/#pricing' },
+]
+runInteractionMatrix('tradies', flatTradieItems, tradieCta)
+
+// ─── Features accordion behaviour ─────────────────────────────────────────────
+
+describe('MobileNavMenu — Features accordion', () => {
+  function setup() {
+    return render(React.createElement(MobileNavMenu, { items: tradieItems, cta: tradieCta }))
+  }
+
+  afterEach(cleanup)
+
+  it('Features accordion trigger is a button with aria-expanded="false" initially (menu must be open first)', () => {
+    setup()
+    // Open the hamburger
+    fireEvent.click(screen.getAllByRole('button')[0])
+    // Now the accordion trigger should be visible
+    const accordionTrigger = screen.getByRole('button', { name: /Features/i })
+    expect(accordionTrigger.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('tapping Features expands the accordion (aria-expanded changes to true)', () => {
+    setup()
+    fireEvent.click(screen.getAllByRole('button')[0]) // open menu
+    const accordionTrigger = screen.getByRole('button', { name: /Features/i })
+    fireEvent.click(accordionTrigger)
+    expect(accordionTrigger.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('tapping Features again collapses the accordion', () => {
+    setup()
+    fireEvent.click(screen.getAllByRole('button')[0])
+    const accordionTrigger = screen.getByRole('button', { name: /Features/i })
+    fireEvent.click(accordionTrigger) // open
+    fireEvent.click(accordionTrigger) // close
+    expect(accordionTrigger.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('Online Booking')).toBeNull()
+  })
+
+  it('expanding Features shows all eight child links', () => {
+    setup()
+    fireEvent.click(screen.getAllByRole('button')[0])
+    const accordionTrigger = screen.getByRole('button', { name: /Features/i })
+    fireEvent.click(accordionTrigger)
+    // All eight capabilities
+    expect(screen.getByText('Online Booking')).toBeTruthy()
+    expect(screen.getByText('Calendar & Scheduling')).toBeTruthy()
+    expect(screen.getByText('Customer Management')).toBeTruthy()
+    expect(screen.getByText('Payments')).toBeTruthy()
+    expect(screen.getByText('AI Receptionist')).toBeTruthy()
+    expect(screen.getByText('Website & Custom Domain')).toBeTruthy()
+    expect(screen.getByText('Marketing Tools')).toBeTruthy()
+    expect(screen.getByText('Analytics')).toBeTruthy()
+  })
+
+  it('expanding Features shows the See all features overview link', () => {
+    setup()
+    fireEvent.click(screen.getAllByRole('button')[0])
+    fireEvent.click(screen.getByRole('button', { name: /Features/i }))
+    expect(screen.getByText(/See all features/)).toBeTruthy()
+  })
+
+  it('child links have correct hrefs', () => {
+    setup()
+    fireEvent.click(screen.getAllByRole('button')[0])
+    fireEvent.click(screen.getByRole('button', { name: /Features/i }))
+    const bookingLink = screen.getByText('Online Booking').closest('a')
+    expect(bookingLink?.getAttribute('href')).toBe('/features/online-booking')
+    const aiLink = screen.getByText('AI Receptionist').closest('a')
+    expect(aiLink?.getAttribute('href')).toBe('/features/ai-receptionist')
+  })
+
+  it('clicking a child link closes the menu', () => {
+    setup()
+    fireEvent.click(screen.getAllByRole('button')[0])
+    fireEvent.click(screen.getByRole('button', { name: /Features/i }))
+    fireEvent.click(screen.getByText('Online Booking'))
+    expect(document.getElementById('feature-mobile-nav')).toBeNull()
+  })
+
+  it('clicking See all features closes the menu', () => {
+    setup()
+    fireEvent.click(screen.getAllByRole('button')[0])
+    fireEvent.click(screen.getByRole('button', { name: /Features/i }))
+    fireEvent.click(screen.getByText(/See all features/))
+    expect(document.getElementById('feature-mobile-nav')).toBeNull()
+  })
+
+  it('accordion section has aria-controls pointing to the panel', () => {
+    setup()
+    fireEvent.click(screen.getAllByRole('button')[0])
+    const accordionTrigger = screen.getByRole('button', { name: /Features/i })
+    const controlsId = accordionTrigger.getAttribute('aria-controls')
+    expect(controlsId).toBeTruthy()
+    // The panel div exists in the DOM after expansion
+    fireEvent.click(accordionTrigger)
+    expect(document.getElementById(controlsId!)).not.toBeNull()
+  })
+
+  it('group headings are rendered inside the accordion', () => {
+    setup()
+    fireEvent.click(screen.getAllByRole('button')[0])
+    fireEvent.click(screen.getByRole('button', { name: /Features/i }))
+    expect(screen.getByText('Manage your business')).toBeTruthy()
+    expect(screen.getByText('Grow your business')).toBeTruthy()
+  })
+})
 
 // ─── Audience isolation: open marketplace, verify no tradie content ────────────
 

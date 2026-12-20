@@ -129,6 +129,17 @@ describe('FeatureNav consumes the central marketing config — no duplicated nav
     expect(src).toContain('ctx.primaryCta')
     expect(src).not.toContain("label: 'For Instructors'")
   })
+  it('FeatureNav uses DesktopDropdown for items with children', () => {
+    const src = readFileSync(join(root, 'components', 'marketing', 'FeatureNav.tsx'), 'utf-8')
+    expect(src).toContain('DesktopDropdown')
+    expect(src).toContain('item.children')
+  })
+
+  it('MarketingHeader also uses DesktopDropdown (shared rendering path)', () => {
+    const src = readFileSync(join(root, 'components', 'marketing', 'MarketingChrome.tsx'), 'utf-8')
+    expect(src).toContain('DesktopDropdown')
+    expect(src).toContain('item.children')
+  })
 })
 
 describe('feature pages use FeatureNav, not PublicNav or inline SiteHeader', () => {

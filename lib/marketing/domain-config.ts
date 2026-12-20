@@ -25,7 +25,25 @@ import {
 
 export type MarketingAudience = 'marketplace' | 'tradies'
 
-export interface MarketingNavItem { label: string; href: string }
+/** A single child link inside a nav dropdown/accordion. */
+export interface NavChild { label: string; href: string }
+
+export interface MarketingNavItem {
+  label: string
+  href: string
+  /**
+   * When present, this nav item renders as a dropdown (desktop) / accordion
+   * (mobile) rather than a plain link. `href` remains the overview destination
+   * reachable when the dropdown is bypassed (direct URL entry, keyboard users
+   * who skip the menu, screen readers following the trigger link).
+   */
+  children?: {
+    groups: { heading: string; items: NavChild[] }[]
+    /** "See all …" footer link shown at the bottom of the dropdown panel. */
+    overviewHref: string
+    overviewLabel: string
+  }
+}
 export interface MarketingCta { label: string; href: string; gradient: string }
 
 export interface MarketingContext {
@@ -78,7 +96,34 @@ function tradiesContext(hostClass: PlatformHostClass): MarketingContext {
     siteName: 'DriveBook for Tradies',
     navItems: [
       { label: 'Industries', href: '/industries/plumber' },
-      { label: 'Features', href: '/features' },
+      {
+        label: 'Features',
+        href: '/features',
+        children: {
+          groups: [
+            {
+              heading: 'Manage your business',
+              items: [
+                { label: 'Online Booking',         href: '/features/online-booking' },
+                { label: 'Calendar & Scheduling',  href: '/features/calendar' },
+                { label: 'Customer Management',    href: '/features/client-management' },
+                { label: 'Payments',               href: '/features/payments' },
+              ],
+            },
+            {
+              heading: 'Grow your business',
+              items: [
+                { label: 'AI Receptionist',         href: '/features/ai-receptionist' },
+                { label: 'Website & Custom Domain', href: '/features/custom-domain' },
+                { label: 'Marketing Tools',         href: '/features/marketing' },
+                { label: 'Analytics',               href: '/features/analytics' },
+              ],
+            },
+          ],
+          overviewHref:  '/features',
+          overviewLabel: 'See all features',
+        },
+      },
       { label: 'Pricing', href: '/#pricing' },
     ],
     primaryCta: {
