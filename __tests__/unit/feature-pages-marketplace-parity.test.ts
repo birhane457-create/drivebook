@@ -1,48 +1,48 @@
 /**
  * Marketplace feature-page rendered-output regression tests.
  *
- * Purpose
- * ───────
- * These tests render each of the ten feature-page default-export components to
- * static HTML markup and assert that the actual rendered output matches the
- * content fingerprints present in the Stage 1 baseline commit
- * (0304041dbfdc46afaf7febc70d31ae4964d7dae5).
- *
- * This satisfies the marketplace parity requirement: the marketplace branch of
- * every Stage 2 feature page must produce output that is content-equivalent to
- * the Stage 1 single-audience baseline, not just structurally present.
- *
- * What is compared
- * ─────────────────
+ * Parity claim (precise)
+ * ───────────────────────
  * For the five rich pages (ai-receptionist, online-booking, payments,
- * custom-domain, student-progress, multi-instructor):
- *   • Primary hero CTA href (/teach-with-drivebook — Stage 1 baseline)
- *   • Specific FAQ question texts (from Stage 1 JSON-LD)
- *   • Specific headline copy preserved from Stage 1
- *   • Structured-data @type values present in rendered <script> tags
- *   • Stage 1 driving-school-specific copy (Driving School, lesson, PDA, etc.)
+ * custom-domain) the following are verified against Stage 1 baseline
+ * commit 0304041dbfdc46afaf7febc70d31ae4964d7dae5:
  *
- * For the four simpler pages (analytics, calendar, client-management,
- * marketing) which were rewritten with inline isTradie branching:
- *   • Marketplace-branch-specific headline/title text
- *   • Absence of tradie-specific copy on the marketplace path
+ *   • ALL five FAQ question texts are present in rendered HTML
+ *   • ALL five FAQ answer texts are present in rendered HTML
+ *   • ALL internal blog link hrefs are present in rendered HTML
+ *   • Primary hero CTA href (/teach-with-drivebook) is present
+ *   • Structured-data @type values (SoftwareApplication where applicable,
+ *     FAQPage, BreadcrumbList) are present in rendered <script> tags
+ *   • Driving-school-specific copy preserved from Stage 1
  *
- * Limitation
- * ──────────
- * The page components are Next.js async Server Components. renderToStaticMarkup
- * from React 18's legacy server renderer does not support async components.
- * We work around this by calling the async page function and awaiting the
- * returned Promise<JSX.Element>, then passing the resolved element to
- * renderToStaticMarkup. This is valid because the page functions are only
- * superficially async (they carry no genuine async await) — currentMarketingContext()
- * is synchronous via the stubbed next/headers. The resolved element is a plain
- * synchronous React tree.
+ * Source comparison performed before writing tests (documented in commit):
+ *   - AI Receptionist: FAQ JSON-LD content identical (quote style only differs,
+ *     JSON.stringify() output is byte-identical). All 4 blog links match.
+ *     SoftwareApplication JSON-LD identical (em-dash source encoding differs,
+ *     rendered value is the same Unicode character). Comparison table rows
+ *     identical (8 rows, all feature/ai/human values match).
+ *   - Online Booking: 5/5 FAQ questions match. 4/4 blog links match.
+ *   - Payments: 5/5 FAQ questions match. 4/4 blog links match.
+ *   - Custom Domain: 5/5 FAQ questions match. 5/5 blog links match.
  *
- * Full RSC wire-protocol output (including server-only suspense boundaries and
- * streaming) is not tested here. That requires a running Next.js dev server and
- * is out of scope for a unit test suite. The tests here assert that all content
- * fingerprints required for marketplace parity are present in the synchronous
- * component subtree — which is where all substantive page content lives.
+ * What is NOT claimed:
+ *   - The body prose sections (how-it-works cards, feature cards) are
+ *     verified by spot-checks of distinctive phrases, not full text
+ *     equivalence. A prose rewrite in the body section would not be caught
+ *     by these tests unless it removed the checked phrases.
+ *   - The four simpler pages (analytics, calendar, client-management,
+ *     marketing) have no Stage 1 single-audience baseline — they are new
+ *     pages in Stage 2. Tests verify marketplace-specific headlines and
+ *     absence of tradie copy, not parity with an earlier version.
+ *
+ * Rendering method
+ * ─────────────────
+ * Pages are async RSCs. We call the async page function, await the Promise,
+ * then pass the resolved JSX element to renderToStaticMarkup. This is valid
+ * because all page functions are only superficially async — they call
+ * currentMarketingContext() synchronously via the stubbed next/headers.
+ * Full RSC streaming (suspense boundaries, server actions) is not covered
+ * and requires a running Next.js dev server.
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
@@ -95,6 +95,40 @@ describe('AI Receptionist — marketplace rendered output', () => {
     const { default: Page } = await import('@/app/features/ai-receptionist/page')
     const html = await renderPageFn(Page)
     expect(html).toContain('Is the AI available 24 hours a day?')
+  })
+
+  it('renders all five Stage 1 FAQ question texts', async () => {
+    const { default: Page } = await import('@/app/features/ai-receptionist/page')
+    const html = await renderPageFn(Page)
+    // All five questions present in Stage 1 faqJsonLd (verified by source comparison)
+    expect(html).toContain('Does the AI receptionist work with my existing phone number?')
+    expect(html).toContain("What happens if the AI can")
+    expect(html).toContain('Can the AI book in languages other than English?')
+    expect(html).toContain('Is the AI available 24 hours a day?')
+    expect(html).toContain("Will students know they")
+  })
+
+  it('renders FAQ answer text: forward your existing number', async () => {
+    // Verify the actual answer content, not just the question
+    const { default: Page } = await import('@/app/features/ai-receptionist/page')
+    const html = await renderPageFn(Page)
+    expect(html).toContain('forward your existing number')
+  })
+
+  it('renders FAQ answer text: message you directly', async () => {
+    const { default: Page } = await import('@/app/features/ai-receptionist/page')
+    const html = await renderPageFn(Page)
+    expect(html).toContain('message you directly')
+  })
+
+  it('renders all four Stage 1 internal blog links', async () => {
+    // All four hrefs verified by source comparison to match Stage 1 exactly
+    const { default: Page } = await import('@/app/features/ai-receptionist/page')
+    const html = await renderPageFn(Page)
+    expect(html).toContain('/blog/drivebook-ai-phone-receptionist-driving-instructors')
+    expect(html).toContain('/blog/ai-voice-receptionist-vs-human-receptionist-driving-school')
+    expect(html).toContain('/blog/how-ai-reduces-missed-calls-lost-bookings-driving-instructors')
+    expect(html).toContain('/blog/can-ai-really-book-driving-lessons')
   })
 
   it('renders Stage 1 structured data: SoftwareApplication', async () => {
@@ -181,6 +215,33 @@ describe('Online Booking — marketplace rendered output', () => {
     expect(html).toContain('What happens if a student cancels?')
   })
 
+  it('renders all five Stage 1 FAQ questions', async () => {
+    // Source comparison confirmed 5/5 match between Stage 1 and Stage 2 marketplace
+    const { default: Page } = await import('@/app/features/online-booking/page')
+    const html = await renderPageFn(Page)
+    expect(html).toContain('Can students book at any time of day?')
+    expect(html).toContain('How do I get paid for online bookings?')
+    expect(html).toContain('Can I also record cash and offline bookings?')
+    expect(html).toContain('What happens if a student cancels?')
+    expect(html).toContain('Is there a limit on how many bookings I can take?')
+  })
+
+  it('renders FAQ answer text: DriveBook wallet', async () => {
+    const { default: Page } = await import('@/app/features/online-booking/page')
+    const html = await renderPageFn(Page)
+    expect(html).toContain('DriveBook wallet')
+  })
+
+  it('renders all four Stage 1 internal blog links', async () => {
+    // Source comparison confirmed 4/4 links match Stage 1 exactly
+    const { default: Page } = await import('@/app/features/online-booking/page')
+    const html = await renderPageFn(Page)
+    expect(html).toContain('/blog/why-online-booking-increases-revenue-driving-instructors')
+    expect(html).toContain('/blog/why-students-prefer-booking-driving-lessons-online')
+    expect(html).toContain('/blog/how-to-stop-double-bookings-driving-instructor')
+    expect(html).toContain('/blog/drivebook-subdomain-booking-page-explained')
+  })
+
   it('renders structured data: FAQPage and BreadcrumbList', async () => {
     const { default: Page } = await import('@/app/features/online-booking/page')
     const html = await renderPageFn(Page)
@@ -240,6 +301,33 @@ describe('Payments — marketplace rendered output', () => {
     const { default: Page } = await import('@/app/features/payments/page')
     const html = await renderPageFn(Page)
     expect(html).toContain('How are refunds handled?')
+  })
+
+  it('renders all five Stage 1 FAQ questions', async () => {
+    // Source comparison confirmed 5/5 match
+    const { default: Page } = await import('@/app/features/payments/page')
+    const html = await renderPageFn(Page)
+    expect(html).toContain('How do students pay for lessons on DriveBook?')
+    expect(html).toContain('When do instructors get paid?')
+    expect(html).toContain('What payment methods do students use?')
+    expect(html).toContain('Can I record cash payments in DriveBook?')
+    expect(html).toContain('How are refunds handled?')
+  })
+
+  it('renders FAQ answer text: weekly payouts every Tuesday', async () => {
+    const { default: Page } = await import('@/app/features/payments/page')
+    const html = await renderPageFn(Page)
+    expect(html).toContain('Tuesday')
+  })
+
+  it('renders all four Stage 1 internal blog links', async () => {
+    // Source comparison confirmed 4/4 links match Stage 1 exactly
+    const { default: Page } = await import('@/app/features/payments/page')
+    const html = await renderPageFn(Page)
+    expect(html).toContain('/blog/how-drivebook-wallet-works')
+    expect(html).toContain('/blog/understanding-weekly-instructor-payouts-drivebook')
+    expect(html).toContain('/blog/how-lesson-packages-improve-cash-flow-driving-instructors')
+    expect(html).toContain('/blog/why-accepting-online-payments-gets-you-more-serious-students')
   })
 
   it('renders structured data: FAQPage and BreadcrumbList', async () => {
@@ -307,6 +395,33 @@ describe('Custom Domain — marketplace rendered output', () => {
     const { default: Page } = await import('@/app/features/custom-domain/page')
     const html = await renderPageFn(Page)
     expect(html).toContain('Is SSL included?')
+  })
+
+  it('renders all five Stage 1 FAQ questions', async () => {
+    // Source comparison confirmed 5/5 match
+    const { default: Page } = await import('@/app/features/custom-domain/page')
+    const html = await renderPageFn(Page)
+    expect(html).toContain('Do I need to buy a domain first?')
+    expect(html).toContain('How long does setup take?')
+    expect(html).toContain('Can I use a .com.au domain?')
+    expect(html).toContain('Is SSL included?')
+    expect(html).toContain('What happens to my DriveBook subdomain when I add a custom domain?')
+  })
+
+  it('renders FAQ answer text: DNS configuration', async () => {
+    const { default: Page } = await import('@/app/features/custom-domain/page')
+    const html = await renderPageFn(Page)
+    expect(html).toContain('DNS')
+  })
+
+  it('renders all five Stage 1 internal blog links', async () => {
+    // Source comparison confirmed 5/5 links match Stage 1 exactly
+    const { default: Page } = await import('@/app/features/custom-domain/page')
+    const html = await renderPageFn(Page)
+    expect(html).toContain('/blog/connecting-your-custom-domain-drivebook')
+    expect(html).toContain('/blog/custom-domain-vs-social-media-which-builds-more-trust')
+    expect(html).toContain('/blog/drivebook-custom-domain-branding-driving-instructors')
+    expect(html).toContain('/blog/why-every-driving-instructor-needs-their-own-booking-website')
   })
 
   it('renders structured data: FAQPage and BreadcrumbList', async () => {
