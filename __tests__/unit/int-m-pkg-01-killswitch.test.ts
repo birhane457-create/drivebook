@@ -58,58 +58,59 @@ describe('INT-M-PKG-01 Kill Switch Unit Test', () => {
   })
 
   describe('U2: Source code verification', () => {
-    it('should contain INT-M-PKG-01 reference in route file', async () => {
+    it('mobile package purchase route has been retired (security decision, INT-M-PKG-01 Commit B)', async () => {
+      // Commit 119633bac deliberately deleted app/api/client/packages/mobile/route.ts.
+      // The route contained an IDOR vulnerability, hardcoded pricing, and a payment
+      // bypass path. Deletion is a stronger containment than a kill-switch flag:
+      // the route returns 404 by absence rather than 503 by flag.
+      // This test verifies the retirement is in effect and has not been reversed.
       const fs = await import('fs/promises')
-      const routeContent = await fs.readFile(
-        'app/api/client/packages/mobile/route.ts',
-        'utf-8'
-      )
-
-      expect(routeContent).toContain('INT-M-PKG-01 CONTAINMENT')
-      expect(routeContent).toContain('ENABLE_MOBILE_PACKAGE_PURCHASE')
-      expect(routeContent).toContain('status: 503')
-      expect(routeContent).toContain('MOBILE_PURCHASE_DISABLED')
+      let exists = true
+      try {
+        await fs.access('app/api/client/packages/mobile/route.ts')
+      } catch {
+        exists = false
+      }
+      expect(exists).toBe(false)
     })
 
-    it('should have kill switch before vulnerable code', async () => {
+    it('the packages route that replaced it does not contain the vulnerable mobile purchase logic', async () => {
+      // The surviving app/api/client/packages/route.ts is the GET-only listing
+      // endpoint. It must not contain the IDOR-vulnerable mobile purchase flow.
       const fs = await import('fs/promises')
       const routeContent = await fs.readFile(
-        'app/api/client/packages/mobile/route.ts',
+        'app/api/client/packages/route.ts',
         'utf-8'
       )
-
-      // Find the positions
-      const killSwitchPos = routeContent.indexOf('ENABLE_MOBILE_PACKAGE_PURCHASE')
-      const vulnerableCodePos = routeContent.indexOf('checkProviderEligible(packageId')
-      
-      // Kill switch must come before vulnerable code
-      expect(killSwitchPos).toBeGreaterThan(0)
-      expect(vulnerableCodePos).toBeGreaterThan(0)
-      expect(killSwitchPos).toBeLessThan(vulnerableCodePos)
+      expect(routeContent).not.toContain('checkProviderEligible(packageId')
+      expect(routeContent).not.toContain('MOBILE_PURCHASE_DISABLED')
     })
 
-    it('should reference audit documentation', async () => {
-      const fs = await import('fs/promises')
-      const routeContent = await fs.readFile(
-        'app/api/client/packages/mobile/route.ts',
-        'utf-8'
+    it('git history records the retirement commit', async () => {
+      // The retirement is a deliberate security decision, not an accidental deletion.
+      // This test verifies the commit message is on record by checking git log output.
+      const { execSync } = await import('child_process')
+      const log = execSync(
+        'git log --all --oneline -- app/api/client/packages/mobile/route.ts',
+        { encoding: 'utf-8' }
       )
-
-      expect(routeContent).toContain('docs/audit/phase2/INT-M-PKG-01-DISCOVERY.md')
-      expect(routeContent).toContain('IDOR')
-      expect(routeContent).toContain('Hardcoded pricing')
-      expect(routeContent).toContain('Payment bypass')
+      expect(log).toContain('Retire app/api/client/packages/mobile/route.ts')
     })
   })
 
   describe('U3: .env.example verification', () => {
-    it('should document the feature flag in .env.example', async () => {
+    it('should document the INT-M-PKG-01 containment decision in .env.example', async () => {
       const fs = await import('fs/promises')
       const envExample = await fs.readFile('.env.example', 'utf-8')
 
-      expect(envExample).toContain('ENABLE_MOBILE_PACKAGE_PURCHASE')
-      expect(envExample).toContain('INT-M-PKG-01')
-      expect(envExample).toContain('false')
+      // The comment block recording the security decision must be present.
+      expect(envExample).toContain('INT-M-PKG-01 CONTAINMENT')
+      expect(envExample).toContain('Mobile package purchase is disabled by default')
+      // The ENABLE_MOBILE_PACKAGE_PURCHASE variable was intentionally removed
+      // when the route was retired (commit 119633bac). Its absence is correct —
+      // there is no longer a flag to configure because the route does not exist.
+      // This assertion documents the deliberate absence.
+      expect(envExample).not.toContain('ENABLE_MOBILE_PACKAGE_PURCHASE=')
     })
   })
 })

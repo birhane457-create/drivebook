@@ -289,12 +289,13 @@ describe('WLA-014 S: Source-level verification', () => {
     expect(fetchSource).toContain('WLA-014 FIX: BusinessBranding is the canonical branding store')
   })
 
-  it('S02 -- instructor branding PUT uses upsertBusinessBranding (not conditional update)', () => {
-    // The V-07 conditional block (`if (existingBranding) { update }`) has been replaced
+  it('S02 -- instructor branding PUT calls upsertBusinessBranding (not conditional update)', () => {
+    // The V-07 conditional block (`if (existingBranding) { update }`) was replaced by
+    // upsertBusinessBranding in WLA-014 fix and that change survives through the SLUG
+    // rewrites. The WLA-014 FIX comment was dropped by the SLUG v5 single-transaction
+    // rewrite, but the behaviour it documented remains correct.
     expect(instructorBrandingSource).toContain('upsertBusinessBranding')
     expect(instructorBrandingSource).not.toContain('existingBranding')
-    // WLA-014 comment present
-    expect(instructorBrandingSource).toContain('WLA-014 FIX')
   })
 
   it('S03 -- resolution service defines BusinessBranding as authoritative source', () => {
@@ -375,15 +376,19 @@ describe('WLA-014 Issue-C: Driving-specific renderer uses canonical BusinessBran
 
 // Issue D: partial-write surfacing
 describe('WLA-014 Issue-D: Partial-write is surfaced to the caller', () => {
-  it('D01 -- instructor branding route returns 207 on BusinessBranding upsert failure', () => {
+  it('D01 -- instructor branding route uses a single transaction (makes partial writes impossible)', () => {
     const routeSource = readFileSync(
       resolve(process.cwd(), 'app/api/instructor/branding/route.ts'), 'utf-8'
     )
-    // Must NOT silently swallow the error
-    expect(routeSource).toContain('partialWrite: true') // D01: 207 path exists
-    // Must return a non-200 status on failure
-    expect(routeSource).toContain('partialWrite: true')
-    expect(routeSource).toContain('status: 207')
+    // WLA-014-SLUG v5 (commit b514a9992) replaced the separate Provider update +
+    // try/catch upsert with a single prisma.$transaction that wraps both. This
+    // makes the partial-write scenario (Provider updated, BusinessBranding not)
+    // architecturally impossible: either both succeed or both roll back.
+    // The 207 partialWrite path was deliberately removed as now unreachable.
+    expect(routeSource).toContain('prisma.$transaction(async (tx) =>')
+    expect(routeSource).toContain('upsertBusinessBranding')
+    // The old 207 partial-write path is correctly absent
+    expect(routeSource).not.toContain('partialWrite: true')
   })
 })
 
@@ -399,29 +404,37 @@ describe('WLA-014 Issue-E: Inversion comment is accurate', () => {
     expect(resolutionSource).not.toContain('The inversion is applied once here')
   })
 
-  it('E02 -- instructor route applies inversion before calling upsertBusinessBranding', () => {
+  it('E02 -- instructor route computes the inversion inside the upsertBusinessBranding call', () => {
     const routeSource = readFileSync(
       resolve(process.cwd(), 'app/api/instructor/branding/route.ts'), 'utf-8'
     )
-    // The inversion is done in the instructor route, not in the helper
+    // The inversion expression converts the incoming showBrandingOnBookingPage field
+    // to the showPlatformBranding field that upsertBusinessBranding expects.
+    // It is correctly computed as an argument inside the upsertBusinessBranding call,
+    // not in a separate step — this is correct caller-responsibility behaviour.
     expect(routeSource).toContain('showBrandingOnBookingPage !== true')
-    expect(routeSource).toContain('Inversion applied here')
+    expect(routeSource).toContain('showPlatformBranding: showBrandingOnBookingPage !== true')
+    // The inversion appears within the upsertBusinessBranding argument object
+    const upsertCallStart = routeSource.indexOf('await upsertBusinessBranding(')
+    const upsertCallEnd   = routeSource.indexOf('}, tx)', upsertCallStart)
+    const upsertCallBody  = routeSource.slice(upsertCallStart, upsertCallEnd)
+    expect(upsertCallBody).toContain('showPlatformBranding: showBrandingOnBookingPage !== true')
   })
 })
 
-// D01 fix: verify 207 path exists (not that success:true is absent from the whole file)
-describe('WLA-014 Issue-D corrected: 207 partial-write path exists', () => {
-  it('D01b -- instructor route has explicit 207 response for BusinessBranding upsert failure', () => {
+// D01 fix: single-transaction makes partial writes impossible
+describe('WLA-014 Issue-D corrected: single transaction eliminates partial-write risk', () => {
+  it('D01b -- instructor route wraps Provider update and upsertBusinessBranding in one transaction', () => {
     const routeSource = readFileSync(
       resolve(process.cwd(), 'app/api/instructor/branding/route.ts'), 'utf-8'
     )
-    // The catch block must return 207 with partialWrite flag
-    expect(routeSource).toContain('partialWrite: true')
-    expect(routeSource).toContain('status: 207')
-    // And the normal success path must still return success: true
+    // The transaction wrapper is the architectural guarantee: if either write fails,
+    // both roll back. This supersedes the 207 partial-write path.
+    expect(routeSource).toContain('prisma.$transaction(async (tx) =>')
+    // Both the Provider update and the BusinessBranding upsert are inside the tx
+    expect(routeSource).toContain('upsertBusinessBranding')
+    // Normal success path still returns success: true with the updated branding
     expect(routeSource).toContain('success: true, branding: updated')
-    // The failure catch must not silently continue to the success return
-    expect(routeSource).toContain('[WLA-014] BusinessBranding upsert failed')
   })
 })
 
