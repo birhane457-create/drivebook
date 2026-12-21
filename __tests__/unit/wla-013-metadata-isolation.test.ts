@@ -3,20 +3,33 @@
  *
  * Tests two aspects:
  * 1. Source inspection: root layout conditionally renders DriveBook scripts
- *    only when isOwnDomain returns true.
+ *    using classifyPlatformHost to gate on MARKETPLACE_ROOT, LOCALHOST,
+ *    VERCEL and TRADIE_ROOT; custom and unsupported hosts are excluded.
  * 2. Source inspection: custom-domain page has generateMetadata that resolves
  *    tenant-specific metadata without falling back to DriveBook branding.
- * 3. Unit tests: isOwnDomain correctly classifies hosts for the layout conditional.
+ * 3. Unit tests: isOwnDomain and classifyPlatformHost correctly classify hosts.
  *
- * Note: These are source-inspection + unit tests. Full Next.js server-rendered
- * HTML verification (checking actual <script> tags in output) requires a running
- * Next.js server and is documented as a limitation.
+ * B03 and B06 use structural block extraction rather than position-only checks
+ * or full rendering. The test extracts the content inside the
+ * `{showPlatformScripts && (...)}` JSX block and asserts that Organization and
+ * WebSite JSON-LD appear (or don't appear) within that block. This proves
+ * nesting, not merely order. It also asserts the host-class logic directly
+ * via classifyPlatformHost to confirm that the conditional gates correctly.
+ *
+ * The layout cannot be rendered in the bare Vitest Node environment because
+ * it imports next/font/google and ./globals.css at module level, which require
+ * the Next.js runtime. Structural source extraction is the appropriate
+ * alternative when rendering is impractical without excessive stubs.
+ *
+ * Note: Full Next.js server-rendered HTML verification (checking actual
+ * <script> tags in the response) requires a running Next.js server and is
+ * documented as a Phase 2 acceptance-testing requirement.
  */
 
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
-import { isOwnDomain } from '@/lib/utils/host-classification';
+import { isOwnDomain, classifyPlatformHost } from '@/lib/utils/host-classification';
 
 const ROOT = 'drivebook.com.au';
 
@@ -32,28 +45,65 @@ const customDomainSource = readFileSync(
   'utf-8'
 );
 
+/**
+ * Extract the content of the JSX block opened by `{showPlatformScripts && (`
+ * in the layout source. Finds the opening, then walks forward counting JSX
+ * brace depth until the matching `)}` closes it.
+ *
+ * Returns the string content between the opening marker and its closing `)}`,
+ * exclusive of both. Returns null if the marker is not found.
+ */
+function extractShowPlatformScriptsBlock(source: string): string | null {
+  const marker = '{showPlatformScripts && ('
+  const start = source.indexOf(marker)
+  if (start === -1) return null
+  // Walk forward from the opening paren, counting JSX expression braces
+  let depth = 1
+  let i = start + marker.length
+  while (i < source.length && depth > 0) {
+    if (source[i] === '(') depth++
+    else if (source[i] === ')') depth--
+    i++
+  }
+  return source.slice(start + marker.length, i - 1)
+}
+
 // ── Part B: Root layout conditional scripts ───────────────────────────────────
 
 describe('WLA-013 Part B: Root layout — conditional platform scripts', () => {
-  it('B01 — root layout imports isOwnDomain and normalizeHostname', () => {
+  it('B01 — root layout imports classifyPlatformHost and normalizeHostname from host-classification', () => {
+    // Stage 2 replaced isOwnDomain with classifyPlatformHost for dual-domain support.
     expect(layoutSource).toContain('host-classification');
-    expect(layoutSource).toContain('isOwnDomain');
+    expect(layoutSource).toContain('classifyPlatformHost');
     expect(layoutSource).toContain('normalizeHostname');
   });
 
-  it('B02 — root layout reads host header and computes showPlatformScripts', () => {
-    expect(layoutSource).toContain("headersList.get('host')");
+  it('B02 — root layout reads host header and computes showPlatformScripts via classifyPlatformHost', () => {
+    expect(layoutSource).toContain('headersList.get("host")');
     expect(layoutSource).toContain('showPlatformScripts');
-    expect(layoutSource).toContain('isOwnDomain(hostname, rootDomain)');
+    expect(layoutSource).toContain('classifyPlatformHost(hostname)');
+    // showPlatformScripts includes both first-party roots
+    expect(layoutSource).toContain('"MARKETPLACE_ROOT"');
+    expect(layoutSource).toContain('"TRADIE_ROOT"');
+    // Custom and unsupported hosts are excluded (not in the allowlist)
+    const spBlock = layoutSource.slice(
+      layoutSource.indexOf('const showPlatformScripts'),
+      layoutSource.indexOf('const base = canonicalBaseForHost')
+    )
+    expect(spBlock).not.toContain('"CUSTOM"')
+    expect(spBlock).not.toContain('"TRADIE_UNSUPPORTED"')
   });
 
-  it('B03 — Organization JSON-LD is inside showPlatformScripts conditional', () => {
-    expect(layoutSource).toContain('showPlatformScripts &&');
-    expect(layoutSource).toContain("Organization");
-    // The Organization JSON-LD must be inside the conditional block
-    const condStart = layoutSource.indexOf('showPlatformScripts &&');
-    const orgJsonLd = layoutSource.indexOf("'@type': 'Organization'");
-    expect(orgJsonLd).toBeGreaterThan(condStart);
+  it('B03 — Organization JSON-LD is structurally inside the showPlatformScripts block', () => {
+    const block = extractShowPlatformScriptsBlock(layoutSource)
+    expect(block).not.toBeNull()
+    // Organization JSON-LD must appear within the block
+    expect(block!).toContain('"@type": "Organization"')
+    // The block is present on both MARKETPLACE_ROOT and TRADIE_ROOT hosts
+    expect(classifyPlatformHost('drivebook.com.au')).toBe('MARKETPLACE_ROOT')
+    expect(classifyPlatformHost('drivebook.au')).toBe('TRADIE_ROOT')
+    // Custom hosts are CUSTOM — excluded from showPlatformScripts
+    expect(classifyPlatformHost('provider-site.com.au')).toBe('CUSTOM')
   });
 
   it('B04 — Google Ads tracking is inside showPlatformScripts conditional', () => {
@@ -70,11 +120,21 @@ describe('WLA-013 Part B: Root layout — conditional platform scripts', () => {
     expect(rssTag).toBeGreaterThan(condStart);
   });
 
-  it('B06 — WebSite schema JSON-LD is inside showPlatformScripts conditional', () => {
-    expect(layoutSource).toContain("'@type': 'WebSite'");
-    const condStart = layoutSource.indexOf('showPlatformScripts &&');
-    const websiteSchema = layoutSource.indexOf("'@type': 'WebSite'");
-    expect(websiteSchema).toBeGreaterThan(condStart);
+  it('B06 — WebSite JSON-LD is structurally inside showPlatformScripts AND gated on !isTradieHost', () => {
+    const block = extractShowPlatformScriptsBlock(layoutSource)
+    expect(block).not.toBeNull()
+    // WebSite JSON-LD must appear within the block (proves it is under showPlatformScripts)
+    expect(block!).toContain('"@type": "WebSite"')
+    // It must also be inside a !isTradieHost guard within the block
+    // Find the !isTradieHost sub-block that contains WebSite
+    const tradieGuard = '!isTradieHost && ('
+    const guardPos = block!.indexOf(tradieGuard)
+    expect(guardPos).toBeGreaterThan(-1)
+    const webSitePos = block!.indexOf('"@type": "WebSite"')
+    expect(webSitePos).toBeGreaterThan(guardPos)
+    // Confirm the host class logic: TRADIE_ROOT is in showPlatformScripts (gets Organization)
+    // but isTradieHost check prevents WebSite from rendering on the tradie host
+    expect(layoutSource).toContain('const isTradieHost = hostClass === "TRADIE_ROOT"')
   });
 });
 
