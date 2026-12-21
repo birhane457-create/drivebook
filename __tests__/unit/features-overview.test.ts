@@ -162,16 +162,17 @@ describe('/features rendered output — tradie audience', () => {
     expect(html).not.toMatch(/https:\/\/drivebook\.au\/register/)
   })
 
-  it('desktop nav shows Features dropdown trigger pointing at the overview', async () => {
+  it('desktop nav shows Features disclosure trigger', async () => {
     setTestHost('drivebook.au')
     const html = await renderOverview()
     const desktopNavSection = html.match(/hidden md:flex[^<]*([\s\S]*?)<\/nav>/)?.[0] ?? ''
-    // Features renders as a DesktopDropdown button, not a plain link
-    expect(desktopNavSection).toContain('aria-haspopup="true"')
-    expect(desktopNavSection).toContain('Features')
-    // The aria-controls attribute names the panel id
+    // Features renders as a disclosure button (aria-expanded, aria-controls)
+    expect(desktopNavSection).toContain('aria-expanded=')
     expect(desktopNavSection).toContain('features-dropdown-panel')
-    // A plain link to /features is NOT in the desktop trigger row (it lives in the panel)
+    expect(desktopNavSection).toContain('Features')
+    // No aria-haspopup — Disclosure Navigation pattern, not menu-button
+    expect(desktopNavSection).not.toContain('aria-haspopup')
+    // A plain link to /features is NOT in the desktop trigger row
     expect(desktopNavSection).not.toContain('href="/features/ai-receptionist"')
   })
 

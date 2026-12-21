@@ -127,11 +127,13 @@ describe('NavContent rendered output — tradie audience', () => {
     expect(html).toContain('Industries')
   })
 
-  it('renders tradie nav item: Features — dropdown trigger button', () => {
-    // Features renders as a DesktopDropdown (button trigger) in the desktop nav.
-    // The trigger carries the label and aria-haspopup; the panel is closed on SSR.
+  it('renders tradie nav item: Features — disclosure button trigger', () => {
+    // Features renders as a DesktopDropdown following the Disclosure Navigation
+    // pattern. The trigger is a <button> with aria-expanded and aria-controls.
+    // No aria-haspopup — this is a disclosure, not a menu-button widget.
     expect(html).toContain('Features')
-    expect(html).toContain('aria-haspopup="true"')
+    expect(html).toContain('aria-expanded=')
+    expect(html).not.toContain('aria-haspopup')
   })
 
   it('renders tradie nav item: Pricing → /#pricing', () => {
@@ -164,16 +166,13 @@ describe('NavContent rendered output — tradie audience', () => {
   })
 
   it('mobile menu contains all tradie destinations (hamburger closed on SSR)', () => {
-    // MobileNavMenu SSR: open=false → panel absent; md:hidden wrapper is present.
-    // Flat items (Industries, Pricing) have direct hrefs in the mobile area
-    // through MobileNavMenu's closed-state rendering.
     expect(html).toContain('md:hidden')
-    // Desktop nav still has flat items as links
     const desktopNavSection = html.match(/hidden md:flex[^<]*([\s\S]*?)<\/nav>/)?.[0] ?? ''
     expect(desktopNavSection).toContain('href="/industries/plumber"')
     expect(desktopNavSection).toContain('href="/#pricing"')
-    // Features is a dropdown trigger (button), not a plain link
-    expect(desktopNavSection).toContain('aria-haspopup')
+    // Features is a disclosure trigger (button with aria-expanded), not a plain link
+    expect(desktopNavSection).toContain('aria-expanded=')
+    expect(desktopNavSection).not.toContain('aria-haspopup')
   })
 })
 

@@ -6,27 +6,38 @@ import { ChevronDown, ArrowRight } from 'lucide-react'
 import type { MarketingNavItem } from '@/lib/marketing/domain-config'
 
 /**
- * Accessible desktop mega-menu for a nav item that carries children.
+ * Accessible desktop mega-menu implementing the W3C WAI-ARIA APG
+ * Disclosure Navigation pattern.
+ * https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/examples/disclosure-navigation/
+ *
+ * The trigger is a <button> with aria-expanded and aria-controls. The panel
+ * contains ordinary <a> links — no role="menu", no role="menuitem",
+ * no aria-haspopup. Screen readers see it as a disclosure button that shows a
+ * navigation region containing links, not as a menu widget.
  *
  * Interaction model:
- *   Mouse   — click trigger to open; click outside or press Escape to close.
- *   Keyboard— Enter or Space on trigger to open; Escape or Tab-out to close;
- *             ArrowDown/ArrowUp to move focus through child links.
- *   Touch   — tap trigger to open; tap outside or any child link to close.
+ *   Mouse   — click trigger to toggle; click outside to close.
+ *   Keyboard— Enter or Space on trigger to toggle; Escape to close and return
+ *             focus to trigger; ArrowDown/ArrowUp to move between child links;
+ *             Tab from last link / Shift+Tab from trigger closes and moves
+ *             focus out naturally (focus-leave close).
+ *   Touch   — tap trigger to toggle; pointerdown outside to close.
  *
- * The trigger is a <button> (not a div or anchor) so it is natively focusable,
- * receives keyboard events, and is correctly announced by screen readers as a
- * control with aria-expanded and aria-haspopup. The item's href (/features) is
- * retained as a visible "See all" link inside the panel so keyboard/screen-
- * reader users who skip the menu can still reach the overview page.
+ * Focus-leave behaviour:
+ *   The container div handles onBlur. When focus moves to any element that
+ *   is NOT inside the container, the panel closes. This is detected via
+ *   relatedTarget on the blur event. Focus moving between the trigger and
+ *   child links does not trigger a close because relatedTarget stays inside
+ *   the container.
  */
 export default function DesktopDropdown({ item }: { item: MarketingNavItem }) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
+  const triggerRef   = useRef<HTMLButtonElement>(null)
 
   const close = useCallback(() => setOpen(false), [])
 
-  // Close on click outside the container
+  // Close on pointerdown outside the container (mouse and touch)
   useEffect(() => {
     if (!open) return
     function onPointerDown(e: PointerEvent) {
@@ -38,13 +49,13 @@ export default function DesktopDropdown({ item }: { item: MarketingNavItem }) {
     return () => document.removeEventListener('pointerdown', onPointerDown)
   }, [open, close])
 
-  // Close on Escape anywhere in the document when open
+  // Close on Escape anywhere in the document when open; restore focus to trigger
   useEffect(() => {
     if (!open) return
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
         close()
-        containerRef.current?.querySelector<HTMLElement>('[data-dropdown-trigger]')?.focus()
+        triggerRef.current?.focus()
       }
     }
     document.addEventListener('keydown', onKeyDown)
@@ -54,8 +65,26 @@ export default function DesktopDropdown({ item }: { item: MarketingNavItem }) {
   if (!item.children) return null
   const { groups, overviewHref, overviewLabel } = item.children
 
-  // Collect all focusable child links for arrow-key navigation
-  const allChildLinks = groups.flatMap(g => g.items)
+  // ── Focus-leave: close when focus exits the container ──────────────────────
+  // onBlur on the container fires whenever any descendant loses focus.
+  // relatedTarget is the element that is receiving focus.
+  // If relatedTarget is null (focus left the page) or outside the container,
+  // close the panel. Use a short timeout so that the new activeElement
+  // settles before we evaluate — without it, clicking a child link in the
+  // same container would see relatedTarget briefly as null in some browsers.
+  function handleBlur(e: React.FocusEvent<HTMLDivElement>) {
+    const relatedTarget = e.relatedTarget as Node | null
+    if (relatedTarget && containerRef.current?.contains(relatedTarget)) {
+      // Focus stayed inside — do not close
+      return
+    }
+    // Schedule to allow React's synthetic event to settle
+    setTimeout(() => {
+      if (containerRef.current && !containerRef.current.contains(document.activeElement)) {
+        close()
+      }
+    }, 0)
+  }
 
   function handleTriggerKeyDown(e: React.KeyboardEvent<HTMLButtonElement>) {
     if (e.key === 'Enter' || e.key === ' ') {
@@ -64,32 +93,31 @@ export default function DesktopDropdown({ item }: { item: MarketingNavItem }) {
     }
     if (e.key === 'ArrowDown' && open) {
       e.preventDefault()
-      const panel = containerRef.current?.querySelector<HTMLElement>('[data-dropdown-panel]')
-      panel?.querySelector<HTMLElement>('a')?.focus()
+      containerRef.current?.querySelector<HTMLElement>('[data-dropdown-panel] a')?.focus()
     }
   }
 
   function handlePanelKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
-    if (e.key === 'Tab') {
-      // Allow Tab to leave the panel naturally; close on tab-out
-      // We detect "last focusable item" by checking relatedTarget in onBlur
-      return
-    }
     if (!['ArrowDown', 'ArrowUp'].includes(e.key)) return
     e.preventDefault()
-    const panel = containerRef.current?.querySelector('[data-dropdown-panel]')
-    const links = Array.from(panel?.querySelectorAll<HTMLElement>('a') ?? [])
+    const links = Array.from(
+      containerRef.current?.querySelectorAll<HTMLElement>('[data-dropdown-panel] a') ?? []
+    )
     const idx = links.indexOf(document.activeElement as HTMLElement)
     if (e.key === 'ArrowDown') links[(idx + 1) % links.length]?.focus()
     if (e.key === 'ArrowUp')   links[(idx - 1 + links.length) % links.length]?.focus()
   }
 
   return (
-    <div ref={containerRef} className="relative">
+    <div
+      ref={containerRef}
+      className="relative"
+      onBlur={handleBlur}
+    >
       <button
+        ref={triggerRef}
         data-dropdown-trigger
         type="button"
-        aria-haspopup="true"
         aria-expanded={open}
         aria-controls="features-dropdown-panel"
         onClick={() => setOpen(o => !o)}
@@ -108,7 +136,7 @@ export default function DesktopDropdown({ item }: { item: MarketingNavItem }) {
           id="features-dropdown-panel"
           data-dropdown-panel
           role="region"
-          aria-label={`${item.label} menu`}
+          aria-label={`${item.label} navigation`}
           onKeyDown={handlePanelKeyDown}
           className="absolute left-1/2 -translate-x-1/2 top-full mt-2 w-[480px] rounded-2xl border border-border bg-card shadow-xl z-50 overflow-hidden"
         >
