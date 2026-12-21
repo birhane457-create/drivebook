@@ -191,3 +191,11 @@ Terms used throughout DriveBook documentation and codebase.
 **stripeConnectStatus** — A **computed runtime field** (not stored in DB) derived from `Provider.stripeAccountId`. Returns `'connected'` if `stripeAccountId` is set, `'not_connected'` otherwise. Do not treat this as a persisted field.
 
 **pickupAddress** — The client's requested pickup location for a lesson.
+
+## Dual-domain host families
+
+- Marketplace root (`drivebook.com.au`): consumer marketplace and canonical host for authentication and both registration families; its subdomains carry provider slug semantics.
+- Tradie root (`drivebook.au`, `NEXT_PUBLIC_TRADIE_ROOT_DOMAIN`): DriveBook for Tradies SaaS marketing landing. Bare serves the landing; www 308-redirects to bare; every other label under the root, including nested labels, is the deterministic HTTP 404 unsupported family.
+- Tradie registration: canonical page `/register/tradies` and endpoint `POST /api/register/tradies` on the marketplace domain; the server forces `businessModel=SAAS` and accepts only plumber, electrician, beauty and tax industries.
+- Shared registration pipeline: `performRegistration` plus one shared pre-parse rate-limit bucket (`register` namespace) consumed by both registration endpoints.
+- SaaS terms consent: server-published `SAAS_TERMS_VERSION` recorded on acceptance; unpublished terms leave `commercialAgreementStatus=PENDING`, completable later via `recordSaasTermsAcceptance`.

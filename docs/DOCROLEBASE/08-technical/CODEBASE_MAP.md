@@ -521,3 +521,25 @@ Every confirmed booking must store:
 - Rate changes must go through the Rate Change Scheduler — never update `PlatformSettings` commission rates directly without scheduling
 - `prisma db push` is dev-only — production schema changes must use `prisma migrate deploy`
 - Dead-code services (`governance`, `staff`, `pda`, `ledger.ts`, `fraudDetection`) have `@ts-nocheck` — do not call them from production paths
+
+## Dual-domain (tradies) surfaces
+
+| Concern | File |
+|---|---|
+| Host classification (both roots + custom) | `lib/utils/host-classification.ts` |
+| Tradie routing decisions (method-aware) | `lib/utils/tradie-routing.ts` |
+| Edge routing + spoofed-header strip | `middleware.ts` |
+| Tradie landing route | `app/tradie-home/page.tsx` |
+| Landing sections | `components/tradies/Hero.tsx`, `Verticals.tsx`, `PricingTiers.tsx`, `TrustBand.tsx`, `Faq.tsx`, `CtaFooter.tsx` |
+| Unsupported tradie host 404 | `app/unsupported-host/route.ts` |
+| Tradie registration page / form | `app/register/tradies/page.tsx`, `components/tradies/RegisterForm.tsx` |
+| Registration schemas (shared + tradie) | `lib/registration/schema.ts` |
+| Shared pre-parse rate limit | `lib/registration/rate-limit.ts` |
+| Shared registration pipeline | `lib/registration/perform-registration.ts` |
+| Marketplace registration wrapper | `app/api/register/route.ts` |
+| Tradie registration endpoint | `app/api/register/tradies/route.ts` |
+| Post-registration SaaS acceptance primitive | `lib/registration/accept-saas-terms.ts` |
+| Host-aware metadata | `app/layout.tsx` |
+| Host-aware sitemap / robots | `app/sitemap.ts`, `app/robots.ts` |
+| Authenticated SaaS terms acceptance | `app/api/instructor/saas-terms/route.ts` |
+| Tradie form payload helpers | `lib/registration/tradies-form.ts` |

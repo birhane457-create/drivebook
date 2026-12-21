@@ -18,12 +18,13 @@ export default defineConfig({
     hookTimeout: 30000,
     testTimeout: 60000,
     setupFiles: [
-      './lib/services/receipt/__tests__/setup.ts',
-      './__tests__/setup/email-mock.ts',
+      path.resolve(__dirname, './lib/services/receipt/__tests__/setup.ts'),
+      path.resolve(__dirname, './__tests__/setup/email-mock.ts'),
     ],
     include: [
       'lib/**/__tests__/**/*.test.ts',
       '__tests__/**/*.test.ts',
+      '__tests__/**/*.test.tsx',
     ],
     exclude: ['node_modules', 'dist', '.next'],
     env: {
@@ -63,6 +64,21 @@ export default defineConfig({
       '@': path.resolve(__dirname, './'),
       // Lightweight next/server stub — the real module needs the Next.js runtime.
       'next/server': path.resolve(__dirname, './__tests__/stubs/next-server.ts'),
+      // next/link and next/image are only stubs here — tests that render TSX components
+      // need them to resolve without the full Next.js runtime.
+      'next/link': path.resolve(__dirname, './__tests__/stubs/next-link.ts'),
+      'next/image': path.resolve(__dirname, './__tests__/stubs/next-image.ts'),
+      // next/navigation is used by some components (not FeatureNav but guard against import errors)
+      'next/navigation': path.resolve(__dirname, './__tests__/stubs/next-navigation.ts'),
+      // next/headers is a server runtime — stub it so server components can be
+      // imported and their inner functions rendered in tests via renderToStaticMarkup.
+      'next/headers': path.resolve(__dirname, './__tests__/stubs/next-headers.ts'),
     },
+  },
+  // Enable automatic JSX runtime so TSX components can be imported in tests
+  // without explicit `import React from 'react'` statements. This matches the
+  // Next.js build config and does not affect existing .ts test files.
+  esbuild: {
+    jsx: 'automatic',
   },
 })

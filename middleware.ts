@@ -1,96 +1,165 @@
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 import { getToken } from 'next-auth/jwt'
-import { isOwnDomain, normalizeHostname, isLocalhost, isVercelDomain, extractSubdomain } from '@/lib/utils/host-classification'
+import { isOwnDomain, normalizeHostname, isLocalhost, isVercelDomain, extractSubdomain, isTradieDomainFamily } from '@/lib/utils/host-classification'
+import { decideTradieRouting, marketplaceCanonicalOrigin, tradieCanonicalOrigin } from '@/lib/utils/tradie-routing'
+
+/**
+ * Request-header sanitisation (WLA-017) — CONTINUE-THROUGH, never terminal.
+ *
+ * A client-supplied x-custom-domain header must never reach any downstream
+ * route, but removing it must NOT end middleware processing: returning early
+ * here would let a forged header bypass tradie routing, custom-domain
+ * rewriting, marketplace slug extraction and the edge-auth checks. The
+ * sanitizer therefore returns the cleaned header set (or the original headers
+ * when nothing needs stripping) and every subsequent next()/rewrite() response
+ * is built with those forwarded request headers, preserving the full decision
+ * tree for all hosts.
+ */
+function forwardedHeadersWithoutSpoofedCustomDomain(req: NextRequest): Headers {
+  if (req.headers.get('x-custom-domain')) {
+    const cleaned = new Headers(req.headers)
+    cleaned.delete('x-custom-domain')
+    return cleaned
+  }
+  return req.headers
+}
+
+/**
+ * Static/public asset shapes that are deliberately re-included in the
+ * middleware matcher so host-family routing can cover them (unsupported .au
+ * labels must 404 even for images, and www/.au asset requests must still
+ * redirect). The marketplace root serves them unchanged, custom verified
+ * domains keep serving their assets via the asset skip below, and the bare
+ * tradie root passes its allow-listed artefacts through.
+ */
+const ASSET_PATH_RE = /\.(?:svg|png|jpe?g|gif|webp|ico)$/
+
+function isStaticAssetPath(pathname: string): boolean {
+  return (
+    pathname.startsWith('/_next/') ||
+    pathname.startsWith('/static/') ||
+    pathname.startsWith('/favicon') ||
+    pathname.startsWith('/manifest') ||
+    pathname.startsWith('/og-image') ||
+    pathname.startsWith('/logo') ||
+    ASSET_PATH_RE.test(pathname)
+  )
+}
 
 // Main middleware function
 export async function middleware(req: NextRequest) {
-  // WLA-011 FIX: normalize hostname once — lowercase, strip port, strip trailing dot.
-  // All downstream checks use the normalized value.
   const hostname = normalizeHostname(req.headers.get('host') || '')
   const url = req.nextUrl.clone()
+  const forwardedHeaders = forwardedHeadersWithoutSpoofedCustomDomain(req)
 
-  // ── MAINTENANCE MODE ──────────────────────────────────────────────────────
+  // ─── MAINTENANCE MODE ──────────────────────────────────────────────────────
   const maintenanceMode = process.env.MAINTENANCE_MODE === 'true'
-  // No fallback — if key is not set, bypass is disabled entirely
   const bypassKey = process.env.MAINTENANCE_BYPASS_KEY ?? null
-
   if (maintenanceMode) {
     const isMaintenancePage = url.pathname === '/maintenance'
     const isApi = url.pathname.startsWith('/api')
     const isStatic = url.pathname.startsWith('/_next') || url.pathname.startsWith('/static')
-
-    // Allow bypass via query param only if bypassKey is configured
     if (bypassKey && url.searchParams.get('bypass') === bypassKey) {
       const res = NextResponse.redirect(new URL(url.pathname, req.url))
       res.cookies.set('maintenance_bypass', bypassKey, { httpOnly: true, path: '/', maxAge: 60 * 60 * 24 })
       return res
     }
-
-    // Allow if bypass cookie is set and matches configured key
     const bypassCookie = req.cookies.get('maintenance_bypass')?.value
     const hasBypass = bypassKey !== null && bypassCookie === bypassKey
-
     if (!hasBypass && !isMaintenancePage && !isApi && !isStatic) {
       return NextResponse.redirect(new URL('/maintenance', req.url))
     }
   }
-  // ─────────────────────────────────────────────────────────────────────────
 
-  // ── CUSTOM DOMAIN (Studio tier) ──────────────────────────────────────────
-  // If the host is not our own domain, treat it as a custom domain booking page
-  // WLA-011 FIX: use shared helper with exact hostname-boundary matching
-  // (was: hostname.includes(rootDomain) — unsafe substring matching)
+  // ─── TRADIE HOST FAMILY (drivebook.au) ─────────────────────────────────────
+  // Marketing-only host; method-aware decisions only (see lib/utils/tradie-routing).
+  // Non-GET requests are never forwarded — 405 on the landing path, direct 404
+  // everywhere else. Unsupported labels (including nested labels and asset
+  // paths, which the matcher now routes here) resolve to the deterministic 404
+  // family with no slug extraction, tenant lookup, auth or registration
+  // execution and no cacheable success responses.
+  if (isTradieDomainFamily(hostname)) {
+    const decision = decideTradieRouting(hostname, req.method, url.pathname)
+    switch (decision?.kind) {
+      case 'landing-rewrite': {
+        url.pathname = '/tradie-home'
+        return NextResponse.rewrite(url, { request: { headers: forwardedHeaders } })
+      }
+      case 'next': {
+        return NextResponse.next({ request: { headers: forwardedHeaders } })
+      }
+      case 'redirect-canonical': {
+        const target = new URL(url.pathname + url.search, marketplaceCanonicalOrigin())
+        return NextResponse.redirect(target, 308)
+      }
+      case 'redirect-tradie-bare': {
+        const target = new URL(url.pathname + url.search, tradieCanonicalOrigin())
+        return NextResponse.redirect(target, 308)
+      }
+      case 'method-not-allowed': {
+        return NextResponse.json(
+          { error: 'Method not allowed on this host.' },
+          { status: 405, headers: { Allow: 'GET, HEAD', 'Cache-Control': 'no-store' } }
+        )
+      }
+      case 'unsupported-request': {
+        return NextResponse.json(
+          { error: 'Unsupported host for this request.' },
+          { status: 404, headers: { 'Cache-Control': 'no-store' } }
+        )
+      }
+      case 'unsupported-host-404': {
+        url.pathname = '/unsupported-host'
+        return NextResponse.rewrite(url, { request: { headers: forwardedHeaders } })
+      }
+      default:
+        break
+    }
+    return NextResponse.next({ request: { headers: forwardedHeaders } })
+  }
+
+  // ─── CUSTOM DOMAIN (Studio tier) ───────────────────────────────────────────
   const rootDomain = process.env.NEXT_PUBLIC_ROOT_DOMAIN ?? 'drivebook.com.au'
   const isOwnDomainResult = isOwnDomain(hostname, rootDomain)
   if (!isOwnDomainResult) {
-    // WLA-010 FIX: added /book, /privacy, /terms to skip-paths.
-    // BusinessWebsitePage.tsx links to /book/{provider.id}, /privacy and /terms.
-    // Without these exemptions those links are rewritten to /custom-domain/book/...,
-    // /custom-domain/privacy and /custom-domain/terms — wrong routes that 404.
-    // Note: subdomain rewrite (below) already exempts /book and /book/ — this aligns
-    // the custom-domain path with the same behaviour.
+    // Assets (Next chunks, favicon/manifest/og/logo, image extensions) stay
+    // servable on verified tenant domains exactly as before the matcher was
+    // widened — they skip the /custom-domain page rewrite.
+    if (isStaticAssetPath(url.pathname)) {
+      return NextResponse.next({ request: { headers: forwardedHeaders } })
+    }
     const skipPaths = ['/api', '/_next', '/static', '/booking', '/book', '/login', '/register', '/dashboard', '/admin', '/client-dashboard', '/privacy', '/terms', '/sitemap.xml', '/robots.txt', '/rss.xml']
     const shouldRewrite = !skipPaths.some(p => url.pathname.startsWith(p))
     if (shouldRewrite) {
       const rest = url.pathname === '/' ? '' : url.pathname
       url.pathname = `/custom-domain${rest}`
-      const response = NextResponse.rewrite(url)
+      const response = NextResponse.rewrite(url, { request: { headers: forwardedHeaders } })
       response.headers.set('x-custom-domain', hostname)
       return response
     }
-    return NextResponse.next()
+    return NextResponse.next({ request: { headers: forwardedHeaders } })
   }
 
-  // WLA-017 FIX (corrected): On own-domain requests, strip any client-supplied
-  // x-custom-domain header from the REQUEST forwarded downstream. The earlier
-  // version deleted the header on the response object — which does not modify
-  // the request headers the app receives. The correct pattern is
-  // NextResponse.next({ request: { headers } }) with a cleaned Headers object.
-  if (req.headers.get('x-custom-domain')) {
-    const cleaned = new Headers(req.headers)
-    cleaned.delete('x-custom-domain')
-    return NextResponse.next({ request: { headers: cleaned } })
-  }
-  // ─────────────────────────────────────────────────────────────────────────
-
-  // Extract subdomain FIRST — before any public path short-circuits
-  // Do NOT extract subdomains from vercel.app preview URLs — the full hostname
-  // is not a customer subdomain (e.g. drivebook2-abc123-drivebook.vercel.app)
-  // WLA-011 FIX: use shared isVercelDomain (was: hostname.endsWith('vercel.app') — unsafe)
+  // ─── SUBDOMAIN EXTRACTION (marketplace root only) ──────────────────────────
   const isVercelPreview = isVercelDomain(hostname)
   const subdomain = isVercelPreview ? null : extractSubdomain(hostname)
-
-  // If subdomain exists, rewrite to /subdomain/[slug] (skip API/_next/static)
+  if (subdomain && isStaticAssetPath(url.pathname)) {
+    // Asset-shaped requests on provider slug hosts (og/logo images, Next
+    // chunks/image optimizer, favicons) pass through unchanged since the
+    // matcher was widened to cover them — they must never be rewritten into
+    // the /subdomain/[slug] page route.
+    return NextResponse.next({ request: { headers: forwardedHeaders } })
+  }
   if (subdomain && !url.pathname.startsWith('/dashboard') && !url.pathname.startsWith('/admin') && !url.pathname.startsWith('/client-dashboard')) {
     if (!url.pathname.startsWith('/api') && !url.pathname.startsWith('/_next') && !url.pathname.startsWith('/static') && !url.pathname.startsWith('/booking') && !url.pathname.startsWith('/login') && !url.pathname.startsWith('/register') && !url.pathname.startsWith('/book/') && url.pathname !== '/book' && url.pathname !== '/sitemap.xml' && url.pathname !== '/robots.txt' && url.pathname !== '/rss.xml') {
       const rest = url.pathname === '/' ? '' : url.pathname
       url.pathname = `/subdomain/${subdomain}${rest}`
-      const response = NextResponse.rewrite(url)
+      const response = NextResponse.rewrite(url, { request: { headers: forwardedHeaders } })
       response.headers.set('x-subdomain', subdomain)
       return response
     }
-    return NextResponse.next()
+    return NextResponse.next({ request: { headers: forwardedHeaders } })
   }
 
   // Skip middleware for public routes (non-subdomain)
@@ -102,22 +171,19 @@ export async function middleware(req: NextRequest) {
     '/sitemap.xml', '/robots.txt', '/rss.xml',
     '/learn-to-drive', '/pda-guide', '/for-instructors', '/platform',
     '/features', '/compare',
-  ];  const isPublicPath = publicPaths.some(path => url.pathname === path || url.pathname.startsWith(path))
-
+    '/tradie-home', '/unsupported-host', '/register/tradies',
+  ]
+  const isPublicPath = publicPaths.some(path => url.pathname === path || url.pathname.startsWith(path))
   if (isPublicPath && !url.pathname.startsWith('/dashboard') && !url.pathname.startsWith('/admin') && !url.pathname.startsWith('/client-dashboard')) {
-    return NextResponse.next()
+    return NextResponse.next({ request: { headers: forwardedHeaders } })
   }
-  
-  // P0-7 FIX: Protect admin and instructor API routes at the edge.
-  // Individual API handlers still call getServerSession(), but this provides
-  // defence-in-depth: a missing session check in a new route cannot leak data.
+
+  // ─── EDGE AUTH (unchanged) ─────────────────────────────────────────────────
   const isProtectedApiPath =
     url.pathname.startsWith('/api/admin/') ||
     url.pathname.startsWith('/api/instructor/') ||
     url.pathname.startsWith('/api/client/') ||
     url.pathname.startsWith('/api/bookings/')
-
-  // For protected routes, check authentication only — layouts handle role-based access
   if (
     url.pathname.startsWith('/dashboard') ||
     url.pathname.startsWith('/admin') ||
@@ -127,14 +193,10 @@ export async function middleware(req: NextRequest) {
     url.pathname.startsWith('/staff') ||
     isProtectedApiPath
   ) {
-    // On production (https), NextAuth uses __Secure- prefixed cookie name.
-    // Pass both names so getToken() can find the cookie regardless of environment.
     const isSecure = req.headers.get('x-forwarded-proto') === 'https' || process.env.NODE_ENV === 'production'
     const cookieName = isSecure
       ? '__Secure-next-auth.session-token'
       : 'next-auth.session-token'
-
-    // Try primary cookie name first, fall back to alternate
     let token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET, cookieName })
     if (!token) {
       const altCookieName = isSecure
@@ -142,32 +204,35 @@ export async function middleware(req: NextRequest) {
         : '__Secure-next-auth.session-token'
       token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET, cookieName: altCookieName })
     }
-    
     if (!token) {
-      // API routes: return 401 JSON — redirect would break fetch() callers
       if (url.pathname.startsWith('/api/')) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
       }
       const loginUrl = new URL('/login', req.url)
       loginUrl.searchParams.set('callbackUrl', url.pathname)
       return NextResponse.redirect(loginUrl)
     }
-    // Token exists — let the layout handle role-based access control
   }
-  
-  return NextResponse.next()
+  return NextResponse.next({ request: { headers: forwardedHeaders } })
 }
-
 
 export const config = {
   matcher: [
-    /*
-     * Match all request paths except:
-     * - _next/static (static files)
-     * - _next/image (image optimization files)
-     * - favicon.ico (favicon file)
-     * - public files (public folder)
-     */
+    // Broad default: everything except internals/public files (unchanged).
     '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    // Targeted re-inclusions so HOST-FAMILY routing also covers asset shapes:
+    // unsupported .au labels must 404 for images/chunks too, and www/.au
+    // asset requests must still 308 to the bare tradie root. Marketplace and
+    // verified custom domains keep serving these paths unchanged via the
+    // asset-skip branches above.
+    '/_next/static/:path*',
+    '/_next/image/:path*',
+    '/favicon.ico',
+    '/:path*.svg',
+    '/:path*.png',
+    '/:path*.jpg',
+    '/:path*.jpeg',
+    '/:path*.gif',
+    '/:path*.webp',
   ]
 }
