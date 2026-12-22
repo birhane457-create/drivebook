@@ -63,7 +63,7 @@ All tools are `apiRequest` type. GET tools use `{{variable}}` LiquidJS URL templ
 | validateLocation | POST | `/api/locations/validate` |
 | checkServiceArea | GET | `/api/public/check-service-area?instructorId={{instructorId}}&address={{address}}` |
 | createBooking | POST | `/api/public/bookings/bulk` |
-| lookupBookings | GET | `/api/bookings/lookup?phone={{phone}}` |
+| lookupBookings | GET | `/api/bookings/lookup` with phone, trusted provider scope, and purpose-bound OTP token |
 | getCancellationPolicy | GET | `/api/bookings/{{id}}/cancellation-policy` |
 | sendOtp | POST | `/api/verifications/otp` |
 | confirmOtp | POST | `/api/verifications/otp/confirm` |

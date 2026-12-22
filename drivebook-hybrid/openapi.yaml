@@ -302,39 +302,51 @@ paths:
 
   /bookings/lookup:
     get:
-      summary: Look up bookings by phone number or email
+      summary: Look up OTP-verified bookings for the trusted provider
       description: |
-        Find existing bookings when the user provides a phone number or email.
-        Used for reschedule/cancel flows.
-        
-        PRIVACY: This endpoint returns limited booking data only (booking ID, date, time,
-        status, instructor name, pickup location). It does not return full PII.
-        The OTP verification step happens AFTER lookup — you need the booking ID from
-        lookup to know which booking to act on, and OTP is required before cancel/reschedule.
-        This design avoids the circular dependency of requiring OTP before you know
-        which booking to verify.
-        
-        RATE LIMIT: 10 requests per minute per IP.
-        Rate limit headers returned: X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset.
+        Internal receptionist contract. Requires the trusted voice-service API key,
+        provider scope resolved from the assigned inbound line, purpose cancel or
+        reschedule, and a matching unexpired customer OTP token in the
+        x-verification-token header. Railway must also send the trusted
+        x-receptionist-called-number header. DriveBook re-resolves the current
+        assignment and action entitlement before reading bookings. OTP verification must happen before lookup.
+        Unscoped phone-only lookup is retired and returns 410.
       operationId: lookupBookings
       tags:
         - Bookings
       parameters:
+        - name: X-API-Key
+          in: header
+          type: string
+          required: true
+          description: Internal voice-service credential
+        - name: x-receptionist-called-number
+          in: header
+          type: string
+          required: true
+          description: E.164 called line taken from authenticated Vapi server metadata; never from model arguments
+        - name: x-verification-token
+          in: header
+          type: string
+          required: true
+          description: Purpose-bound OTP verification token
         - name: phone
           in: query
           type: string
-          required: false
-          description: Phone number used on the booking (E.164 recommended). Either phone or email must be provided.
+          required: true
+          description: Phone number owned by the OTP-verified customer
           pattern: '^\+?[1-9]\d{1,14}$'
           x-format: PhoneNumber
-        - name: email
+        - name: providerId
           in: query
           type: string
-          required: false
-          format: email
-          description: Email address used on the booking. Alternative to phone. Either phone or email must be provided.
-          x-format: EmailAddress
-          format: email
+          required: true
+          description: Provider ID resolved by the trusted inbound receptionist line; never accept model-supplied identity
+        - name: purpose
+          in: query
+          type: string
+          required: true
+          enum: [cancel, reschedule]
         - $ref: '#/parameters/X-Request-Id'
       responses:
         '200':
@@ -359,20 +371,25 @@ paths:
                       description: Duration in hours
                     pickupLocation:
                       type: string
-                    instructor:
+                    provider:
                       type: object
                       properties:
                         id:
                           type: string
                         name:
                           type: string
-                        # phone intentionally omitted — caller not yet OTP-verified
               count:
                 type: integer
         '400':
-          description: Must provide phone number
+          description: Missing or ambiguous provider, phone, or purpose
           schema:
             $ref: '#/definitions/Error'
+        '401':
+          description: Missing service credential or OTP proof
+        '403':
+          description: OTP invalid, expired, purpose-mismatched, or not owned by the supplied phone
+        '410':
+          description: Unscoped phone-only lookup retired
 
   /instructors/search:
     get:
@@ -1542,7 +1559,10 @@ paths:
       summary: Get cancellation policy for a booking
       description: |
         Returns the exact refund eligibility for a booking based on server-side
-        policy calculation. No authentication required.
+        policy calculation after customer ownership proof. Booking ID alone does
+        not authorize disclosure. Phone receptionist requests additionally need
+        the internal service key and the called number resolved by Railway from
+        authenticated Vapi inbound metadata; a model-supplied provider ID is not trusted.
 
         AI MUST call this endpoint BEFORE presenting a cancellation to the caller.
         Never calculate or guess refund amounts — use refundAmount and refundPercentage
@@ -1568,6 +1588,11 @@ paths:
           type: string
           required: true
           description: Booking ID
+        - name: x-verification-token
+          in: header
+          type: string
+          required: true
+          description: Short-lived purpose-specific proof for the booking owner
         - $ref: '#/parameters/X-Request-Id'
       responses:
         '200':
@@ -1629,8 +1654,12 @@ paths:
               lessonPrice:
                 type: number
                 description: Original lesson price
+        '401':
+          description: Missing customer proof or trusted receptionist credentials
+        '403':
+          description: Customer proof or provider authorization does not match this booking
         '404':
-          description: Booking not found
+          description: Booking or customer ownership proof not found
           schema:
             $ref: '#/definitions/Error'
 

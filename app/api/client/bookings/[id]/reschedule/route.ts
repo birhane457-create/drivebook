@@ -12,6 +12,7 @@ import { prisma } from '@/lib/prisma';
 import { rescheduleBooking } from '@/lib/services/booking-service';
 import { notifyBookingRescheduled, notifyClientBookingRescheduled } from '@/lib/services/notifications';
 import { getNotifChannels } from '@/lib/config/platform-settings';
+import { assertSessionBookingMutationAccess } from '@/lib/booking/session-booking-authorization';
 
 export const dynamic = 'force-dynamic';
 
@@ -95,14 +96,6 @@ export async function PUT(
       newEndTime = new Date(newStartTime.getTime() + existingDurationMs);
     }
 
-    // Handle pickup location separately (not financial — safe to update directly)
-    if (body.pickupLocation) {
-      await prisma.booking.update({
-        where: { id: bookingId },
-        data: { pickupAddress: body.pickupLocation } as any,
-      });
-    }
-
     // BV-09 fix: validate the new time slot against the instructor's scheduling rules.
     // Uses STUDENT_ONLINE profile — enforces durations, working hours, min-advance,
     // availability exceptions, and buffer gap.
@@ -125,9 +118,13 @@ export async function PUT(
     // Delegate all financial logic and atomicity to shared service
     const result = await rescheduleBooking(
       bookingId,
-      { newStartTime, newEndTime },
+      { newStartTime, newEndTime, pickupAddress: body.pickupLocation || undefined },
       user.id,
       'CLIENT',
+      (tx, currentBooking) => assertSessionBookingMutationAccess(tx, currentBooking, {
+        userId: user.id,
+        mode: 'customer',
+      }),
     );
 
     if ('requiresConfirmation' in result) {
@@ -153,6 +150,7 @@ export async function PUT(
     if (code === 'STRIPE_PAID_PRICE_CHANGE')   return NextResponse.json({ error: error.message, code }, { status: 409 });
     if (code === 'PACKAGE_DURATION_LOCKED')    return NextResponse.json({ error: error.message, code }, { status: 400 });
     if (code === 'CONCURRENT_RESCHEDULE')      return NextResponse.json({ error: error.message, code }, { status: 409 });
+    if (code === 'UNAUTHORIZED')               return NextResponse.json({ error: error.message, code }, { status: 403 });
     if (code === 'INVALID_DURATION')           return NextResponse.json({ error: error.message, code }, { status: 400 });
     console.error('Client reschedule error:', error);
     return NextResponse.json({ error: 'Failed to reschedule booking' }, { status: 500 });

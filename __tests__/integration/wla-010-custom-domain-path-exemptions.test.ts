@@ -26,6 +26,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
+import { matchesPath } from '../../middleware';
 
 const middlewareSource = readFileSync(
   resolve(process.cwd(), 'middleware.ts'),
@@ -50,7 +51,7 @@ function extractSkipPaths(source: string): string[] {
 
 // Simulate the middleware rewrite decision for a given path
 function wouldRewrite(pathname: string, skipPaths: string[]): boolean {
-  return !skipPaths.some(p => pathname.startsWith(p));
+  return !skipPaths.some(p => matchesPath(pathname, p));
 }
 
 describe('WLA-010 — Custom-domain middleware path exemptions', () => {
@@ -79,9 +80,9 @@ describe('WLA-010 — Custom-domain middleware path exemptions', () => {
   });
 
   it('E06 | custom-domain /book exemption aligns with subdomain /book exemption', () => {
-    // The subdomain path already had /book/ and /book — custom-domain must match
-    expect(middlewareSource).toContain("startsWith('/book/')");  // subdomain
-    expect(middlewareSource).toContain("'/book'");               // both paths
+    // Both host-routing branches use the same segment-boundary matcher.
+    expect(middlewareSource).toContain('matchesPath(url.pathname, path)');
+    expect(middlewareSource).toContain("'/book'");
   });
 
   it('E07 | source includes WLA-010 fix comment', () => {
@@ -115,6 +116,14 @@ describe('WLA-010 — Custom-domain middleware path exemptions', () => {
     // /book is the exempted prefix — all sub-paths like /book/prov-id/confirm should be skipped
     expect(wouldRewrite('/book/prov-abc/confirm', skipPaths)).toBe(false);
     expect(wouldRewrite('/book/prov-abc/payment', skipPaths)).toBe(false);
+  });
+
+  it('E11 | similarly prefixed routes are not treated as /book or /booking', () => {
+    const skipPaths = extractSkipPaths(middlewareSource);
+    expect(wouldRewrite('/booked', skipPaths)).toBe(true);
+    expect(wouldRewrite('/booking-extra', skipPaths)).toBe(true);
+    expect(matchesPath('/book/provider-a', '/book')).toBe(true);
+    expect(matchesPath('/booked', '/book')).toBe(false);
   });
 
 });

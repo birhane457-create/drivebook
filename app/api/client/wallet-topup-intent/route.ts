@@ -6,6 +6,7 @@ import { prisma } from '@/lib/prisma';
 import { getOrCreateWallet } from '@/lib/services/wallet-helpers';
 import { walletRateLimit, checkRateLimit, getRateLimitIdentifier } from '@/lib/ratelimit';
 import { getPlatformPricing } from '@/lib/services/platform-pricing';
+import { requireStripePaymentIntentId } from '@/lib/services/stripe-payment-intent';
 import { z } from 'zod';
 
 export const dynamic = 'force-dynamic';
@@ -138,6 +139,10 @@ export async function POST(req: NextRequest) {
       throw stripeError;
     }
 
+    // The successful Stripe response is the trusted source for this ID. A bad
+    // or empty identifier must never be sealed onto a Stripe-funded credit.
+    const paymentIntentId = requireStripePaymentIntentId(paymentIntent.paymentIntentId);
+
     // Seal the PaymentIntent ID into the PENDING transaction metadata so the
     // unique index protects it from duplicate confirmation by either path.
     await prisma.walletTransaction.update({
@@ -148,7 +153,7 @@ export async function POST(req: NextRequest) {
           platformFee,
           chargeAmount,
           feePercent: pricing.platformFeePercentage,
-          stripePaymentIntentId: paymentIntent.paymentIntentId,
+          stripePaymentIntentId: paymentIntentId,
         },
       }
     });

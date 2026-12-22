@@ -11,7 +11,7 @@
  *
  * Fix: the page now reads the `Host` header (TLS-verified, not spoofable)
  * instead of `x-custom-domain`. The middleware strips client-supplied
- * `x-custom-domain` headers on own-domain requests (defense in depth).
+ * `x-custom-domain` headers before host routing on every request.
  *
  * WHAT IS TESTED
  *   H01  Page source reads `host` header, not `x-custom-domain`
@@ -46,8 +46,9 @@ describe('WLA-017 — Custom-domain header trust and tenant resolution', () => {
   });
 
   it('H02 | page strips port from host header', () => {
-    // Port must be stripped (e.g. "example.com:443" → "example.com")
-    expect(pageSource).toContain("hostHeader.split(':')[0]");
+    // Shared hostname normalization strips ports and trailing dots.
+    expect(pageSource).toContain('normalizeHostname(hostHeader)');
+    expect(pageSource).toContain("from '@/lib/utils/host-classification'");
   });
 
   it('H03 | page validates host is not an own domain', () => {
@@ -55,10 +56,9 @@ describe('WLA-017 — Custom-domain header trust and tenant resolution', () => {
     // (prevents direct access to /custom-domain on drivebook.com.au)
     expect(pageSource).toContain('isOwnDomain');
     expect(pageSource).toContain('notFound()');
-    // Must check against root domain, localhost, and vercel.app
+    // The shared host classifier handles own domains, localhost and Vercel.
     expect(pageSource).toContain('rootDomain');
-    expect(pageSource).toContain('localhost');
-    expect(pageSource).toContain('vercel.app');
+    expect(pageSource).toContain('isOwnDomain(customDomain, rootDomain)');
   });
 
   it('H04 | page no longer uses x-custom-domain for tenant lookup', () => {
@@ -69,7 +69,7 @@ describe('WLA-017 — Custom-domain header trust and tenant resolution', () => {
 
     // The x-custom-domain header should not appear between the header read
     // and the Prisma query (it's no longer used for resolution)
-    const headerReadEnd = pageSource.indexOf("hostHeader.split(':')[0]");
+    const headerReadEnd = pageSource.indexOf('const customDomain = normalizeHostname(hostHeader)');
     const queryStart = pageSource.indexOf('prisma.provider.findFirst');
 
     // There should be no reference to x-custom-domain between header read and query
@@ -78,9 +78,10 @@ describe('WLA-017 — Custom-domain header trust and tenant resolution', () => {
   });
 
   it('H05 | middleware strips client-supplied x-custom-domain on own domain', () => {
-    // Defense in depth: on own-domain requests, strip any client-supplied header
-    expect(middlewareSource).toContain("req.headers.get('x-custom-domain')");
-    expect(middlewareSource).toContain("response.headers.delete('x-custom-domain')");
+    // Defense in depth: sanitize the request before routing, without returning
+    // early and skipping the protected-path checks.
+    expect(middlewareSource).toContain("requestHeaders.delete('x-custom-domain')");
+    expect(middlewareSource).not.toContain("response.headers.delete('x-custom-domain')");
   });
 
   it('H06 | middleware still sets x-custom-domain on custom-domain rewrites', () => {

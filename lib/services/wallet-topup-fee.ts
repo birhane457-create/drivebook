@@ -28,6 +28,7 @@
  */
 
 import { Prisma, PrismaClient } from '@prisma/client'
+import { requireStripePaymentIntentId } from '@/lib/services/stripe-payment-intent'
 
 // ── Metadata types ────────────────────────────────────────────────────────────
 
@@ -160,6 +161,18 @@ export class TopupConfirmationError extends Error {
   }
 }
 
+function amountInCents(value: unknown): number | null {
+  if (value == null || typeof value === 'boolean') return null
+  const amount = Number(value)
+  return Number.isFinite(amount) ? Math.round(amount * 100) : null
+}
+
+function percentInThousandths(value: unknown): number | null {
+  if (value == null || typeof value === 'boolean') return null
+  const percent = Number(value)
+  return Number.isFinite(percent) ? Math.round(percent * 1000) : null
+}
+
 // ── Shared input type ─────────────────────────────────────────────────────────
 
 export interface ConfirmTopupInput {
@@ -169,7 +182,65 @@ export interface ConfirmTopupInput {
   piMeta:           Record<string, string> | null | undefined
   pendingTxId:      string | null
   piCreatedAt:      number
+  paymentSucceededAt: Date
   getValidityMonths: () => Promise<number>
+}
+
+/**
+ * Derive wallet-credit expiry from the timestamp when DriveBook first verifies
+ * that the PaymentIntent succeeded. The timestamp and policy are persisted on
+ * the confirmed credit, so retries reuse the original expiry basis. UTC
+ * calendar arithmetic keeps instances in different host timezones aligned.
+ */
+export function calculateWalletCreditExpiry(paymentSucceededAt: Date, validityMonths: number): Date {
+  if (!(paymentSucceededAt instanceof Date) || !Number.isFinite(paymentSucceededAt.getTime()) ||
+      !Number.isInteger(validityMonths) || validityMonths <= 0) {
+    throw new TopupConfirmationError('Invalid wallet-credit expiry inputs', 'EXPIRY_INPUT_INVALID')
+  }
+
+  const expiresAt = new Date(paymentSucceededAt.getTime())
+  const originalDay = expiresAt.getUTCDate()
+  expiresAt.setUTCDate(1)
+  expiresAt.setUTCMonth(expiresAt.getUTCMonth() + validityMonths)
+  const lastTargetDay = new Date(Date.UTC(
+    expiresAt.getUTCFullYear(),
+    expiresAt.getUTCMonth() + 1,
+    0,
+  )).getUTCDate()
+  expiresAt.setUTCDate(Math.min(originalDay, lastTargetDay))
+  if (!Number.isFinite(expiresAt.getTime())) {
+    throw new TopupConfirmationError('Wallet-credit expiry is outside the supported date range', 'EXPIRY_INPUT_INVALID')
+  }
+  return expiresAt
+}
+
+export function readWalletCreditExpirySnapshot(metadata: unknown): {
+  paymentSucceededAt: Date
+  validityMonths: number
+  expiresAt: Date
+} | null {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null
+  const record = metadata as Record<string, unknown>
+  if (typeof record.paymentSucceededAt !== 'string' ||
+      typeof record.walletCreditValidityMonths !== 'number' ||
+      !Number.isInteger(record.walletCreditValidityMonths) || record.walletCreditValidityMonths <= 0) return null
+
+  const paymentSucceededAt = new Date(record.paymentSucceededAt)
+  if (!Number.isFinite(paymentSucceededAt.getTime()) ||
+      paymentSucceededAt.toISOString() !== record.paymentSucceededAt) return null
+
+  const validityMonths = record.walletCreditValidityMonths
+  let expiresAt: Date
+  try {
+    expiresAt = calculateWalletCreditExpiry(paymentSucceededAt, validityMonths)
+  } catch {
+    return null
+  }
+  return {
+    paymentSucceededAt,
+    validityMonths,
+    expiresAt,
+  }
 }
 
 // ── INNER LAYER: works inside an existing transaction ─────────────────────────
@@ -187,7 +258,19 @@ export async function confirmWalletTopupInTx(
   tx: Prisma.TransactionClient,
   input: ConfirmTopupInput,
 ): Promise<TopupConfirmResult> {
-  const { walletId, paymentIntentId, piAmountReceived, piMeta, pendingTxId, piCreatedAt, getValidityMonths } = input
+  const { walletId, paymentIntentId: rawPaymentIntentId, piAmountReceived, piMeta, pendingTxId, piCreatedAt, paymentSucceededAt, getValidityMonths } = input
+  let paymentIntentId: string
+  try {
+    paymentIntentId = requireStripePaymentIntentId(rawPaymentIntentId)
+  } catch {
+    throw new TopupConfirmationError('A valid PaymentIntent ID is required for Stripe-funded wallet confirmation', 'PI_ID_INVALID')
+  }
+  if (!Number.isSafeInteger(piCreatedAt) ||
+      !(paymentSucceededAt instanceof Date) ||
+      !Number.isFinite(paymentSucceededAt.getTime()) ||
+      paymentSucceededAt.getTime() < piCreatedAt * 1000) {
+    throw new TopupConfirmationError('Payment success verification time is invalid or precedes PaymentIntent creation', 'PAYMENT_SUCCESS_TIME_INVALID')
+  }
 
   const topupMeta = parseTopupMetadata(piMeta, piAmountReceived)
 
@@ -204,9 +287,7 @@ export async function confirmWalletTopupInTx(
   const { topupAmount: creditAmount, platformFee: feeAmount, feePercent, hasFeeSplit } = topupMeta
 
   const months = await getValidityMonths()
-  const paymentDate = new Date(piCreatedAt * 1000)
-  paymentDate.setMonth(paymentDate.getMonth() + months)
-  const expiresAt = paymentDate
+  const expiresAt = calculateWalletCreditExpiry(paymentSucceededAt, months)
 
   let walletTx: any
   let wasAlreadyConfirmed = false
@@ -366,6 +447,8 @@ export async function confirmWalletTopupInTx(
           stripePaymentIntentId: paymentIntentId,
           type:                  'wallet_topup',
           verifiedAmount:        true,
+          paymentSucceededAt:    paymentSucceededAt.toISOString(),
+          walletCreditValidityMonths: months,
         },
       },
     })
@@ -397,6 +480,29 @@ export async function confirmWalletTopupInTx(
         throw new TopupConfirmationError(
           `Transaction ${pendingTxId} is in unexpected state: ${walletTx.status}`,
           'WRONG_STATUS',
+        )
+      }
+
+      const confirmedMetadata = walletTx.metadata as Record<string, unknown> | null ?? {}
+      const expirySnapshot = readWalletCreditExpirySnapshot(walletTx.metadata)
+      const actualExpiry = walletTx.expiresAt instanceof Date ? walletTx.expiresAt.getTime() : null
+      if (
+        amountInCents(walletTx.amount) !== amountInCents(creditAmount) ||
+        !expirySnapshot ||
+        actualExpiry !== expirySnapshot.expiresAt.getTime() ||
+        confirmedMetadata.type !== 'wallet_topup' ||
+        confirmedMetadata.verifiedAmount !== true ||
+        confirmedMetadata.stripePaymentIntentId !== paymentIntentId ||
+        amountInCents(confirmedMetadata.topupAmount) !== amountInCents(creditAmount) ||
+        amountInCents(confirmedMetadata.platformFee) !== amountInCents(feeAmount) ||
+        amountInCents(confirmedMetadata.chargeAmount) !== amountInCents(topupMeta.chargeAmount) ||
+        percentInThousandths(confirmedMetadata.feePercent) !== percentInThousandths(feePercent) ||
+        confirmedMetadata.paymentSucceededAt !== expirySnapshot?.paymentSucceededAt.toISOString() ||
+        confirmedMetadata.walletCreditValidityMonths !== expirySnapshot?.validityMonths
+      ) {
+        throw new TopupConfirmationError(
+          `Confirmed wallet transaction ${pendingTxId} does not match the expected credit, expiry snapshot, or source metadata. Manual reconciliation required.`,
+          'CONFIRMED_CREDIT_MISMATCH',
         )
       }
 
@@ -472,41 +578,76 @@ export async function confirmWalletTopupInTx(
           chargeAmount:  topupMeta.chargeAmount,
           platformFee:   feeAmount,
           feePercent,
+          paymentSucceededAt: paymentSucceededAt.toISOString(),
+          walletCreditValidityMonths: months,
         },
       },
     })
   }
 
-  // PLATFORM_FEE — idempotent: raw SQL check + DB unique index.
+  // Validate the full fee record. A matching source key alone is not evidence
+  // that a prior fee has the expected financial effect.
   let feeTxId: string | null = null
-  if (hasFeeSplit && feeAmount > 0) {
-    const feeRows = await (tx as any).$queryRaw(
-      Prisma.sql`SELECT id FROM "WalletTransaction" WHERE "walletId" = ${walletId} AND type = 'PLATFORM_FEE' AND metadata->>'platformFeeForPiId' = ${paymentIntentId} LIMIT 1`
-    ) as Array<{ id: string }>
+  const feeRows = await (tx as any).walletTransaction.findMany({
+    where: {
+      walletId,
+      type: 'PLATFORM_FEE',
+      metadata: { path: ['platformFeeForPiId'], equals: paymentIntentId },
+    },
+    take: 2,
+  })
+  const feeExpected = hasFeeSplit && feeAmount > 0
 
-    if (feeRows.length === 0) {
-      const feeTx = await (tx as any).walletTransaction.create({
-        data: {
-          walletId,
-          type:        'PLATFORM_FEE',
-          amount:      feeAmount,
-          status:      'CONFIRMED',
-          description: `DriveBook platform fee — ${feePercent}% on $${creditAmount.toFixed(2)} top-up`,
-          metadata: {
-            platformFeeForPiId: paymentIntentId,
-            type:               'wallet_topup_fee',
-            topupWalletTxId:    walletTx.id,
-            creditAmount,
-            chargeAmount:       topupMeta.chargeAmount,
-            feePercent,
-            nonRefundable:      true,
-          },
+  if (feeRows.length > 1) {
+    throw new TopupConfirmationError('Multiple platform-fee rows exist for this PaymentIntent. Manual reconciliation required.', 'PLATFORM_FEE_DUPLICATE')
+  }
+  if (!feeExpected && feeRows.length > 0) {
+    throw new TopupConfirmationError('An unexpected platform-fee row exists for this PaymentIntent. Manual reconciliation required.', 'UNEXPECTED_PLATFORM_FEE')
+  }
+
+  if (feeExpected && feeRows.length === 0 && wasAlreadyConfirmed) {
+    throw new TopupConfirmationError('A confirmed credit is missing its expected platform-fee row. Manual reconciliation required.', 'PLATFORM_FEE_MISSING')
+  }
+
+  if (feeExpected && feeRows.length === 0) {
+    const feeTx = await (tx as any).walletTransaction.create({
+      data: {
+        walletId,
+        type:        'PLATFORM_FEE',
+        amount:      feeAmount,
+        status:      'CONFIRMED',
+        description: `DriveBook platform fee — ${feePercent}% on $${creditAmount.toFixed(2)} top-up`,
+        metadata: {
+          platformFeeForPiId: paymentIntentId,
+          type:               'wallet_topup_fee',
+          topupWalletTxId:    walletTx.id,
+          creditAmount,
+          chargeAmount:       topupMeta.chargeAmount,
+          feePercent,
+          nonRefundable:      true,
         },
-      })
-      feeTxId = feeTx.id
-    } else {
-      feeTxId = feeRows[0].id
+      },
+    })
+    feeTxId = feeTx.id
+  } else if (feeExpected) {
+    const fee = feeRows[0]
+    const feeMetadata = fee.metadata as Record<string, unknown> | null ?? {}
+    if (
+      fee.walletId !== walletId ||
+      fee.type !== 'PLATFORM_FEE' ||
+      fee.status !== 'CONFIRMED' ||
+      amountInCents(fee.amount) !== amountInCents(feeAmount) ||
+      feeMetadata.platformFeeForPiId !== paymentIntentId ||
+      feeMetadata.type !== 'wallet_topup_fee' ||
+      feeMetadata.topupWalletTxId !== walletTx.id ||
+      amountInCents(feeMetadata.creditAmount) !== amountInCents(creditAmount) ||
+      amountInCents(feeMetadata.chargeAmount) !== amountInCents(topupMeta.chargeAmount) ||
+      percentInThousandths(feeMetadata.feePercent) !== percentInThousandths(feePercent) ||
+      feeMetadata.nonRefundable !== true
+    ) {
+      throw new TopupConfirmationError('Existing platform-fee row does not match the expected financial effect. Manual reconciliation required.', 'PLATFORM_FEE_MISMATCH')
     }
+    feeTxId = fee.id
   }
 
   return {

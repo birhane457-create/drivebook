@@ -1,7 +1,81 @@
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 import { getToken } from 'next-auth/jwt'
-import { isOwnDomain, normalizeHostname, isLocalhost, isVercelDomain, extractSubdomain } from '@/lib/utils/host-classification'
+import { isOwnDomain, normalizeHostname, isVercelDomain, extractSubdomain } from '@/lib/utils/host-classification'
+
+// Intentional public entry points: marketing/provider-directory content,
+// login/registration/password-recovery pages, the public booking UI, and
+// NextAuth endpoints. API handlers still validate credentials, booking tokens,
+// and write permissions; this list is never allowed to override a protected
+// page/API classification.
+const PUBLIC_PATHS = [
+  '/', '/login', '/register', '/instructors', '/auth/forgot-password',
+  '/reset-password', '/set-password', '/api/auth',
+  '/about', '/contact', '/blog', '/privacy', '/terms',
+  '/teach-with-drivebook', '/book', '/maintenance',
+  '/sitemap.xml', '/robots.txt', '/rss.xml',
+  '/learn-to-drive', '/pda-guide', '/for-instructors', '/platform',
+  '/features', '/compare',
+]
+
+const PROTECTED_PAGE_PATHS = [
+  '/dashboard', '/admin', '/client-dashboard', '/business-setup',
+  '/onboarding', '/staff',
+]
+
+const PROTECTED_API_PATHS = [
+  '/api/admin', '/api/instructor', '/api/client', '/api/bookings',
+]
+
+// These paths deliberately use handler-level authorization instead of a
+// NextAuth cookie: ADMIN_BOOTSTRAP_KEY plus the one-admin guard; mobile JWTs;
+// optional-auth, read-only instructor search; or the scoped voice-service
+// contract. The route handlers remain authoritative for those controls.
+const HANDLER_AUTHENTICATED_API_PATHS = [
+  '/api/admin/register',
+  '/api/instructor/documents/mobile',
+  '/api/instructor/profile/mobile',
+  '/api/instructor/settings/mobile',
+  '/api/instructor/subscription/mobile',
+  '/api/client/bookings/mobile',
+  '/api/client/dashboard/mobile',
+  '/api/client/instructors/mobile',
+  '/api/client/wallet/mobile',
+  '/api/bookings/mobile',
+]
+
+// A path entry matches only itself and descendants. In particular, '/' means
+// the homepage only, and '/login' does not match '/login-elsewhere'.
+export function matchesPath(pathname: string, basePath: string): boolean {
+  if (basePath === '/') return pathname === '/'
+  return pathname === basePath || pathname.startsWith(`${basePath}/`)
+}
+
+export function isPublicPath(pathname: string): boolean {
+  return PUBLIC_PATHS.some(path => matchesPath(pathname, path))
+}
+
+function isProtectedPagePath(pathname: string): boolean {
+  return PROTECTED_PAGE_PATHS.some(path => matchesPath(pathname, path))
+}
+
+function isProtectedApiPath(pathname: string): boolean {
+  return PROTECTED_API_PATHS.some(path => matchesPath(pathname, path))
+}
+
+function hasHandlerOwnedApiAuth(pathname: string, searchParams: URLSearchParams): boolean {
+  if (HANDLER_AUTHENTICATED_API_PATHS.includes(pathname)) return true
+
+  // /api/bookings/mobile/[id] is an existing bearer-token route. Keep the
+  // exemption to exactly one identifier segment, not arbitrary descendants.
+  if (/^\/api\/bookings\/mobile\/[^/]+$/.test(pathname)) return true
+
+  // The scoped lookup is wrapped by withVoiceServiceAuth and checks purpose-
+  // specific OTP in the handler. The legacy unscoped handler remains unchanged;
+  // unauthenticated requests still face the common session gate in this phase.
+  const providerId = searchParams.get('providerId')
+  return pathname === '/api/bookings/lookup' && Boolean(providerId?.trim())
+}
 
 // Main middleware function
 export async function middleware(req: NextRequest) {
@@ -9,6 +83,13 @@ export async function middleware(req: NextRequest) {
   // All downstream checks use the normalized value.
   const hostname = normalizeHostname(req.headers.get('host') || '')
   const url = req.nextUrl.clone()
+  // Never forward a client-supplied tenant-routing header. Sanitization must
+  // not return early: all requests continue through host routing and auth.
+  const requestHeaders = new Headers(req.headers)
+  requestHeaders.delete('x-custom-domain')
+  const nextWithCleanRequest = () => NextResponse.next({ request: { headers: requestHeaders } })
+  const rewriteWithCleanRequest = (destination: URL) =>
+    NextResponse.rewrite(destination, { request: { headers: requestHeaders } })
 
   // ── MAINTENANCE MODE ──────────────────────────────────────────────────────
   const maintenanceMode = process.env.MAINTENANCE_MODE === 'true'
@@ -17,8 +98,8 @@ export async function middleware(req: NextRequest) {
 
   if (maintenanceMode) {
     const isMaintenancePage = url.pathname === '/maintenance'
-    const isApi = url.pathname.startsWith('/api')
-    const isStatic = url.pathname.startsWith('/_next') || url.pathname.startsWith('/static')
+    const isApi = matchesPath(url.pathname, '/api')
+    const isStatic = matchesPath(url.pathname, '/_next') || matchesPath(url.pathname, '/static')
 
     // Allow bypass via query param only if bypassKey is configured
     if (bypassKey && url.searchParams.get('bypass') === bypassKey) {
@@ -51,28 +132,19 @@ export async function middleware(req: NextRequest) {
     // Note: subdomain rewrite (below) already exempts /book and /book/ — this aligns
     // the custom-domain path with the same behaviour.
     const skipPaths = ['/api', '/_next', '/static', '/booking', '/book', '/login', '/register', '/dashboard', '/admin', '/client-dashboard', '/privacy', '/terms', '/sitemap.xml', '/robots.txt', '/rss.xml']
-    const shouldRewrite = !skipPaths.some(p => url.pathname.startsWith(p))
+    const protectedPath = isProtectedPagePath(url.pathname) || isProtectedApiPath(url.pathname)
+    const shouldRewrite = !protectedPath && !skipPaths.some(path => matchesPath(url.pathname, path))
     if (shouldRewrite) {
       const rest = url.pathname === '/' ? '' : url.pathname
       url.pathname = `/custom-domain${rest}`
-      const response = NextResponse.rewrite(url)
+      const response = rewriteWithCleanRequest(url)
       response.headers.set('x-custom-domain', hostname)
       return response
     }
-    return NextResponse.next()
   }
 
-  // WLA-017 FIX (corrected): On own-domain requests, strip any client-supplied
-  // x-custom-domain header from the REQUEST forwarded downstream. The earlier
-  // version deleted the header on the response object — which does not modify
-  // the request headers the app receives. The correct pattern is
-  // NextResponse.next({ request: { headers } }) with a cleaned Headers object.
-  if (req.headers.get('x-custom-domain')) {
-    const cleaned = new Headers(req.headers)
-    cleaned.delete('x-custom-domain')
-    return NextResponse.next({ request: { headers: cleaned } })
-  }
-  // ─────────────────────────────────────────────────────────────────────────
+  // WLA-017: the untrusted x-custom-domain value was removed before any host
+  // routing. Continue rather than returning here so it cannot bypass auth.
 
   // Extract subdomain FIRST — before any public path short-circuits
   // Do NOT extract subdomains from vercel.app preview URLs — the full hostname
@@ -81,52 +153,31 @@ export async function middleware(req: NextRequest) {
   const isVercelPreview = isVercelDomain(hostname)
   const subdomain = isVercelPreview ? null : extractSubdomain(hostname)
 
-  // If subdomain exists, rewrite to /subdomain/[slug] (skip API/_next/static)
-  if (subdomain && !url.pathname.startsWith('/dashboard') && !url.pathname.startsWith('/admin') && !url.pathname.startsWith('/client-dashboard')) {
-    if (!url.pathname.startsWith('/api') && !url.pathname.startsWith('/_next') && !url.pathname.startsWith('/static') && !url.pathname.startsWith('/booking') && !url.pathname.startsWith('/login') && !url.pathname.startsWith('/register') && !url.pathname.startsWith('/book/') && url.pathname !== '/book' && url.pathname !== '/sitemap.xml' && url.pathname !== '/robots.txt' && url.pathname !== '/rss.xml') {
+  // Provider subdomains rewrite public website paths. API and protected paths
+  // continue through the shared auth decision below instead of returning early.
+  const protectedPath = isProtectedPagePath(url.pathname) || isProtectedApiPath(url.pathname)
+  if (isOwnDomainResult && subdomain && !protectedPath) {
+    const skipPaths = ['/api', '/_next', '/static', '/booking', '/login', '/register', '/book', '/sitemap.xml', '/robots.txt', '/rss.xml']
+    const shouldRewrite = !skipPaths.some(path => matchesPath(url.pathname, path))
+    if (shouldRewrite) {
       const rest = url.pathname === '/' ? '' : url.pathname
       url.pathname = `/subdomain/${subdomain}${rest}`
-      const response = NextResponse.rewrite(url)
+      const response = rewriteWithCleanRequest(url)
       response.headers.set('x-subdomain', subdomain)
       return response
     }
-    return NextResponse.next()
   }
 
-  // Skip middleware for public routes (non-subdomain)
-  const publicPaths = [
-    '/', '/login', '/register', '/instructors', '/auth/forgot-password',
-    '/reset-password', '/set-password', '/api/auth',
-    '/about', '/contact', '/blog', '/privacy', '/terms',
-    '/teach-with-drivebook', '/book', '/maintenance',
-    '/sitemap.xml', '/robots.txt', '/rss.xml',
-    '/learn-to-drive', '/pda-guide', '/for-instructors', '/platform',
-    '/features', '/compare',
-  ];  const isPublicPath = publicPaths.some(path => url.pathname === path || url.pathname.startsWith(path))
+  const isProtectedRoute = isProtectedPagePath(url.pathname) || isProtectedApiPath(url.pathname)
+  const routeUsesHandlerAuth = isProtectedApiPath(url.pathname)
+    && hasHandlerOwnedApiAuth(url.pathname, url.searchParams)
 
-  if (isPublicPath && !url.pathname.startsWith('/dashboard') && !url.pathname.startsWith('/admin') && !url.pathname.startsWith('/client-dashboard')) {
-    return NextResponse.next()
-  }
-  
-  // P0-7 FIX: Protect admin and instructor API routes at the edge.
-  // Individual API handlers still call getServerSession(), but this provides
-  // defence-in-depth: a missing session check in a new route cannot leak data.
-  const isProtectedApiPath =
-    url.pathname.startsWith('/api/admin/') ||
-    url.pathname.startsWith('/api/instructor/') ||
-    url.pathname.startsWith('/api/client/') ||
-    url.pathname.startsWith('/api/bookings/')
+  // Public routes continue only after protected classification. A public path
+  // can never override a protected page/API path if the lists overlap later.
+  if (!isProtectedRoute && isPublicPath(url.pathname)) return nextWithCleanRequest()
 
-  // For protected routes, check authentication only — layouts handle role-based access
-  if (
-    url.pathname.startsWith('/dashboard') ||
-    url.pathname.startsWith('/admin') ||
-    url.pathname.startsWith('/client-dashboard') ||
-    url.pathname.startsWith('/business-setup') ||
-    url.pathname.startsWith('/onboarding') ||
-    url.pathname.startsWith('/staff') ||
-    isProtectedApiPath
-  ) {
+  // Route handlers remain responsible for role, ownership, OTP, and action checks.
+  if (isProtectedRoute && !routeUsesHandlerAuth) {
     // On production (https), NextAuth uses __Secure- prefixed cookie name.
     // Pass both names so getToken() can find the cookie regardless of environment.
     const isSecure = req.headers.get('x-forwarded-proto') === 'https' || process.env.NODE_ENV === 'production'
@@ -145,7 +196,7 @@ export async function middleware(req: NextRequest) {
     
     if (!token) {
       // API routes: return 401 JSON — redirect would break fetch() callers
-      if (url.pathname.startsWith('/api/')) {
+      if (matchesPath(url.pathname, '/api')) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       }
       const loginUrl = new URL('/login', req.url)
@@ -155,7 +206,7 @@ export async function middleware(req: NextRequest) {
     // Token exists — let the layout handle role-based access control
   }
   
-  return NextResponse.next()
+  return nextWithCleanRequest()
 }
 
 

@@ -1,5 +1,7 @@
 # DriveBook Voice Service (Express Microservice)
 
+> **Phone lifecycle safety status:** the service rejects legacy direct booking, cancellation and rescheduling tools. The intended Vapi prompt is `VAPI_SYSTEM_PROMPT.md`; the local runtime proposal is `config/vapi-assistant-runtime.json`. Phone mutations stay disabled until the separately owned core confirmation API and durable storage exist and the Vapi configuration is separately approved and verified.
+
 This is a minimal Express.js microservice for handling Twilio voice webhooks.
 
 ## What This Service Does
@@ -17,8 +19,8 @@ This is a minimal Express.js microservice for handling Twilio voice webhooks.
 - `GET /api/health` - Health check
 - `POST /api/voice/incoming` - Twilio incoming call webhook
 - `POST /api/voice/voicemail` - Twilio voicemail webhook
-- `POST /api/bookings` - internal legacy booking helper
-- `GET /api/instructor/lookup` - internal instructor lookup by phone
+- `POST /api/bookings` - retired legacy local writer (410; no local booking or SMS write)
+- `GET /api/instructor/lookup` - retired arbitrary-phone lookup (410)
 - `GET /api/locations/validate` - proxied main app endpoint
 - `GET /api/instructors/recommendations` - proxied main app endpoint
 - `GET /api/instructors/search` - proxied main app endpoint
@@ -130,7 +132,7 @@ All AI voice API routes are now in the main app and are proxied through this hyb
 - `/api/availability/slots` - Main app (Vercel)
 - `/api/availability` - Main app (Vercel)
 - `/api/public/bookings/bulk` - Main app (Vercel)
-- `/api/bookings/lookup` - Main app (Vercel)
+- `/api/bookings/lookup` - the Railway compatibility path returns 410; the Vapi dispatcher calls DriveBook directly with server-resolved provider scope and purpose-matched customer proof.
 - `/api/verifications/otp` - Main app (Vercel)
 - `/api/verifications/otp/confirm` - Main app (Vercel)
 - `/api/public/bookings/{bookingId}/cancel` - Main app (Vercel)

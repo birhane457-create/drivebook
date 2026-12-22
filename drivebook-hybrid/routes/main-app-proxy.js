@@ -138,9 +138,6 @@ function buildForwardHeaders(req) {
   headers['x-forwarded-for'] = req.socket?.remoteAddress || req.ip || 'unknown';
   if (req.requestId) headers['x-request-id'] = req.requestId;
   if (config.DRIVEBOOK_API_KEY) headers['x-api-key'] = config.DRIVEBOOK_API_KEY;
-  // Forward the Vapi secret so the main app can use it as a fallback auth method
-  // on endpoints like cancellation-policy that accept either x-api-key or x-vapi-secret.
-  if (config.VAPI_WEBHOOK_SECRET) headers['x-vapi-secret'] = config.VAPI_WEBHOOK_SECRET;
   return headers;
 }
 
@@ -174,7 +171,6 @@ const RETRYABLE_GET_PATHS = [
   '/packages',
   '/instructors/recommendations',
   '/instructors/search',
-  '/bookings/lookup',
   '/payment-status',
   '/public/check-service-area',
 ];
@@ -499,9 +495,12 @@ router.post('/public/bookings/bulk', async (req, res) => {
   }
 });
 
-router.get('/bookings/lookup', (req, res) =>
-  proxyRequest(req, res, '/api/bookings/lookup')
-);
+// Retire the old generic proxy contract. The supported Vapi tool dispatcher
+// resolves the provider from the trusted called line and requires OTP proof.
+router.get('/bookings/lookup', (_req, res) => res.status(410).json({
+  code: 'PROVIDER_SCOPE_REQUIRED',
+  error: 'Phone-only booking lookup is no longer available. Use the verified receptionist booking lookup.',
+}));
 
 router.post('/verifications/otp', async (req, res) => {
   const cleanBody = extractBodyPayload(req);
@@ -549,9 +548,12 @@ router.get('/public/bookings/:id', (req, res) =>
   proxyRequest(req, res, `/api/public/bookings/${req.params.id}`)
 );
 
-// Cancellation policy  call BEFORE cancelling to get exact refund amount
-router.get('/bookings/:id/cancellation-policy', (req, res) =>
-  proxyRequest(req, res, `/api/bookings/${req.params.id}/cancellation-policy`)
-);
+// Retire the generic proxy into the dashboard cancellation-policy API. The
+// supported Vapi dispatcher uses the public endpoint with customer proof and
+// trusted called-line context; this legacy route has neither identity contract.
+router.get('/bookings/:id/cancellation-policy', (_req, res) => res.status(410).json({
+  code: 'VERIFIED_RECEPTIONIST_ROUTE_REQUIRED',
+  error: 'Use the verified booking cancellation-policy workflow.',
+}));
 
 module.exports = router;

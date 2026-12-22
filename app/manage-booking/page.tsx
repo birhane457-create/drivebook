@@ -11,36 +11,87 @@ function ManageBookingContent() {
   const [loading, setLoading] = useState(false)
   const [booking, setBooking] = useState<any>(null)
   const [error, setError] = useState('')
+  const [contact, setContact] = useState('')
+  const [verificationId, setVerificationId] = useState('')
+  const [verificationCode, setVerificationCode] = useState('')
+  const [codeSent, setCodeSent] = useState(false)
+  const [notice, setNotice] = useState('')
 
-  // Auto-search if id is in query params
+  // A link may prefill the booking reference, but never fetches details by ID.
   useEffect(() => {
     const id = searchParams.get('id')
-    if (id) {
-      setBookingId(id)
-      fetch(`/api/public/bookings/${id}`)
-        .then(r => r.ok ? r.json() : Promise.reject())
-        .then(setBooking)
-        .catch(() => setError('Booking not found. Please check your Booking ID.'))
-    }
+    if (id) setBookingId(id)
   }, [])
 
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const contactPayload = () => contact.includes('@')
+    ? { email: contact.trim().toLowerCase() }
+    : { phone: contact.trim() }
+
+  const handleBookingIdChange = (value: string) => {
+    setBookingId(value)
+    setBooking(null)
+    setVerificationId('')
+    setVerificationCode('')
+    setCodeSent(false)
+    setError('')
+    setNotice('')
+  }
+
+  const handleSendCode = async () => {
     setLoading(true)
     setError('')
+    setNotice('')
     setBooking(null)
 
     try {
-      const response = await fetch(`/api/public/bookings/${bookingId}`)
-      
-      if (response.ok) {
-        const data = await response.json()
-        setBooking(data)
-      } else {
-        setError('Booking not found. Please check your Booking ID.')
+      const response = await fetch('/api/verifications/otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...contactPayload(), purpose: 'login' }),
+      })
+      const data = await response.json()
+      if (!response.ok || !data.verificationId) throw new Error('Could not send the verification code.')
+      setVerificationId(data.verificationId)
+      setCodeSent(true)
+      setNotice('If the contact belongs to a DriveBook account, a code has been sent.')
+    } catch {
+      setError('Could not send a verification code. Check the contact details and try again.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleVerifyAndSearch = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!verificationId || !verificationCode) return
+    setLoading(true)
+    setError('')
+    setNotice('')
+    setBooking(null)
+
+    try {
+      const confirmation = await fetch('/api/verifications/otp/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...contactPayload(),
+          verificationId,
+          code: verificationCode,
+          purpose: 'login',
+        }),
+      })
+      const confirmed = await confirmation.json()
+      if (!confirmation.ok || !confirmed.valid || !confirmed.verificationToken) {
+        throw new Error('The code is invalid or expired.')
       }
-    } catch (err) {
-      setError('Failed to fetch booking. Please try again.')
+
+      const response = await fetch(`/api/public/bookings/${encodeURIComponent(bookingId.trim())}`, {
+        headers: { 'x-verification-token': confirmed.verificationToken },
+      })
+      if (!response.ok) throw new Error('Booking could not be verified.')
+      setBooking(await response.json())
+    } catch {
+      setError('We could not verify that booking. Check your code and contact details, then try again.')
     } finally {
       setLoading(false)
     }
@@ -80,30 +131,81 @@ function ManageBookingContent() {
           <p className="text-foreground/60">Enter your Booking ID to view or modify your lesson</p>
         </div>
 
-        <form onSubmit={handleSearch} className="bg-gradient-to-br from-white/5 to-white/2 rounded-2xl shadow-2xl p-6 mb-6 border border-border backdrop-blur-sm">
-          <label className="block text-sm font-medium mb-2">
+        <form onSubmit={handleVerifyAndSearch} className="bg-gradient-to-br from-white/5 to-white/2 rounded-2xl shadow-2xl p-6 mb-6 border border-border backdrop-blur-sm space-y-4">
+          <label className="block text-sm font-medium mb-2" htmlFor="booking-id">
             <Search className="inline h-4 w-4 mr-1" />
             Booking ID
           </label>
           <div className="flex gap-2">
             <input
+              id="booking-id"
               type="text"
               required
               value={bookingId}
-              onChange={(e) => setBookingId(e.target.value)}
+              onChange={(e) => handleBookingIdChange(e.target.value)}
               placeholder="Enter your booking ID (e.g., 65a1b2c3d4e5f6g7h8i9j0k1)"
-              className="flex-1 px-4 py-3 bg-secondary border border-white/20 rounded-lg focus:ring-2 focus:ring-purple-500 placeholder-white/50 font-mono text-sm text-foreground"
+              className="w-full px-4 py-3 bg-secondary border border-white/20 rounded-lg focus:ring-2 focus:ring-purple-500 placeholder-white/50 font-mono text-sm text-foreground"
             />
-            <button
-              type="submit"
-              disabled={loading || !bookingId}
-              className="bg-gradient-to-r from-purple-600 to-pink-600 text-white px-6 py-3 rounded-lg font-semibold hover:from-purple-500 hover:to-pink-500 disabled:opacity-50"
-            >
-              {loading ? 'Searching...' : 'Search'}
-            </button>
           </div>
+
+          <label className="block text-sm font-medium mb-2" htmlFor="booking-contact">
+            Email or phone used for this booking
+          </label>
+          <input
+            id="booking-contact"
+            type="text"
+            required
+            autoComplete="username"
+            value={contact}
+            onChange={(e) => {
+              setContact(e.target.value)
+              setVerificationId('')
+              setVerificationCode('')
+              setCodeSent(false)
+              setBooking(null)
+              setError('')
+              setNotice('')
+            }}
+            className="w-full px-4 py-3 bg-secondary border border-white/20 rounded-lg text-foreground"
+          />
+          <button
+            type="button"
+            onClick={handleSendCode}
+            disabled={loading || !bookingId.trim() || !contact.trim()}
+            className="w-full bg-gradient-to-r from-purple-600 to-pink-600 text-white px-6 py-3 rounded-lg font-semibold disabled:opacity-50"
+          >
+            {loading && !codeSent ? 'Sending code...' : codeSent ? 'Send a new code' : 'Send verification code'}
+          </button>
+
+          {codeSent && (
+            <>
+              <label className="block text-sm font-medium mb-2" htmlFor="booking-verification-code">
+                Verification code
+              </label>
+              <input
+                id="booking-verification-code"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                pattern="[0-9]{6}"
+                maxLength={6}
+                required
+                value={verificationCode}
+                onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                className="w-full px-4 py-3 bg-secondary border border-white/20 rounded-lg text-foreground tracking-widest"
+              />
+              <button
+                type="submit"
+                disabled={loading || verificationCode.length !== 6}
+                className="w-full bg-primary text-white px-6 py-3 rounded-lg font-semibold disabled:opacity-50"
+              >
+                {loading ? 'Verifying...' : 'Verify and view booking'}
+              </button>
+            </>
+          )}
+          {notice && <p className="text-sm text-foreground/70" role="status">{notice}</p>}
           {error && (
-            <p className="text-destructive text-sm mt-2">{error}</p>
+            <p className="text-destructive text-sm mt-2" role="status">{error}</p>
           )}
         </form>
 
@@ -118,7 +220,7 @@ function ManageBookingContent() {
               </div>
               <div className="text-right">
                 <p className="text-sm text-foreground/60">Booking ID</p>
-                <p className="font-mono text-xs text-foreground/80">{booking.id}</p>
+                <p className="font-mono text-xs text-foreground/80">{booking.bookingId}</p>
               </div>
             </div>
 
@@ -231,7 +333,7 @@ function ManageBookingContent() {
             {booking.status !== 'CANCELLED' && booking.status !== 'COMPLETED' && (
               <div className="border-t pt-6 space-y-3">
                 <button
-                  onClick={() => router.push(`/cancel-booking/${booking.id}`)}
+                  onClick={() => router.push(`/cancel-booking/${booking.bookingId}`)}
                   className="w-full bg-destructive text-foreground px-4 py-3 rounded-lg font-semibold hover:bg-destructive/90"
                 >
                   Cancel Booking

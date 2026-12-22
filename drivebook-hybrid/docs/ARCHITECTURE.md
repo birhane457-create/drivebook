@@ -29,26 +29,18 @@ DriveBook is a two-service architecture:
 ## Voice AI Flow
 
 ```
-Student calls instructor's AI line
+Caller → Vapi → authenticated hybrid webhook
         ↓
-Twilio routes to VAPI webhook
+trusted inbound line → provider-specific context and capability checks
         ↓
-VAPI assistant runs conversation (see VAPI_SYSTEM_PROMPT.md)
+availability/customer verification → prepare immutable action proposal
         ↓
-VAPI calls tools via main-app-proxy.js:
-  ├── findInstructors (GET /api/instructors/recommendations)
-  ├── getAvailableSlots (GET /api/availability/slots)
-  ├── getPackages (GET /api/packages)
-  ├── createBooking (POST /api/public/bookings/bulk)
-  ├── validateLocation (POST /api/locations/validate)
-  └── checkServiceArea (POST /api/public/instructors/{id}/check-service-area)
+exact summary read back → direct keypad 1/2 event to confirmation authority
         ↓
-createBooking creates user account + booking in DB
-        ↓
-main-app-proxy.js SMS's payment link to student
-        ↓
-Student taps link → pays → webhook confirms booking
+core atomically rechecks authorization/availability and executes, or no mutation
 ```
+
+This is the target workflow. The core proposal and confirmation endpoints are not implemented, so booking, cancellation and rescheduling remain disabled. Direct mutation tool names are blocked by `server.js`.
 
 ---
 
@@ -61,8 +53,9 @@ The core of the hybrid service. Runs an Express server that:
 - Handles SMS delivery via Twilio after booking creation
 - Manages voice session recovery (Redis)
 
-### VAPI System Prompt (`VAPI_SYSTEM_PROMPT.md`)
-Defines the AI assistant's conversation flow, tool contracts, and error handling scripts. Built with `scripts/build-vapi-prompt.js` from source + env vars.
+### VAPI runtime sources
+
+`VAPI_SYSTEM_PROMPT.md` is the sole conversation prompt. `config/vapi-assistant-runtime.json` describes the intended assistant tool schemas, keypad settings and required server events. `scripts/build-vapi-prompt.js` builds the prompt with support contact values. Remote Vapi configuration remains unverified; the legacy assistant update script does not synchronize the runtime manifest.
 
 ### voice-session-service.js
 Redis-backed session recovery. If a call drops mid-booking, the student can call back and resume.

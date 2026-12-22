@@ -27,13 +27,9 @@ export function authenticateVoiceService(req: NextRequest): {
   response?: NextResponse;
 } {
   const apiKey = req.headers.get('x-api-key') || req.headers.get('authorization')?.replace('Bearer ', '');
-  const vapiSecret = req.headers.get('x-vapi-secret');
-
-  // Accept either the internal API key or the Vapi webhook secret (forwarded by the proxy)
   const isValidApiKey = apiKey && VOICE_SERVICE_API_KEY && apiKey === VOICE_SERVICE_API_KEY;
-  const isValidVapiSecret = vapiSecret && process.env.VAPI_WEBHOOK_SECRET && vapiSecret === process.env.VAPI_WEBHOOK_SECRET;
 
-  if (!apiKey && !vapiSecret) {
+  if (!apiKey) {
     return {
       authenticated: false,
       error: 'Missing API key',
@@ -44,7 +40,7 @@ export function authenticateVoiceService(req: NextRequest): {
     };
   }
 
-  if (!isValidApiKey && !isValidVapiSecret) {
+  if (!isValidApiKey) {
     return {
       authenticated: false,
       error: 'Invalid API key',

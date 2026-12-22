@@ -118,6 +118,7 @@ function getNavGroups(businessType?: string, paymentModel?: string) {
       items: [
         { href: '/dashboard',          label: 'Dashboard',      icon: Home },
         { href: '/dashboard/bookings', label: 'Bookings',       icon: Calendar },
+        { href: '/dashboard/callbacks', label: 'Callbacks', icon: Calendar },
         { href: '/dashboard/schedule', label: 'Schedule',       icon: CalendarDays },
         { href: '/dashboard/clients',  label: 'Customers',      icon: Users },
         { href: '/dashboard/earnings', label: 'Earnings',       icon: DollarSign },

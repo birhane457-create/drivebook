@@ -11,7 +11,7 @@
  *   - The correct base URL was used (drivebook.com.au, not localhost)
  *   - The correct path was constructed
  *   - Required query parameters were forwarded
- *   - Required headers (x-vapi-secret, x-api-key) were forwarded
+ *   - The internal x-api-key is forwarded, while the Vapi ingress secret is not
  *
  * Run with: npm test -- proxy-url.test.js
  */
@@ -139,11 +139,12 @@ describe('Proxy URL — correct path construction', () => {
     expect(lastCalledUrl()).toContain('/api/availability/slots');
   });
 
-  test('bookings lookup path is /api/bookings/lookup', async () => {
-    // bookings path bypasses verifyVapiSecret — no secret needed
-    await request(app).get('/api/bookings/lookup?phone=0400123456');
+  test('legacy phone-only lookup returns a migration response without calling the main app', async () => {
+    const res = await authedRequest('get', '/api/bookings/lookup?phone=0400123456');
 
-    expect(lastCalledUrl()).toContain('/api/bookings/lookup');
+    expect(res.status).toBe(410);
+    expect(res.body.code).toBe('PROVIDER_SCOPE_REQUIRED');
+    expect(axios).not.toHaveBeenCalled();
   });
 
   test('locations validate path is /api/locations/validate', async () => {
@@ -189,10 +190,46 @@ describe('Proxy URL — query parameter forwarding', () => {
     expect(url).toContain('lessonDurationMinutes=60');
   });
 
-  test('phone is forwarded to bookings lookup', async () => {
-    await request(app).get('/api/bookings/lookup?phone=0412345678');
+  test('lookup tool uses trusted provider context and forwards OTP proof, not a model provider ID', async () => {
+    const token = 'cancel.' + 'a'.repeat(64);
+    axios.mockResolvedValueOnce({
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+      data: { providerId: 'trusted-provider' },
+    });
 
-    expect(lastCalledUrl()).toContain('phone=0412345678');
+    const res = await authedRequest('post', '/').send({
+      message: {
+        type: 'tool-calls',
+        phoneNumber: { number: '+61412345678' },
+        call: { id: 'call-lookup-1' },
+        toolCallList: [{
+          id: 'lookup-call-1',
+          type: 'function',
+          function: {
+            name: 'lookupBookings',
+            arguments: {
+              phone: '+61412345678',
+              providerId: 'model-provider',
+              purpose: 'cancel',
+              verificationToken: token,
+            },
+          },
+        }],
+      },
+    });
+
+    expect(res.status).toBe(200);
+    expect(axios).toHaveBeenCalledTimes(2);
+    expect(axios.mock.calls[0][0].url).toContain('/api/voice/instructors/lookup');
+    expect(axios.mock.calls[0][0].data.calledNumber).toBe('+61412345678');
+    const lookupRequest = axios.mock.calls[1][0];
+    expect(lookupRequest.url).toContain('/api/bookings/lookup');
+    expect(lookupRequest.url).toContain('providerId=trusted-provider');
+    expect(lookupRequest.url).toContain('purpose=cancel');
+    expect(lookupRequest.url).not.toContain('model-provider');
+    expect(lookupRequest.url).not.toContain('verificationToken');
+    expect(lookupRequest.headers['x-verification-token']).toBe(token);
   });
 
 });
@@ -201,11 +238,11 @@ describe('Proxy URL — query parameter forwarding', () => {
 
 describe('Proxy URL — header forwarding', () => {
 
-  test('x-vapi-secret is forwarded to upstream', async () => {
+  test('Vapi webhook secret is not forwarded to the DriveBook app', async () => {
     await authedRequest('get', '/api/instructors/recommendations?location=6051&vehicleType=AUTO');
 
     const headers = lastCalledHeaders();
-    expect(headers['x-vapi-secret']).toBe('test-vapi-secret-value');
+    expect(headers['x-vapi-secret']).toBeUndefined();
   });
 
   test('x-api-key is forwarded to upstream', async () => {
@@ -215,12 +252,59 @@ describe('Proxy URL — header forwarding', () => {
     expect(headers['x-api-key']).toBe('test-api-key-value');
   });
 
-  test('both x-vapi-secret and x-api-key are present on every proxied request', async () => {
+  test('only the internal x-api-key is forwarded on proxied requests', async () => {
     await authedRequest('get', '/api/availability/slots?instructorId=inst_1&date=2026-07-21&lessonDurationMinutes=60');
 
     const headers = lastCalledHeaders();
-    expect(headers['x-vapi-secret']).toBe('test-vapi-secret-value');
+    expect(headers['x-vapi-secret']).toBeUndefined();
     expect(headers['x-api-key']).toBe('test-api-key-value');
   });
 
+});
+describe('trusted receptionist provider lookup', () => {
+  test('uses Vapi destination metadata, ignores model identity args, and returns toolCallId', async () => {
+    const context = {
+      providerName: 'Taylor Instructor',
+      businessName: 'Taylor Driving',
+      allowedActions: ['book'],
+    };
+    axios.mockResolvedValueOnce({
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+      data: context,
+    });
+
+    const res = await authedRequest('post', '/').send({
+      message: {
+        type: 'tool-calls',
+        phoneNumber: { number: '+61412345678' },
+        call: { id: 'call-1' },
+        toolCallList: [{
+          id: 'tool-lookup-1',
+          type: 'function',
+          function: {
+            name: 'lookupInstructor',
+            arguments: {
+              phone: '+61499999999',
+              providerId: 'provider-attacker',
+            },
+          },
+        }],
+      },
+    });
+
+    expect(res.status).toBe(200);
+    expect(lastCalledUrl()).toContain('calledNumber=%2B61412345678');
+    expect(lastCalledUrl()).not.toContain('providerId');
+    expect(lastCalledUrl()).not.toContain('phone=');
+    expect(lastCalledHeaders()['x-api-key']).toBe('test-api-key-value');
+    expect(lastCalledHeaders()['x-vapi-secret']).toBeUndefined();
+    expect(res.body).toEqual({
+      results: [{
+        name: 'lookupInstructor',
+        toolCallId: 'tool-lookup-1',
+        result: JSON.stringify(context),
+      }],
+    });
+  });
 });

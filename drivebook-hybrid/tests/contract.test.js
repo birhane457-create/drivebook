@@ -21,7 +21,7 @@
  *   GET  /api/bookings/lookup
  *   POST /api/verifications/otp
  *   POST /api/verifications/otp/confirm
- *   GET  /api/bookings/:id/cancellation-policy
+ *   GET  /api/bookings/:id/cancellation-policy (retired compatibility path)
  *   GET  /api/public/bookings/:id/payment-status
  *   GET  /api/public/bookings/:id/timeline
  *   GET  /api/public/bookings/:id
@@ -38,6 +38,17 @@ process.env.SKIP_TWILIO_VALIDATION = 'true';
 process.env.VAPI_WEBHOOK_SECRET = '';
 
 const request = require('supertest');
+
+jest.mock('../utils/prisma', () => ({
+  $queryRaw: jest.fn(() => Promise.reject(new Error('Database disabled in contract tests'))),
+}));
+
+jest.mock('../services/voice-session-service', () => ({
+  saveSession: jest.fn(() => Promise.resolve()),
+  getSession: jest.fn(() => Promise.resolve(null)),
+  clearSession: jest.fn(() => Promise.resolve()),
+  getMetrics: jest.fn(() => ({})),
+}));
 
 // ── Mock all outbound HTTP so tests run offline ───────────────────────────────
 // Note: drivebook-api-client was archived — axios is the only HTTP client now.
@@ -153,23 +164,6 @@ jest.mock('axios', () => {
             pickupVerified: true,
             confirmation: 'Your 10 Hour Package with Debesay is reserved for 10 minutes. A payment link has been sent to your phone.',
           },
-        },
-      });
-    }
-
-    if (path === '/api/bookings/lookup') {
-      return Promise.resolve({
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-        data: {
-          bookings: [{
-            id: 'bkg_test_001',          // server returns `id`, not `bookingId`
-            startTime: '2050-01-01T09:00:00Z',
-            instructor: { id: 'inst_1', name: 'Debesay' },
-            status: 'CONFIRMED',
-            duration: 60,
-            pickupLocation: '123 Main St Joondalup',
-          }],
         },
       });
     }
@@ -560,15 +554,12 @@ describe('Contract Tests — API Response Shapes', () => {
 
   // ── Booking lookup ─────────────────────────────────────────────────────────
   describe('GET /api/bookings/lookup', () => {
-    test('returns bookings with id, startTime, instructor.name, status', async () => {
+    test('retires phone-only lookup with a migration response', async () => {
       const res = await request(app)
         .get('/api/bookings/lookup')
         .query({ phone: '0400123456' });
-      expect(res.status).toBe(200);
-      // Server returns `id` (not `bookingId`) — confirmed from lookup/route.ts
-      assertShape(res.body, {
-        bookings: [{ id: 'string', startTime: 'string', instructor: { name: 'string' }, status: 'string' }],
-      });
+      expect(res.status).toBe(410);
+      expect(res.body).toMatchObject({ code: 'PROVIDER_SCOPE_REQUIRED' });
     });
   });
 
@@ -597,97 +588,14 @@ describe('Contract Tests — API Response Shapes', () => {
 
   // ── Cancellation policy ──────────────────────────────────────────────────────
   describe('GET /api/bookings/:id/cancellation-policy', () => {
-    test('returns canCancel, isPendingPayment, refundPercentage, refundAmount, hoursUntilLesson, reason', async () => {
+    test('retires the generic unscoped proxy without forwarding to the main app', async () => {
+      const axios = require('axios');
+      const callCountBefore = axios.mock.calls.length;
       const res = await request(app)
         .get('/api/bookings/bkg_test_001/cancellation-policy');
-      expect(res.status).toBe(200);
-      assertShape(res.body, {
-        canCancel: true,
-        isPendingPayment: false,
-        refundPercentage: 0,
-        refundAmount: 0,
-        hoursUntilLesson: 0,
-        reason: 'string',
-      });
-    });
-
-    test('canCancel:false when booking already cancelled', async () => {
-      const axios = require('axios');
-      axios.mockImplementationOnce(({ url }) => {
-        const path = url.replace(/^https?:\/\/[^/]+/, '').split('?')[0];
-        if (path.match(/\/api\/bookings\/[^/]+\/cancellation-policy/)) {
-          return Promise.resolve({
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-            data: { canCancel: false, isPendingPayment: false, refundPercentage: 0, refundAmount: 0, hoursUntilLesson: null, reason: 'This booking has already been cancelled.' },
-          });
-        }
-        return Promise.resolve({ status: 404, headers: {}, data: {} });
-      });
-      const res = await request(app).get('/api/bookings/bkg_test_001/cancellation-policy');
-      expect(res.status).toBe(200);
-      expect(res.body.canCancel).toBe(false);
-      expect(typeof res.body.reason).toBe('string');
-    });
-
-    test('isPendingPayment:true for unpaid booking — no refund needed', async () => {
-      const axios = require('axios');
-      axios.mockImplementationOnce(({ url }) => {
-        const path = url.replace(/^https?:\/\/[^/]+/, '').split('?')[0];
-        if (path.match(/\/api\/bookings\/[^/]+\/cancellation-policy/)) {
-          return Promise.resolve({
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-            data: { canCancel: true, isPendingPayment: true, refundPercentage: 0, refundAmount: 0, hoursUntilLesson: 48, reason: 'Booking has not been paid — slot will be released immediately, no refund required.' },
-          });
-        }
-        return Promise.resolve({ status: 404, headers: {}, data: {} });
-      });
-      const res = await request(app).get('/api/bookings/bkg_test_001/cancellation-policy');
-      expect(res.status).toBe(200);
-      expect(res.body.canCancel).toBe(true);
-      expect(res.body.isPendingPayment).toBe(true);
-      expect(res.body.refundAmount).toBe(0);
-    });
-
-    test('50% refund when 24-48 hours notice', async () => {
-      const axios = require('axios');
-      axios.mockImplementationOnce(({ url }) => {
-        const path = url.replace(/^https?:\/\/[^/]+/, '').split('?')[0];
-        if (path.match(/\/api\/bookings\/[^/]+\/cancellation-policy/)) {
-          return Promise.resolve({
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-            data: { canCancel: true, isPendingPayment: false, refundPercentage: 50, refundAmount: 409.22, hoursUntilLesson: 30, reason: '24–48 hours notice — 50% refund.' },
-          });
-        }
-        return Promise.resolve({ status: 404, headers: {}, data: {} });
-      });
-      const res = await request(app).get('/api/bookings/bkg_test_001/cancellation-policy');
-      expect(res.status).toBe(200);
-      expect(res.body.refundPercentage).toBe(50);
-      expect(typeof res.body.refundAmount).toBe('number');
-      expect(res.body.refundAmount).toBeGreaterThan(0);
-    });
-
-    test('0% refund when less than 24 hours notice', async () => {
-      const axios = require('axios');
-      axios.mockImplementationOnce(({ url }) => {
-        const path = url.replace(/^https?:\/\/[^/]+/, '').split('?')[0];
-        if (path.match(/\/api\/bookings\/[^/]+\/cancellation-policy/)) {
-          return Promise.resolve({
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-            data: { canCancel: true, isPendingPayment: false, refundPercentage: 0, refundAmount: 0, hoursUntilLesson: 6, reason: 'Less than 24 hours notice — no refund.' },
-          });
-        }
-        return Promise.resolve({ status: 404, headers: {}, data: {} });
-      });
-      const res = await request(app).get('/api/bookings/bkg_test_001/cancellation-policy');
-      expect(res.status).toBe(200);
-      expect(res.body.refundPercentage).toBe(0);
-      expect(res.body.refundAmount).toBe(0);
-      expect(typeof res.body.reason).toBe('string');
+      expect(res.status).toBe(410);
+      expect(res.body.code).toBe('VERIFIED_RECEPTIONIST_ROUTE_REQUIRED');
+      expect(axios).toHaveBeenCalledTimes(callCountBefore);
     });
   });
 

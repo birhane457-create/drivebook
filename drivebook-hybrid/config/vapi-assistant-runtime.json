@@ -1,0 +1,92 @@
+{
+  "manifestVersion": 1,
+  "status": "source-of-truth-proposal-not-deployed",
+  "sourceFiles": {
+    "systemPrompt": "drivebook-hybrid/VAPI_SYSTEM_PROMPT.md",
+    "promptBuilder": "drivebook-hybrid/scripts/build-vapi-prompt.js",
+    "serverDispatch": "drivebook-hybrid/server.js",
+    "serverPolicies": "drivebook-hybrid/utils/phone-tool-policy.js",
+    "confirmationOrchestrator": "drivebook-hybrid/services/phone-confirmation-orchestrator.js",
+    "phoneCallbackOrchestrator": "drivebook-hybrid/services/phone-callback-orchestrator.js",
+    "phoneCallbackClient": "drivebook-hybrid/services/core-phone-callback-client.js",
+    "phoneCallbackContract": "drivebook-hybrid/docs/PHONE_CALLBACK_CORE_CONTRACT.md"
+  },
+  "assistantSelection": {
+    "mode": "static-shared-assistant",
+    "assistantIdEnvironmentVariable": "VAPI_ASSISTANT_ID",
+    "missingIdBehavior": "server returns an empty assistant-request response and Vapi uses the phone-number-linked assistant",
+    "providerSpecificAssistantSelection": false
+  },
+  "server": {
+    "vapiAssistantFieldPaths": {
+      "url": "assistant.server.url",
+      "credentialId": "assistant.server.credentialId",
+      "messages": "assistant.serverMessages",
+      "tools": "assistant.model.tools",
+      "keypad": "assistant.keypadInputPlan"
+    },
+    "urlEnvironmentVariable": "DRIVEBOOK_HYBRID_URL",
+    "path": "/",
+    "timeoutSeconds": 20,
+    "webhookSecretEnvironmentVariable": "VAPI_WEBHOOK_SECRET",
+    "webhookSecretHeader": "x-vapi-secret",
+    "vapiCredential": {
+      "requestHeader": "x-vapi-secret",
+      "secretSourceEnvironmentVariable": "VAPI_WEBHOOK_SECRET",
+      "status": "create and configure the Vapi custom credential externally; do not store its ID or secret here"
+    },
+    "assistantServerMessages": ["tool-calls", "conversation-update", "status-update"],
+    "routeHandledEvents": ["assistant-request", "tool-calls", "conversation-update", "status-update"],
+    "assistantRequest": {
+      "trigger": "Vapi may request an assistant for an inbound phone number without a fixed assistantId",
+      "requiredForStaticPhoneNumberAssistant": false,
+      "selectionPolicy": "return VAPI_ASSISTANT_ID when configured; otherwise return an empty response and leave selection to the phone-number-linked assistant"
+    },
+    "toolDefinitionProjection": "Each manifest tool is projected to a Vapi Function tool with type=function and function={name,description,parameters}; this file is a repository contract, not a raw deploy payload.",
+    "toolServerUrlPolicy": "no-function-tool-server-url; inherit the assistant server URL",
+    "urlPrecedence": ["function-tool server URL for tool-calls", "assistant server URL", "phone-number server URL", "organization server URL"]
+  },
+  "keypadInputPlan": {
+    "enabled": true,
+    "timeoutSeconds": 2,
+    "delimiters": ["#"],
+    "triggerResponseEnabled": false
+  },
+  "tools": [
+    { "name": "lookupInstructor", "description": "Load context for the trusted inbound line. Do not provide identity arguments.", "parameters": { "type": "object", "properties": {}, "additionalProperties": false } },
+    { "name": "getInstructorRecommendations", "compatibility": "legacy-provider-scoped-search", "description": "Compatibility search only; results are scoped to the assigned provider and cannot select or switch providers.", "parameters": { "type": "object", "properties": { "location": { "type": "string" }, "vehicleType": { "type": "string", "enum": ["AUTO", "MANUAL"] } }, "required": ["location"], "additionalProperties": false } },
+    { "name": "findInstructors", "compatibility": "legacy-provider-scoped-search", "description": "Compatibility search only; results are scoped to the assigned provider and cannot select or switch providers.", "parameters": { "type": "object", "properties": { "location": { "type": "string" }, "vehicleType": { "type": "string", "enum": ["AUTO", "MANUAL"] } }, "required": ["location"], "additionalProperties": false } },
+    { "name": "searchInstructorsByLocation", "compatibility": "legacy-provider-scoped-search", "description": "Compatibility search only; results are scoped to the assigned provider and cannot select or switch providers.", "parameters": { "type": "object", "properties": { "location": { "type": "string" }, "vehicleType": { "type": "string", "enum": ["AUTO", "MANUAL"] } }, "required": ["location"], "additionalProperties": false } },
+    { "name": "getPackages", "description": "Get current packages and prices for the assigned provider.", "parameters": { "type": "object", "properties": {}, "additionalProperties": false } },
+    { "name": "getAvailableSlots", "description": "Check current availability for the assigned provider for booking, cancellation, or rescheduling.", "parameters": { "type": "object", "properties": { "date": { "type": "string", "format": "date" }, "lessonDurationMinutes": { "type": "integer", "minimum": 30, "maximum": 480 }, "purpose": { "type": "string", "enum": ["book", "cancel", "reschedule"] } }, "required": ["date"], "additionalProperties": false } },
+    { "name": "checkAvailability", "description": "Check current availability for the assigned provider.", "parameters": { "type": "object", "properties": { "date": { "type": "string", "format": "date" }, "lessonDuration": { "type": "number", "exclusiveMinimum": 0 } }, "required": ["date"], "additionalProperties": false } },
+    { "name": "validateLocation", "description": "Validate a proposed pickup location.", "parameters": { "type": "object", "properties": { "pickupLocation": { "type": "string", "minLength": 1 } }, "required": ["pickupLocation"], "additionalProperties": false } },
+    { "name": "checkServiceArea", "description": "Check whether a pickup address is in the assigned provider service area.", "parameters": { "type": "object", "properties": { "address": { "type": "string", "minLength": 1 } }, "required": ["address"], "additionalProperties": false } },
+    { "name": "lookupBookings", "description": "List bookings only after customer verification for the selected purpose. Supply the phone number verified by the customer.", "parameters": { "type": "object", "properties": { "phone": { "type": "string", "minLength": 1 }, "purpose": { "type": "string", "enum": ["cancel", "reschedule"] }, "verificationToken": { "type": "string" } }, "required": ["phone", "purpose", "verificationToken"], "additionalProperties": false } },
+    { "name": "getPublicBooking", "description": "Retrieve a booking only with matching customer verification and purpose.", "parameters": { "type": "object", "properties": { "id": { "type": "string" }, "purpose": { "type": "string", "enum": ["cancel", "reschedule"] }, "verificationToken": { "type": "string" } }, "required": ["id", "purpose", "verificationToken"], "additionalProperties": false } },
+    { "name": "getBookingTimeline", "description": "Retrieve a booking timeline using customer verification or its payment token.", "parameters": { "type": "object", "properties": { "id": { "type": "string" }, "verificationToken": { "type": "string" }, "paymentToken": { "type": "string" } }, "required": ["id"], "additionalProperties": false } },
+    { "name": "getPaymentStatus", "description": "Retrieve payment status for a booking with its payment token.", "parameters": { "type": "object", "properties": { "id": { "type": "string" }, "paymentToken": { "type": "string" } }, "required": ["id", "paymentToken"], "additionalProperties": false } },
+    { "name": "getPaymentSummary", "description": "Retrieve a payment summary for a booking with its payment token.", "parameters": { "type": "object", "properties": { "id": { "type": "string" }, "paymentToken": { "type": "string" } }, "required": ["id", "paymentToken"], "additionalProperties": false } },
+    { "name": "getCancellationPolicy", "description": "Read the cancellation consequence for a verified customer and booking.", "parameters": { "type": "object", "properties": { "id": { "type": "string" }, "verificationToken": { "type": "string" } }, "required": ["id", "verificationToken"], "additionalProperties": false } },
+    { "name": "sendOtp", "description": "Send a customer verification code for cancellation or rescheduling. Supply exactly one contact method.", "parameters": { "type": "object", "properties": { "phone": { "type": "string" }, "email": { "type": "string", "format": "email" }, "purpose": { "type": "string", "enum": ["cancel", "reschedule"] } }, "required": ["purpose"], "additionalProperties": false } },
+    { "name": "confirmOtp", "description": "Confirm a customer verification code for cancellation or rescheduling. Supply exactly one contact method.", "parameters": { "type": "object", "properties": { "verificationId": { "type": "string", "format": "uuid" }, "code": { "type": "string", "pattern": "^[0-9]{6}$" }, "phone": { "type": "string" }, "email": { "type": "string", "format": "email" }, "purpose": { "type": "string", "enum": ["cancel", "reschedule"] } }, "required": ["verificationId", "code", "purpose"], "additionalProperties": false } },
+    { "name": "prepareBookingProposal", "description": "Prepare a booking proposal. Core resolves provider and price; do not send provider/business IDs or a caller-calculated price. Supply the exact requested slot(s) and the trusted business-context timezone; core independently validates availability, timezone and location.", "parameters": { "type": "object", "properties": { "bookingType": { "type": "string", "enum": ["now", "later"] }, "packageType": { "type": "string", "enum": ["PACKAGE_6", "PACKAGE_10", "PACKAGE_15", "CUSTOM"] }, "hours": { "type": "number", "exclusiveMinimum": 0, "maximum": 50 }, "includeTestPackage": { "type": "boolean" }, "registrationType": { "type": "string", "enum": ["myself", "someone-else"] }, "timezone": { "type": "string", "minLength": 1 }, "accountHolderName": { "type": "string" }, "accountHolderEmail": { "type": "string", "format": "email" }, "accountHolderPhone": { "type": "string" }, "learnerName": { "type": "string" }, "learnerPhone": { "type": "string" }, "learnerRelationship": { "type": "string" }, "scheduledBookings": { "type": "array", "minItems": 1, "items": { "type": "object", "properties": { "date": { "type": "string", "format": "date" }, "time": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" }, "duration": { "type": "number", "exclusiveMinimum": 0 }, "pickupLocation": { "type": "string", "minLength": 1 }, "notes": { "type": "string" } }, "required": ["date", "time", "duration"], "additionalProperties": false } }, "verificationToken": { "type": "string" } }, "required": ["bookingType", "packageType", "registrationType", "timezone", "accountHolderName", "accountHolderEmail", "accountHolderPhone", "scheduledBookings"], "additionalProperties": false } },
+    { "name": "prepareCancellationProposal", "description": "Prepare the exact cancellation and consequence for a verified customer; core rechecks ownership and policy.", "parameters": { "type": "object", "properties": { "id": { "type": "string" }, "verificationToken": { "type": "string" } }, "required": ["id", "verificationToken"], "additionalProperties": false } },
+    { "name": "prepareRescheduleProposal", "description": "Prepare an exact replacement slot for a verified customer; core rechecks ownership and availability.", "parameters": { "type": "object", "properties": { "id": { "type": "string" }, "verificationToken": { "type": "string" }, "newDate": { "type": "string", "format": "date" }, "newTime": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" }, "duration": { "type": "number", "exclusiveMinimum": 0 }, "timezone": { "type": "string" } }, "required": ["id", "verificationToken", "newDate", "newTime", "duration", "timezone"], "additionalProperties": false } },
+    { "name": "executeConfirmedProposal", "description": "Request execution of the core's one active unexpired proposal only after accepted direct keypad-1 evidence. No action details or confirmation claims are accepted.", "parameters": { "type": "object", "properties": {}, "additionalProperties": false } },
+    { "name": "submitPhoneCallback", "description": "Submit a callback request only after reading back the exact caller name, callback number, reason and any preferred time, then hearing a clear affirmative agreement. Never call this tool after a decline, silence or ambiguous response. Do not provide provider, business, called-number or call identifiers; the authenticated phone event supplies identity.", "parameters": { "type": "object", "properties": { "callerName": { "type": "string", "minLength": 1, "maxLength": 120 }, "callbackNumber": { "type": "string", "minLength": 8, "maxLength": 24 }, "reason": { "type": "string", "minLength": 1, "maxLength": 600 }, "preferredTime": { "type": "string", "maxLength": 120 }, "callerAgreed": { "type": "boolean", "const": true } }, "required": ["callerName", "callbackNumber", "reason", "callerAgreed"], "additionalProperties": false } }
+  ],
+  "blockedLegacyMutationTools": ["createBooking", "cancelBooking", "rescheduleBooking"],
+  "internalOnlyTools": ["healthCheck"],
+  "deploymentGates": [
+    "Do not deploy the proposal, cancellation, rescheduling, or confirmed-execution tools until the core proposal and confirmation APIs and durable authority exist.",
+    "Do not deploy the phone callback tool until its Core API, durable receipt, authorization, and idempotency contract exist.",
+    "The AI phone callback tool currently targets a proposed Core endpoint; the endpoint, persistence, receipt validation and idempotency must be implemented and reviewed by Core before deployment.",
+    "Do not expose or enable phone lifecycle mutations while their local server paths fail closed."
+  ],
+  "unverifiedExternalAssistantSettings": [
+    "The currently saved Vapi assistant ID and live function schemas are not inspectable from this repository.",
+    "Model, voice, transcriber, recording, and phone-number linkage settings must be reviewed from the actual Vapi configuration before deployment.",
+    "A legacy updater currently sets OpenAI gpt-4o-mini and older serverUrl fields, but it is not evidence of the currently saved assistant configuration."
+  ]
+}

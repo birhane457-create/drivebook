@@ -43,8 +43,7 @@ export class NextRequest {
   }
 
   get nextUrl() {
-    const u = new URL(this.url);
-    return Object.assign(u, { searchParams: u.searchParams });
+    return new URL(this.url);
   }
 }
 

@@ -29,9 +29,9 @@ export type SubscriptionAccess =
  * Check subscription access for an instructor user.
  * Returns full access, read-only access, or no access.
  */
-export async function checkSubscriptionAccess(userId: string): Promise<SubscriptionAccess> {
+export async function checkSubscriptionAccess(userId: string, db: any = prisma): Promise<SubscriptionAccess> {
   try {
-    const instructor = await prisma.provider.findUnique({
+    const instructor = await db.provider.findUnique({
       where: { userId },
       select: {
         subscriptionStatus: true,
@@ -125,12 +125,12 @@ export async function checkSubscriptionAccess(userId: string): Promise<Subscript
  *   const access = await requireActiveSubscription(session!.user!.id)
  *   if (!access.valid) return NextResponse.json({ error: access.message }, { status: 403 })
  */
-export async function requireActiveSubscription(userId: string): Promise<{
+export async function requireActiveSubscription(userId: string, db: any = prisma): Promise<{
   valid: boolean;
   status?: string;
   message?: string;
 }> {
-  const access = await checkSubscriptionAccess(userId);
+  const access = await checkSubscriptionAccess(userId, db);
 
   if (!access.valid) {
     return { valid: false, message: (access as any).message };

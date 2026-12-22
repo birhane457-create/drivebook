@@ -110,7 +110,7 @@ Returns `valid: false` with `error` if checksum fails or ABN is cancelled. Retur
 | PATCH | `/api/bookings/[id]/reschedule` | INSTRUCTOR | Reschedule booking |
 | POST | `/api/bookings/batch` | Session | Create batch bookings (sequential to avoid slot conflicts) |
 | POST | `/api/bookings/combined` | Session | Create combined lesson booking |
-| GET | `/api/bookings/lookup` | Session | Look up booking by phone/reference |
+| GET | `/api/bookings/lookup` | Internal service + customer OTP | Provider-scoped verified lookup; unscoped phone lookup returns 410 |
 | GET/POST | `/api/bookings/mobile` | JWT | Mobile booking management |
 | POST | `/api/bookings/offline` | Session | Create offline/cash booking |
 | POST | `/api/bookings/send-payment-link` | INSTRUCTOR | Email wallet top-up link to client |

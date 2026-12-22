@@ -974,19 +974,27 @@ paths:
 
   /bookings/lookup:
     get:
-      summary: Find bookings by phone number
+      summary: Find a verified customer's bookings for one provider
       description: |
-        Returns all active bookings (PENDING_PAYMENT, CONFIRMED, PENDING) for a phone number.
-        Only returns future bookings. Used by AI for rescheduling or cancellation flows.
-        
-        NOTE: instructor.phone is intentionally omitted from this response.
-        The caller has not yet verified their identity via OTP at this stage.
-        Full booking details (including price and instructor phone) are available
-        via GET /public/bookings/{id} after OTP verification.
+        Internal receptionist contract only. Requires the trusted service API key,
+        one providerId resolved from the assigned telephone line, a purpose of
+        cancel or reschedule, and a matching unexpired customer OTP token in the
+        x-verification-token header. The token must be issued before lookup.
+        Phone-only and unscoped lookup is retired and returns 410.
       operationId: lookupBookings
       tags:
         - Bookings
       parameters:
+        - name: X-API-Key
+          in: header
+          type: string
+          required: true
+          description: Internal voice-service credential
+        - name: x-verification-token
+          in: header
+          type: string
+          required: true
+          description: Purpose-bound OTP verification token
         - name: phone
           in: query
           type: string
@@ -994,9 +1002,20 @@ paths:
           description: Client phone number (e.g., "0400123456")
           pattern: '^\+?[\d\s\-\(\)]{7,15}$'
           x-format: PhoneNumber
+        - name: providerId
+          in: query
+          type: string
+          required: true
+          description: Provider resolved by the trusted receptionist line; never accept a model-supplied value
+        - name: purpose
+          in: query
+          type: string
+          required: true
+          enum: [cancel, reschedule]
+          description: Purpose used when issuing the OTP token
       responses:
         '200':
-          description: Bookings found
+          description: Future active bookings for the verified customer and provider
           schema:
             type: object
             properties:
@@ -1009,7 +1028,7 @@ paths:
                       type: string
                     status:
                       type: string
-                      enum: [PENDING, PENDING_PAYMENT, CONFIRMED]
+                      enum: [PENDING_PAYMENT, CONFIRMED, RESCHEDULED]
                     startTime:
                       type: string
                       format: date-time
@@ -1017,20 +1036,25 @@ paths:
                       type: number
                     pickupLocation:
                       type: string
-                    instructor:
+                    provider:
                       type: object
                       properties:
                         id:
                           type: string
                         name:
                           type: string
-                        # phone omitted — caller not yet OTP-verified
                     expiresAt:
                       type: string
                       format: date-time
                       description: Present only if status is PENDING_PAYMENT
         '400':
-          description: Phone parameter missing
+          description: Missing or ambiguous provider, purpose, or phone scope
+        '401':
+          description: Missing service credential or OTP proof
+        '403':
+          description: OTP proof invalid, expired, purpose-mismatched, or not owned by the supplied phone
+        '410':
+          description: Unscoped phone-only lookup retired
 
   /bookings/{bookingId}/cancellation-policy:
     get:
@@ -1104,7 +1128,7 @@ paths:
         Returns full booking details. Requires an active instructor or admin session.
         Instructors can only retrieve their own bookings. Admins can retrieve any booking.
         
-        AI voice agent: use GET /bookings/lookup?phone= instead (no auth required).
+        AI phone receptionist: use the trusted line-scoped lookup contract with OTP verification. Phone-only lookup is retired.
       operationId: getBooking
       tags:
         - Bookings

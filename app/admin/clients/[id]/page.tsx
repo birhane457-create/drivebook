@@ -237,10 +237,7 @@ export default function AdminClientDetailsPage() {
 
   const handleMarkComplete = async (bookingId: string) => {
     setActionLoading(true);
-    const res = await fetch(`/api/bookings/${bookingId}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'COMPLETED' }),
-    });
+    const res = await fetch(`/api/bookings/${bookingId}/complete`, { method: 'POST' });
     const data = await res.json();
     flash(res.ok, res.ok ? 'Marked as completed' : data.error);
     if (res.ok) setTimeout(fetchClient, 500);
@@ -253,11 +250,24 @@ export default function AdminClientDetailsPage() {
     const newStart = new Date(`${rescheduleDate}T${rescheduleTime}`);
     const durMs = new Date(b.endTime).getTime() - new Date(b.startTime).getTime();
     const newEnd = new Date(newStart.getTime() + durMs);
-    const res = await fetch(`/api/bookings/${b.id}`, {
+    const submit = (confirmedPenaltyWaiver = false) => fetch(`/api/bookings/${b.id}`, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ startTime: newStart.toISOString(), endTime: newEnd.toISOString() }),
+      body: JSON.stringify({
+        startTime: newStart.toISOString(),
+        endTime: newEnd.toISOString(),
+        ...(confirmedPenaltyWaiver ? { confirmedPenaltyWaiver: true } : {}),
+      }),
     });
-    const data = await res.json();
+    let res = await submit();
+    let data = await res.json();
+    if (res.ok && data.requiresConfirmation) {
+      if (!window.confirm(data.warning || 'This reschedule affects the booking cancellation policy. Continue?')) {
+        setActionLoading(false);
+        return;
+      }
+      res = await submit(true);
+      data = await res.json();
+    }
     flash(res.ok, res.ok ? 'Booking rescheduled' : data.error);
     if (res.ok) { setRescheduleId(null); setRescheduleDate(''); setRescheduleTime(''); setTimeout(fetchClient, 500); }
     setActionLoading(false);

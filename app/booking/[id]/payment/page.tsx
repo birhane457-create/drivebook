@@ -162,7 +162,6 @@ export default function PaymentPage() {
   const [clientSecret, setClientSecret] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [pageError, setPageError] = useState<'EXPIRED' | 'CANCELLED' | 'ALREADY_PAID' | 'ERROR' | null>(null)
-  const [cancelling, setCancelling] = useState(false)
   const [slotExpiredLive, setSlotExpiredLive] = useState(false)
   // C-09 fix: inline confirm replaces window.confirm() — blocked on mobile WebViews
   const [cancelConfirming, setCancelConfirming] = useState(false)
@@ -219,17 +218,7 @@ export default function PaymentPage() {
 
   const executeCancel = useCallback(async () => {
     setCancelConfirming(false)
-    setCancelling(true)
-    try {
-      await fetch(`/api/public/bookings/${bookingId}/cancel`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: 'Client cancelled before payment' }),
-      })
-      router.push('/')
-    } catch {
-      setCancelling(false)
-    }
+    router.push(`/cancel-booking/${bookingId}`)
   }, [bookingId, router])
 
   // ── Slot expired live (countdown hit zero) ────────────────────────────────
@@ -468,7 +457,7 @@ export default function PaymentPage() {
             // Inline confirm panel — replaces window.confirm() (C-09)
             <div className="bg-red-50 border border-red-200 rounded-xl px-4 py-4 text-sm text-left">
               <p className="font-semibold text-red-800 mb-1">Cancel this booking?</p>
-              <p className="text-red-700 text-xs mb-3">Your slot will be released and you'll need to book again.</p>
+              <p className="text-red-700 text-xs mb-3">We’ll verify the booking owner and show the cancellation policy before the booking can be cancelled.</p>
               <div className="flex gap-2">
                 <button
                   onClick={() => setCancelConfirming(false)}
@@ -478,10 +467,9 @@ export default function PaymentPage() {
                 </button>
                 <button
                   onClick={executeCancel}
-                  disabled={cancelling}
                   className="flex-1 py-2 rounded-lg bg-destructive text-foreground text-xs font-semibold hover:bg-destructive/90 transition-colors disabled:opacity-50"
                 >
-                  {cancelling ? 'Cancelling...' : 'Yes, cancel'}
+                  Continue to verification
                 </button>
               </div>
             </div>
@@ -490,10 +478,9 @@ export default function PaymentPage() {
               <p className="text-xs text-muted-foreground mb-1">Need to make changes?</p>
               <button
                 onClick={handleCancel}
-                disabled={cancelling}
                 className="text-xs text-muted-foreground/60 hover:text-red-600 underline transition-colors disabled:opacity-50"
               >
-                {cancelling ? 'Cancelling...' : 'Cancel this booking'}
+                Cancel this booking
               </button>
               <p className="text-xs text-muted-foreground mt-1">
                 Your slot will be released — you can book again any time.

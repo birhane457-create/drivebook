@@ -1,5 +1,8 @@
 ﻿import { defineConfig } from 'vitest/config'
 import path from 'path'
+import { getValidatedTestDatabaseUrl } from './lib/test-database-url'
+
+const testDatabaseUrl = getValidatedTestDatabaseUrl(process.env.TEST_DATABASE_URL)
 
 export default defineConfig({
   test: {
@@ -21,25 +24,10 @@ export default defineConfig({
     ],
     exclude: ['node_modules', 'dist', '.next'],
     env: {
-      // Guard: POSITIVELY require an isolated test database.
-      // TEST_DATABASE_URL must be localhost/127.0.0.1 (any port) or the
-      // designated Japan test project. Anything else — including any Supabase
-      // pooler host, any *.neon.tech host, or any other remote — is rejected.
-      // This is allow-list, not deny-list: an unknown production hostname
-      // cannot slip through.
-      DATABASE_URL: (() => {
-        const url = process.env.TEST_DATABASE_URL || 'postgresql://postgres:testpass@localhost:5433/drivebook_test'
-        const isLocal = /@(localhost|127\.0\.0\.1)[/:]/.test(url)
-        const isJapanTest = url.includes('zzntmozvppyzeaqautpi')  // designated test project
-        if (!isLocal && !isJapanTest) {
-          throw new Error(
-            `TEST_DATABASE_URL must point at an isolated test database.\n` +
-            `Allowed: localhost/127.0.0.1 (any port) or the Japan test project (zzntmozvppyzeaqautpi).\n` +
-            `Refusing to run against: ${url.replace(/:[^:@/]+@/, ':***@')}`
-          )
-        }
-        return url
-      })(),
+      // Require an explicitly supplied local disposable database; do not
+      // inherit DATABASE_URL or fall back to a shared database.
+      DATABASE_URL: testDatabaseUrl,
+      DIRECT_URL: testDatabaseUrl,
     },
     // Explicitly transform test files so Next.js instrumentation hooks
     // cannot intercept them and strip the Vitest test context.

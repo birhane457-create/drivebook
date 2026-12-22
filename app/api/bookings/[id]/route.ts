@@ -3,26 +3,30 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { googleCalendarService } from '@/lib/services/googleCalendar'
-import { logBookingAction, AuditAction, ActorRole } from '@/lib/services/auditLogger'
-import { writeAuditLog } from '@/lib/services/audit'
 import { emailService } from '@/lib/services/email'
 import { getProviderBookingsSender } from '@/lib/email/senders'
 import { DEFAULT_TIMEZONE, resolveTimezone, timezoneFromState } from '@/lib/utils/timezone'
 import { bookingActionRateLimit, checkRateLimit, getRateLimitIdentifier } from '@/lib/ratelimit'
 import { z } from 'zod'
+import { assertSessionBookingMutationAccess } from '@/lib/booking/session-booking-authorization'
 
 
 export const dynamic = 'force-dynamic';
 const updateSchema = z.object({
-  status: z.enum(['PENDING', 'CONFIRMED', 'COMPLETED', 'CANCELLED']).optional(),
   notes: z.string().max(2000, 'Notes cannot exceed 2000 characters').optional(),
-  startTime: z.string().optional(),
-  endTime: z.string().optional(),
+  startTime: z.string().datetime().optional(),
+  endTime: z.string().datetime().optional(),
   pickupAddress: z.string().max(500).optional(),
   dropoffAddress: z.string().max(500).optional(),
-  // price is NOT accepted from the client — it's recomputed server-side
-  // from duration changes to prevent price manipulation
-})
+  confirmedPenaltyWaiver: z.boolean().optional(),
+}).strict().refine((data) => Boolean(
+  data.notes !== undefined || data.startTime !== undefined || data.endTime !== undefined ||
+  data.pickupAddress !== undefined || data.dropoffAddress !== undefined
+), { message: 'At least one editable booking field is required' }).refine((data) =>
+  (data.startTime === undefined) === (data.endTime === undefined),
+{ message: 'startTime and endTime must be supplied together' }).refine((data) =>
+  data.confirmedPenaltyWaiver === undefined || data.startTime !== undefined,
+{ message: 'confirmedPenaltyWaiver is only valid when rescheduling' })
 
 export async function PATCH(
   req: NextRequest,
@@ -30,270 +34,162 @@ export async function PATCH(
 ) {
   try {
     const session = await getServerSession(authOptions)
-    
-    if (!session?.user) {
+    const userId = session?.user?.id
+    const role = session?.user?.role
+    const isAdmin = role === 'ADMIN' || role === 'SUPER_ADMIN'
+    const isProvider = role === 'provider' && Boolean(session?.user?.providerId)
+
+    if (!userId) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+    if (!isAdmin && !isProvider) {
+      return NextResponse.json({ error: 'Unauthorized - must be an admin or provider' }, { status: 403 })
     }
 
     const body = await req.json()
     const data = updateSchema.parse(body)
 
     // Rate limiting — prevent automated booking manipulation
-    const rlId = getRateLimitIdentifier(session!.user!.id, req.headers.get('x-forwarded-for'), 'booking-edit')
+    const rlId = getRateLimitIdentifier(userId, req.headers.get('x-forwarded-for'), 'booking-edit')
     const rl = await checkRateLimit(bookingActionRateLimit, rlId)
     if (!rl.success) {
       return NextResponse.json({ error: rl.error }, { status: 429, headers: rl.headers })
     }
 
-    // Check if user is admin or instructor
-    const isAdmin = session!.user!.role === 'ADMIN' || session!.user!.role === 'SUPER_ADMIN'
-    const providerId = session!.user!.providerId
-
-    // Only admins and instructors can edit bookings
-    if (!isAdmin && !providerId) {
-      return NextResponse.json({ error: 'Unauthorized - must be admin or instructor' }, { status: 403 })
-    }
-
-    // Verify booking exists and user has permission
-    const bookingWhere: any = { id: params.id }
-    if (!isAdmin) {
-      // Non-admins (instructors) can only edit their own bookings
-      bookingWhere.providerId = providerId
-    }
-
+    const expectedProviderId = session?.user?.providerId ?? null
     const booking = await prisma.booking.findFirst({
-      where: bookingWhere,
-      include: { customer: true, provider: true }
+      where: { id: params.id, ...(isAdmin ? {} : { providerId: expectedProviderId as string }) },
+      include: { customer: true, provider: true },
     }) as any
 
     if (!booking) {
       return NextResponse.json({ error: 'Booking not found or access denied' }, { status: 404 })
     }
-
-    const bookingTimezone = booking.provider
-      ? booking.provider.timezone
-        ? resolveTimezone(booking.provider.timezone)
-        : timezoneFromState(booking.provider.state)
-      : DEFAULT_TIMEZONE
-
-    // FIXED: Prevent editing completed or cancelled bookings
-    if (booking.status === 'COMPLETED') {
-      return NextResponse.json(
-        { error: 'Cannot edit completed bookings' },
-        { status: 403 }
-      )
-    }
-
-    // Issue 9 fix: reject soft-deleted bookings
     if ((booking as any).deletedAt) {
-      return NextResponse.json(
-        { error: 'Booking not found or access denied' },
-        { status: 404 }
-      )
+      return NextResponse.json({ error: 'Booking not found or access denied' }, { status: 404 })
     }
 
-    if (booking.status === 'CANCELLED' && data.status !== 'CONFIRMED') {
-      return NextResponse.json(
-        { error: 'Cannot edit cancelled bookings except to reconfirm' },
-        { status: 403 }
-      )
-    }
-
-    // Issue 7 fix: block invalid state transitions
-    // PENDING_PAYMENT → COMPLETED skips payment — must go through CONFIRMED first
-    if (booking.status === 'PENDING_PAYMENT' && data.status === 'COMPLETED') {
-      return NextResponse.json(
-        { error: 'Cannot mark a PENDING_PAYMENT booking as COMPLETED. Payment must be confirmed first.' },
-        { status: 422 }
-      )
-    }
-    // CANCELLED → CONFIRMED requires admin — instructors cannot reactivate cancelled bookings
-    if (booking.status === 'CANCELLED' && data.status === 'CONFIRMED' && !isAdmin) {
-      return NextResponse.json(
-        { error: 'Only admins can reinstate a cancelled booking.' },
-        { status: 403 }
-      )
-    }
-
-    // Track changes for audit log
-    const changes: Record<string, any> = {};
-    if (data.status && data.status !== booking.status) changes.status = { from: booking.status, to: data.status };
-    if (data.startTime) changes.startTime = { from: booking.startTime, to: new Date(data.startTime) };
-    if (data.endTime) changes.endTime = { from: booking.endTime, to: new Date(data.endTime) };
-
-    const newStart = data.startTime ? new Date(data.startTime) : null
-    const newEnd   = data.endTime   ? new Date(data.endTime)   : null
-
-    if (data.startTime && isNaN(new Date(data.startTime).getTime())) {
-      return NextResponse.json({ error: 'Invalid startTime' }, { status: 400 })
-    }
-    if (data.endTime && isNaN(new Date(data.endTime).getTime())) {
-      return NextResponse.json({ error: 'Invalid endTime' }, { status: 400 })
-    }
-
-    const effectiveStart = newStart ?? (booking.startTime as Date)
-    const effectiveEnd = newEnd ?? (booking.endTime as Date)
-    if (effectiveEnd <= effectiveStart) {
-      return NextResponse.json({ error: 'End time must be after start time' }, { status: 400 })
-    }
-
-    // Compute new price server-side from duration — never trust client-supplied price
-    const lockedRate = (booking as any).lockedHourlyRate ?? booking.provider?.hourlyRate ?? 60
-    const newDurationHours = (effectiveEnd.getTime() - effectiveStart.getTime()) / 3_600_000
-    const newPrice = parseFloat((lockedRate * newDurationHours).toFixed(2))
-    const priceChanged = Math.abs(newPrice - booking.price) > 0.01
-    if (priceChanged) changes.price = { from: booking.price, to: newPrice }
-
-    const updated = await prisma.$transaction(async (tx) => {
-      // ── Slot conflict check when time is being changed ──────────────────────
-      if (newStart || newEnd) {
-        const slotConflict = await tx.booking.findFirst({
-          where: {
-            providerId: booking.providerId,
-            id: { not: params.id },
-            status: { in: ['PENDING', 'PENDING_PAYMENT', 'CONFIRMED'] },
-            OR: [
-              { AND: [{ startTime: { gte: effectiveStart } }, { startTime: { lt: effectiveEnd } }] },
-              { AND: [{ endTime:   { gt: effectiveStart } }, { endTime:   { lte: effectiveEnd } }] },
-              { AND: [{ startTime: { lte: effectiveStart } }, { endTime:  { gte: effectiveEnd } }] },
-            ],
-          },
-          select: { id: true },
-        })
-        if (slotConflict) throw new Error('SLOT_CONFLICT')
+    const isReschedule = data.startTime !== undefined
+    let updated: any
+    if (isReschedule) {
+      const newStart = new Date(data.startTime!)
+      const newEnd = new Date(data.endTime!)
+      const durationMinutes = Math.round((newEnd.getTime() - newStart.getTime()) / 60000)
+      if (durationMinutes <= 0) {
+        return NextResponse.json({ error: 'End time must be after start time' }, { status: 400 })
       }
 
-      // Update booking — price always derived server-side
-      const updatedBooking = await tx.booking.update({
-        where: { id: params.id },
-        data: {
-          status:         data.status  ?? undefined,
-          notes:          data.notes   ?? undefined,
-          pickupAddress:  data.pickupAddress  ?? undefined,
-          dropoffAddress: data.dropoffAddress ?? undefined,
-          startTime: newStart ?? undefined,
-          endTime:   newEnd   ?? undefined,
-          ...(priceChanged ? {
-            price: newPrice,
-            duration: newDurationHours * 60,
-          } : {}),
-        },
-        include: { customer: true, provider: true }
+      const { validateBookingSubmission } = await import('@/lib/booking/validateBookingSubmission')
+      const validation = await validateBookingSubmission({
+        providerId: booking.providerId,
+        profile: isAdmin ? 'ADMIN' : 'PROVIDER',
+        slots: [{ startUtc: newStart, durationMinutes }],
+        pickupAddress: data.pickupAddress ?? booking.pickupAddress,
       })
+      if (!validation.ok) {
+        return NextResponse.json({ error: validation.failure.message, code: validation.failure.code }, { status: 400 })
+      }
 
-      // ── Wallet adjustment if price changed ────────────────────────────────
-      if (priceChanged && booking.customer?.userId) {
-        const priceDifference = newPrice - booking.price
+      const { rescheduleBooking } = await import('@/lib/services/booking-service')
+      const result = await rescheduleBooking(
+        params.id,
+        {
+          newStartTime: newStart,
+          newEndTime: newEnd,
+          confirmedPenaltyWaiver: data.confirmedPenaltyWaiver,
+          pickupAddress: data.pickupAddress,
+          dropoffAddress: data.dropoffAddress,
+          notes: data.notes,
+        },
+        userId,
+        isAdmin ? 'ADMIN' : 'provider',
+        (tx, currentBooking) => assertSessionBookingMutationAccess(tx, currentBooking, {
+          userId,
+          mode: isAdmin ? 'administrator' : 'provider',
+          expectedProviderId,
+        }),
+      )
 
-        const wallet = await tx.clientWallet.findUnique({
-          where: { userId: booking.customer.userId }
-        })
-
-        if (wallet) {
-          if (priceDifference > 0) {
-            // Duration increased — deduct the difference
-            const now = new Date()
-            const creditAgg = await tx.walletTransaction.aggregate({
-              where: { walletId: wallet.id, status: 'CONFIRMED', type: 'CREDIT',
-                OR: [{ expiresAt: null }, { expiresAt: { gte: now } }] },
-              _sum: { amount: true },
-            })
-            const debitAgg = await tx.walletTransaction.aggregate({
-              where: { walletId: wallet.id, status: 'CONFIRMED', type: 'DEBIT' },
-              _sum: { amount: true },
-            })
-            const txBalance = Number(creditAgg._sum.amount ?? 0) - Number(debitAgg._sum.amount ?? 0)
-            if (txBalance < priceDifference) {
-              throw new Error(`INSUFFICIENT_BALANCE:${priceDifference.toFixed(2)}`)
-            }
-            await tx.walletTransaction.create({
-              data: {
-                walletId: wallet.id,
-                type: 'DEBIT',
-                amount: priceDifference,
-                description: `Duration increase for booking on ${booking.startTime ? new Date(booking.startTime).toLocaleDateString('en-AU', { timeZone: bookingTimezone }) : 'N/A'}`,
-                status: 'CONFIRMED',
-              }
-            })
-            await tx.clientWallet.update({
-              where: { id: wallet.id },
-              data: { balance: { decrement: priceDifference } },
-            })
-          } else {
-            // Duration reduced — refund the difference
-            const refundAmount = Math.abs(priceDifference)
-            await tx.walletTransaction.create({
-              data: {
-                walletId: wallet.id,
-                type: 'CREDIT',
-                amount: refundAmount,
-                description: `Duration reduction for booking on ${booking.startTime ? new Date(booking.startTime).toLocaleDateString('en-AU', { timeZone: bookingTimezone }) : 'N/A'}`,
-                status: 'CONFIRMED',
-              }
-            })
-            await tx.clientWallet.update({
-              where: { id: wallet.id },
-              data: { balance: { increment: refundAmount } },
-            })
-          }
-
-          // Update transaction record to match new price
-          const existingTransaction = await (tx as any).transaction.findFirst({
-            where: { bookingId: params.id }
-          })
-          if (existingTransaction) {
-            const platformFee = newPrice * (booking.commissionRate || 0.15)
-            const providerPayout = newPrice - platformFee
-            await (tx as any).transaction.update({
-              where: { id: existingTransaction.id },
-              data: { amount: newPrice, platformFee, providerPayout }
-            })
-          }
-        } else {
-          console.warn(`[PATCH booking] Wallet adjustment skipped: no wallet for userId=${booking.customer.userId}`)
-          await tx.auditLog.create({
-            data: {
-              action: 'WALLET_REFUND_SKIPPED',
-              actorId: session!.user.id!,
-              actorRole: 'provider',
-              targetType: 'BOOKING',
-              targetId: params.id,
-              success: false,
-              metadata: { reason: 'Wallet not found', priceDifference, clientUserId: booking.customer.userId },
-            },
-          }).catch(() => {})
+      if ('requiresConfirmation' in result) {
+        return NextResponse.json(result, { status: 200 })
+      }
+      updated = result
+    } else {
+      updated = await prisma.$transaction(async (tx) => {
+        const currentBooking = await tx.booking.findUnique({
+          where: { id: params.id },
+          include: { customer: true, provider: true },
+        }) as any
+        if (!currentBooking || currentBooking.deletedAt) {
+          throw Object.assign(new Error('Booking not found or access denied'), { code: 'BOOKING_NOT_FOUND' })
         }
-      }
 
-      // AUDIT-01/02 fix (Tier 2): audit written atomically with booking update + wallet adjustment.
-      await tx.auditLog.create({
-        data: {
-          action:     'BOOKING_UPDATED',
-          actorId:    session!.user.id!,
-          actorRole:  isAdmin ? 'ADMIN' : 'provider',
-          targetType: 'BOOKING',
-          targetId:   params.id,
-          ipAddress:  req.headers.get('x-forwarded-for') ?? null,
-          userAgent:  req.headers.get('user-agent') ?? null,
-          metadata:   { changes },
-          success:    true,
-        },
-      })
+        await assertSessionBookingMutationAccess(tx, currentBooking, {
+          userId,
+          mode: isAdmin ? 'administrator' : 'provider',
+          expectedProviderId,
+        })
+        if (currentBooking.status === 'COMPLETED' || currentBooking.status === 'CANCELLED') {
+          throw Object.assign(new Error(`Cannot edit ${currentBooking.status.toLowerCase()} bookings`), { code: 'BOOKING_STATE_LOCKED' })
+        }
 
-      return updatedBooking
-    })
+        const changes: Record<string, unknown> = {}
+        for (const field of ['notes', 'pickupAddress', 'dropoffAddress'] as const) {
+          const value = data[field]
+          if (value !== undefined && value !== currentBooking[field]) {
+            changes[field] = { from: currentBooking[field], to: value }
+          }
+        }
+        if (Object.keys(changes).length === 0) return currentBooking
+
+        const mutation = await tx.booking.updateMany({
+          where: {
+            id: params.id,
+            providerId: currentBooking.providerId,
+            status: currentBooking.status,
+            updatedAt: currentBooking.updatedAt,
+            deletedAt: null,
+          },
+          data: { ...Object.fromEntries(Object.entries(data).filter(([key]) =>
+            key === 'notes' || key === 'pickupAddress' || key === 'dropoffAddress'
+          )), updatedAt: new Date() },
+        })
+        if (mutation.count !== 1) {
+          throw Object.assign(new Error('Booking changed during this update. Reload and try again.'), { code: 'CONCURRENT_BOOKING_UPDATE' })
+        }
+
+        const result = await tx.booking.findUnique({
+          where: { id: params.id },
+          include: { customer: true, provider: true },
+        })
+        await tx.auditLog.create({
+          data: {
+            action: 'BOOKING_UPDATED',
+            actorId: userId,
+            actorRole: isAdmin ? 'ADMIN' : 'provider',
+            targetType: 'BOOKING',
+            targetId: params.id,
+            ipAddress: req.headers.get('x-forwarded-for') ?? null,
+            userAgent: req.headers.get('user-agent') ?? null,
+            metadata: { changes } as any,
+            success: true,
+          },
+        })
+        return result
+      }, { isolationLevel: 'Serializable', maxWait: 5000, timeout: 10000 })
+    }
 
     // Update Google Calendar event if exists and calendar is connected
-    if ((updated as any).googleCalendarEventId && (updated as any).provider?.syncGoogleCalendar) {
+    if (updated?.googleCalendarEventId && updated?.provider?.syncGoogleCalendar) {
       try {
         await googleCalendarService.updateCalendarEvent(
           updated.providerId,
-          (updated as any).googleCalendarEventId,
+          updated.googleCalendarEventId,
           {
             startTime: updated.startTime as Date,
             endTime: updated.endTime as Date,
-            customerName: (updated as any).customer?.name || '',
-            customerPhone: (updated as any).customer?.phone || '',
+            customerName: updated.customer?.name || '',
+            customerPhone: updated.customer?.phone || '',
             pickupAddress: updated.pickupAddress || undefined,
             notes: updated.notes || undefined
           }
@@ -308,12 +204,18 @@ export async function PATCH(
     if (error instanceof z.ZodError) {
       return NextResponse.json({ error: error.errors }, { status: 400 })
     }
-    if ((error as Error).message === 'SLOT_CONFLICT') {
-      return NextResponse.json({ error: 'The new time slot conflicts with an existing booking.' }, { status: 409 })
+    const code = (error as any)?.code
+    if (code === 'UNAUTHORIZED') return NextResponse.json({ error: (error as Error).message }, { status: 403 })
+    if (code === 'BOOKING_NOT_FOUND') return NextResponse.json({ error: (error as Error).message }, { status: 404 })
+    if (code === 'BOOKING_STATE_LOCKED') return NextResponse.json({ error: (error as Error).message }, { status: 403 })
+    if (code === 'CONCURRENT_BOOKING_UPDATE' || code === 'CONCURRENT_RESCHEDULE' || code === 'SLOT_CONFLICT') {
+      return NextResponse.json({ error: (error as Error).message, code }, { status: 409 })
     }
-    if ((error as Error).message?.startsWith('INSUFFICIENT_BALANCE:')) {
-      const needed = (error as Error).message.split(':')[1]
-      return NextResponse.json({ error: `Insufficient wallet balance. Need $${needed} more for the price increase.` }, { status: 422 })
+    if (code === 'INSUFFICIENT_BALANCE' || code === 'STRIPE_PAID_PRICE_CHANGE') {
+      return NextResponse.json({ error: (error as Error).message, code }, { status: 422 })
+    }
+    if (code === 'ALREADY_COMPLETED' || code === 'ALREADY_CANCELLED' || code === 'PACKAGE_DURATION_LOCKED' || code === 'INVALID_DURATION') {
+      return NextResponse.json({ error: (error as Error).message, code }, { status: 400 })
     }
     console.error('Update booking error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

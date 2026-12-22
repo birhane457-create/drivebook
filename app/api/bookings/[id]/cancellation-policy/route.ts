@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
+import { authorizeFinalReceptionistProvider } from '@/lib/voice/final-receptionist-authorization'
 
 /**
  * GET /api/bookings/:id/cancellation-policy
@@ -28,18 +29,13 @@ export async function GET(
   try {
     const bookingId = params.id
 
-    // Auth: voice service key or authenticated session
-    // Accepts either:
-    //   x-api-key: VOICE_SERVICE_API_KEY  (Railway → Vercel internal key)
-    //   x-vapi-secret: VAPI_WEBHOOK_SECRET (direct Vapi tool call, forwarded by proxy)
+    // Internal service authentication is distinct from Vapi webhook auth.
     const apiKey = req.headers.get('x-api-key')
-    const vapiSecret = req.headers.get('x-vapi-secret')
-    const isVoiceService =
-      (apiKey && apiKey === process.env.VOICE_SERVICE_API_KEY) ||
-      (vapiSecret && vapiSecret === process.env.VAPI_WEBHOOK_SECRET)
+    const isVoiceService = !!apiKey && apiKey === process.env.VOICE_SERVICE_API_KEY
 
+    let session: any = null
     if (!isVoiceService) {
-      const session = await getServerSession(authOptions)
+      session = await getServerSession(authOptions)
       if (!session?.user) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
       }
@@ -49,6 +45,7 @@ export async function GET(
       where: { id: bookingId },
       select: {
         id: true,
+        providerId: true,
         status: true,
         startTime: true,
         isPaid: true,
@@ -66,6 +63,19 @@ export async function GET(
 
     if (!booking) {
       return NextResponse.json({ error: 'Booking not found' }, { status: 404 })
+    }
+
+    if (isVoiceService) {
+      const authorization = await authorizeFinalReceptionistProvider(req, booking, 'cancel')
+      if (!authorization.ok) {
+        return NextResponse.json({ error: authorization.error }, { status: authorization.status })
+      }
+    } else {
+      const role = String(session?.user?.role ?? '').toUpperCase()
+      const sessionProviderId = (session?.user as any)?.providerId
+      if (!['ADMIN', 'SUPER_ADMIN'].includes(role) && sessionProviderId !== booking.providerId) {
+        return NextResponse.json({ error: 'Booking not found' }, { status: 404 })
+      }
     }
 
     // Already cancelled or deleted

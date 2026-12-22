@@ -38,6 +38,8 @@ export type AlertType =
 
 export type AlertSeverity = 'CRITICAL' | 'WARNING' | 'HIGH' | 'LOW';
 
+export const ALERT_WEBHOOK_TIMEOUT_MS = 5_000;
+
 export interface AlertPayload {
   type: AlertType;
   severity: AlertSeverity;
@@ -107,15 +109,29 @@ async function sendWebhook(payload: AlertPayload): Promise<void> {
   const icon = payload.severity === 'CRITICAL' ? '🚨' : '⚠️';
   const text = `${icon} *[${payload.severity}] DriveBook: ${payload.type.replace(/_/g, ' ')}*\n${payload.message}${payload.entityId ? `\nEntity: \`${payload.entityId}\`` : ''}`;
 
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, ALERT_WEBHOOK_TIMEOUT_MS);
+
   try {
-    await fetch(webhookUrl, {
+    const response = await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text }),
+      signal: controller.signal,
     });
+    if (!response.ok) throw new Error(`Alert webhook returned HTTP ${response.status}`);
   } catch (err) {
-    console.error('[ALERT WEBHOOK FAILED]', err);
-    // Never throw — webhook failure must not block core flows
+    const failure = timedOut
+      ? new Error(`Alert webhook timed out after ${ALERT_WEBHOOK_TIMEOUT_MS}ms`)
+      : err;
+    console.error('[ALERT WEBHOOK FAILED]', failure);
+    throw failure;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 

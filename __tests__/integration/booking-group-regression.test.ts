@@ -3,13 +3,13 @@
  *
  * SCOPE: HTTP route-level tests via Supertest against a running Next.js server.
  * Tests call the actual /api/public/bookings/bulk endpoint with signed requests.
- * Stripe is mocked at the network level (nock or msw) in the test environment.
+ * Stripe Checkout is replaced by the in-process test client in the app server.
  *
  * PRE-CONDITIONS:
  *   - Next.js running on TEST_SERVER_URL (default localhost:3001)
  *   - TEST_DATABASE_URL pointing to isolated test PostgreSQL (NOT Sydney production)
  *   - Database has prisma migrations applied (prisma migrate deploy)
- *   - STRIPE_SECRET_KEY set to Stripe test key (sk_test_...)
+ *   - App server started with DRIVEBOOK_HTTP_TEST_MODE=1 and DRIVEBOOK_TEST_STRIPE_MOCK=1
  *
  * ACCEPTANCE CRITERIA:
  *   PH5-SCH-30 (Book Now idempotency):
@@ -34,8 +34,7 @@
  *   TEST_DATABASE_URL=postgresql://postgres:testpass@localhost:5433/drivebook_test \
  *   npx vitest run __tests__/integration/booking-group-regression.test.ts
  *
- * NOTE: Stripe is called in the Book Later path. In test, use STRIPE_SECRET_KEY=sk_test_...
- * and mock the Checkout Session creation to return a deterministic session ID.
+ * NOTE: The route's test client returns deterministic sessions and makes no network calls.
  */
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
@@ -43,14 +42,35 @@ import request from 'supertest'
 import { PrismaClient } from '@prisma/client'
 
 const TEST_SERVER_URL = process.env.TEST_SERVER_URL || 'http://localhost:3001'
-const prisma = new PrismaClient()
+const testDatabaseUrl = process.env.TEST_DATABASE_URL || ''
+const databaseUrl = process.env.DATABASE_URL || ''
+const isLoopback = (host: string) => ['localhost', '127.0.0.1', '::1'].includes(host.replace(/^\[|\]$/g, ''))
 
-// Safety guard: refuse to run against Sydney production
-// Japan (zzntmozvppyzeaqautpi) is the designated test project — allowed
-const url = process.env.DATABASE_URL || process.env.TEST_DATABASE_URL || ''
-if (['jflrqxigfiiqednfacuf'].some(h => url.includes(h))) {
-  throw new Error('TEST_DATABASE_URL points at Sydney production — refusing to run')
+if (!testDatabaseUrl || !databaseUrl) {
+  throw new Error('DATABASE_URL and TEST_DATABASE_URL must both target the isolated local test database')
 }
+const parsedTestDatabaseUrl = new URL(testDatabaseUrl)
+const parsedDatabaseUrl = new URL(databaseUrl)
+if (
+  !isLoopback(parsedTestDatabaseUrl.hostname) ||
+  !isLoopback(parsedDatabaseUrl.hostname) ||
+  parsedTestDatabaseUrl.host !== parsedDatabaseUrl.host ||
+  parsedTestDatabaseUrl.pathname !== parsedDatabaseUrl.pathname ||
+  !parsedTestDatabaseUrl.pathname.includes('drivebook_test')
+) {
+  throw new Error('Bulk-booking HTTP tests refuse non-local or mismatched database URLs')
+}
+
+const parsedServerUrl = new URL(TEST_SERVER_URL)
+if (!isLoopback(parsedServerUrl.hostname)) {
+  throw new Error('Bulk-booking HTTP tests only allow a loopback TEST_SERVER_URL')
+}
+
+if (process.env.DRIVEBOOK_HTTP_TEST_MODE !== '1' || process.env.DRIVEBOOK_TEST_STRIPE_MOCK !== '1') {
+  throw new Error('Set DRIVEBOOK_HTTP_TEST_MODE=1 and DRIVEBOOK_TEST_STRIPE_MOCK=1 to enable fail-closed local Stripe mocking')
+}
+
+const prisma = new PrismaClient()
 
 const TEST_PREFIX = `sch_reg_${Date.now()}`
 const dateOffset = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
@@ -121,6 +141,11 @@ async function cleanupBookings() {
 
 // ── Setup ──────────────────────────────────────────────────────────────────────
 beforeAll(async () => {
+  const probe = await request(TEST_SERVER_URL).get('/api/public/bookings/bulk')
+  if (probe.status !== 200 || probe.body?.stripeCheckoutMock !== true) {
+    throw new Error('The local app does not confirm its Stripe mock guard; refusing to send booking requests')
+  }
+
   // Create a minimal test provider (must exist in test DB for bookings to work)
   testProviderPhone = `04${Math.floor(10000000 + Math.random() * 89999999)}`
 
@@ -150,6 +175,11 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
+  if (!testProviderId) {
+    await prisma.$disconnect()
+    return
+  }
+
   await cleanupBookings()
   await prisma.slotReservation.deleteMany({
     where: { providerId: testProviderId },
@@ -236,20 +266,7 @@ describe('PH5-SCH-30: Book Now idempotency', () => {
 // PH5-SCH-36: Book Later idempotency
 // ══════════════════════════════════════════════════════════════════════════════
 describe('PH5-SCH-36: Book Later idempotency', () => {
-  // Book Later calls stripe.checkout.sessions.create() — requires a real Stripe test key.
-  // Skip gracefully if STRIPE_SECRET_KEY is absent or not a test key.
-  function requireStripeTestKey() {
-    const key = process.env.STRIPE_SECRET_KEY
-    if (!key || !key.startsWith('sk_test_')) {
-      console.log('SKIP: STRIPE_SECRET_KEY not set or not a test key')
-      return false
-    }
-    return true
-  }
-
-  it('R3: concurrent requests with same key return the same Stripe session URL', async () => {
-    if (!requireStripeTestKey()) return
-
+  it('R3: concurrent duplicate preserves the ownership gate and replays after completion', async () => {
     const idemKey = `${TEST_PREFIX}_R3`
     await cleanupByIdemKey(idemKey)
 
@@ -258,24 +275,47 @@ describe('PH5-SCH-36: Book Later idempotency', () => {
       sendBooking(bookLaterRequest(idemKey), idemKey),
     ])
 
-    console.log('R3 results:', { r1: r1.status, r2: r2.status })
+    const responses = [r1, r2]
+    const successful = responses.filter(response => response.status === 201)
+    const ownershipRequired = responses.filter(response => response.status === 409)
 
-    // Both must succeed
-    expect(r1.status).toBe(201)
-    expect(r2.status).toBe(201)
+    // If the second request arrives before the first stores its Checkout result,
+    // it sees the account created by the first request. The idempotency key is
+    // not proof of email ownership, so the established OTP gate must return 409.
+    // If the first result is already stored, the second request may replay it.
+    expect(successful.length).toBeGreaterThan(0)
+    expect(responses.every(response => response.status === 201 || response.status === 409)).toBe(true)
+    if (ownershipRequired.length) {
+      expect(successful).toHaveLength(1)
+      expect(ownershipRequired).toHaveLength(1)
+      expect(ownershipRequired[0].body.code).toBe('EMAIL_OWNERSHIP_REQUIRED')
+      expect(ownershipRequired[0].body.email).toBe(bookLaterRequest(idemKey).accountHolderEmail)
 
-    // Both must return the same checkoutUrl (Stripe idempotency key deduplication)
-    expect(r1.body.checkoutUrl).toBeDefined()
-    expect(r2.body.checkoutUrl).toBeDefined()
-    expect(r1.body.checkoutUrl).toBe(r2.body.checkoutUrl)
-    console.log('R3: Both requests returned same checkoutUrl — PASS')
+      const owner = await prisma.user.findUnique({
+        where: { email: bookLaterRequest(idemKey).accountHolderEmail as string },
+        select: { ownershipOtpToken: true, ownershipOtpExpiry: true },
+      })
+      expect(owner?.ownershipOtpToken).toMatch(/^\d{6}$/)
+      expect(owner?.ownershipOtpExpiry?.getTime()).toBeGreaterThan(Date.now())
+    }
+
+    const checkoutUrl = successful[0].body.checkoutUrl
+    expect(checkoutUrl).toMatch(/^https:\/\/checkout\.stripe\.test\//)
+    if (successful.length === 2) {
+      expect(successful[1].body.checkoutUrl).toBe(checkoutUrl)
+    }
+
+    // After the first operation stores its idempotency response, an exact retry
+    // replays the same Checkout URL before reaching the ownership OTP gate.
+    const replay = await sendBooking(bookLaterRequest(idemKey), idemKey)
+    expect(replay.status).toBe(201)
+    expect(replay.body.checkoutUrl).toBe(checkoutUrl)
+    console.log('R3: ownership gate preserved; completed operation replays same Checkout URL — PASS')
 
     await cleanupByIdemKey(idemKey)
   })
 
   it('R4: sequential retry with same key replays stored response without calling Stripe again', async () => {
-    if (!requireStripeTestKey()) return
-
     const idemKey = `${TEST_PREFIX}_R4`
     await cleanupByIdemKey(idemKey)
 

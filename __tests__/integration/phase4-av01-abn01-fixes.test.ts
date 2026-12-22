@@ -70,14 +70,15 @@ describe('PH4-AV-01: authenticateVoiceService() — real middleware', () => {
     expect(result.authenticated).toBe(true)
   })
 
-  it('allows request with correct VAPI_WEBHOOK_SECRET via x-vapi-secret', async () => {
+  it('does not accept the Vapi webhook secret as an internal service credential', async () => {
     const { authenticateVoiceService } = await import('@/lib/middleware/voiceServiceAuth')
     const req = new NextRequest('http://localhost/api/availability', {
       method: 'POST',
       headers: { 'x-vapi-secret': 'test-vapi-secret-xyz789' },
     })
     const result = authenticateVoiceService(req)
-    expect(result.authenticated).toBe(true)
+    expect(result.authenticated).toBe(false)
+    expect(result.response?.status).toBe(401)
   })
 
   it('denies when VOICE_SERVICE_API_KEY env var is not configured', async () => {

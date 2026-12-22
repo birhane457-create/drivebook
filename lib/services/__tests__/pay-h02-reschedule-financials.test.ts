@@ -36,6 +36,7 @@ const mockBookingFindUnique  = vi.fn()
 const mockBookingUpdateMany  = vi.fn()
 const mockBookingUpdate      = vi.fn()
 const mockBookingFindFirst   = vi.fn()
+const mockTxBookingFindUnique = vi.fn()
 const mockTxFindFirst        = vi.fn()
 const mockWalletFindUnique   = vi.fn()
 const mockWalletTxAggregate  = vi.fn()
@@ -54,6 +55,7 @@ vi.mock('@/lib/prisma', () => ({
     },
     $transaction: vi.fn().mockImplementation(async (cb: any) => cb({
       booking: {
+        findUnique: (...a: any[]) => mockTxBookingFindUnique(...a),
         updateMany: (...a: any[]) => mockBookingUpdateMany(...a),
         findFirst:  (...a: any[]) => mockTxFindFirst(...a),
         update:     (...a: any[]) => mockBookingUpdate(...a),
@@ -237,12 +239,13 @@ describe('R-series: rescheduleBooking() — shared service', () => {
     vi.clearAllMocks()
 
     // withSerializableRetry: execute the callback directly
-    mockWithSerializableRetry.mockImplementation(async (cb: any) => { await cb(); })
+    mockWithSerializableRetry.mockImplementation(async (cb: any) => await cb())
 
     // Default: CAS succeeds (count=1), no slot conflict, no wallet needed
     mockBookingUpdateMany.mockResolvedValue({ count: 1 })
     mockTxFindFirst.mockResolvedValue(null)          // no slot conflict
     mockBookingUpdate.mockResolvedValue(makeBooking())
+    mockTxBookingFindUnique.mockResolvedValue(makeBooking())
     mockTransactionUpdateMany.mockResolvedValue({ count: 1 })
     mockAuditLogCreate.mockResolvedValue({})
     mockWalletFindUnique.mockResolvedValue({ id: 'wallet_1' })
@@ -536,6 +539,92 @@ describe('R-series: rescheduleBooking() — shared service', () => {
     ).rejects.toMatchObject({ code: 'SLOT_CONFLICT' })
 
     expect(mockBookingUpdate).not.toHaveBeenCalled()
+  })
+
+  it('R26: final authorization receives the fresh booking inside the serializable transaction', async () => {
+    const initialBooking = setupBooking()
+    const currentBooking = { ...initialBooking, notes: 'fresh transaction snapshot' }
+    mockTxBookingFindUnique.mockResolvedValueOnce(currentBooking)
+    const finalAuthorization = vi.fn().mockResolvedValue(undefined)
+
+    await rescheduleBooking(
+      BOOKING_ID,
+      { newStartTime: futureStart, newEndTime: futureEnd1h },
+      'actor',
+      'CLIENT',
+      finalAuthorization,
+    )
+
+    expect(mockTxBookingFindUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: BOOKING_ID } }))
+    expect(finalAuthorization).toHaveBeenCalledOnce()
+    expect(finalAuthorization.mock.calls[0][0].booking.updateMany).toBeTypeOf('function')
+    expect(finalAuthorization.mock.calls[0][1]).toBe(currentBooking)
+  })
+
+  it('R27: provider reassignment before final authorization rejects without mutation', async () => {
+    const initialBooking = setupBooking()
+    mockTxBookingFindUnique.mockResolvedValueOnce({ ...initialBooking, providerId: 'provider-reassigned' })
+    const finalAuthorization = vi.fn().mockResolvedValue(undefined)
+
+    await expect(rescheduleBooking(
+      BOOKING_ID,
+      { newStartTime: futureStart, newEndTime: futureEnd1h },
+      'actor',
+      'CLIENT',
+      finalAuthorization,
+    )).rejects.toMatchObject({ code: 'CONCURRENT_RESCHEDULE' })
+
+    expect(finalAuthorization).not.toHaveBeenCalled()
+    expect(mockBookingUpdateMany).not.toHaveBeenCalled()
+    expect(mockBookingUpdate).not.toHaveBeenCalled()
+  })
+
+  it('R28: slot conflict remains enforced after final authorization', async () => {
+    setupBooking()
+    mockTxFindFirst.mockResolvedValueOnce({ id: 'bk_conflicting_after_authorization' })
+    const finalAuthorization = vi.fn().mockResolvedValue(undefined)
+
+    await expect(rescheduleBooking(
+      BOOKING_ID,
+      { newStartTime: futureStart, newEndTime: futureEnd1h },
+      'actor',
+      'CLIENT',
+      finalAuthorization,
+    )).rejects.toMatchObject({ code: 'SLOT_CONFLICT' })
+
+    expect(finalAuthorization).toHaveBeenCalledOnce()
+    expect(mockBookingUpdate).not.toHaveBeenCalled()
+  })
+
+  it('R29: a booking cancelled after preflight is rejected before proof authorization or mutation', async () => {
+    const initialBooking = setupBooking()
+    mockTxBookingFindUnique.mockResolvedValueOnce({ ...initialBooking, status: 'CANCELLED' })
+    const finalAuthorization = vi.fn().mockResolvedValue(undefined)
+
+    await expect(rescheduleBooking(
+      BOOKING_ID,
+      { newStartTime: futureStart, newEndTime: futureEnd1h },
+      'actor',
+      'CLIENT',
+      finalAuthorization,
+    )).rejects.toMatchObject({ code: 'ALREADY_CANCELLED' })
+
+    expect(finalAuthorization).not.toHaveBeenCalled()
+    expect(mockBookingUpdateMany).not.toHaveBeenCalled()
+    expect(mockBookingUpdate).not.toHaveBeenCalled()
+  })
+
+  it('R30: client pickup address is committed with the reschedule service transaction', async () => {
+    setupBooking()
+
+    await rescheduleBooking(
+      BOOKING_ID,
+      { newStartTime: futureStart, newEndTime: futureEnd1h, pickupAddress: '14 Test Street' },
+      USER_ID,
+      'CLIENT',
+    )
+
+    expect(mockBookingUpdate.mock.calls[0][0].data.pickupAddress).toBe('14 Test Street')
   })
 
   // ─── R20: invalid duration ──────────────────────────────────────────────

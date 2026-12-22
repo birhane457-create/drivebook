@@ -11,6 +11,7 @@ import { getDisplayName } from '@/lib/utils/account'
 import { getProviderBookingsSender } from '@/lib/email/senders'
 import { DEFAULT_TIMEZONE, resolveTimezone, timezoneFromState } from '@/lib/utils/timezone'
 import { cancelBooking } from '@/lib/services/booking-service'
+import { assertSessionBookingMutationAccess } from '@/lib/booking/session-booking-authorization'
 
 export const dynamic = 'force-dynamic'
 
@@ -64,10 +65,22 @@ export async function POST(
     // Delegate all business logic (refund calc, wallet, ledger, audit) to BookingService
     let cancelResult: Awaited<ReturnType<typeof cancelBooking>>
     try {
-      cancelResult = await cancelBooking(params.id, user.id, actorRole as any, reason)
+      cancelResult = await cancelBooking(params.id, user.id, actorRole as any, reason, async (tx, currentBooking) => {
+        await assertSessionBookingMutationAccess(tx, currentBooking, {
+          userId: user.id,
+          mode: isAdmin ? 'administrator' : isInstructor ? 'provider' : 'customer',
+          expectedProviderId: isInstructor ? session.user!.providerId : undefined,
+        })
+      })
     } catch (err: any) {
       if (err?.code === 'ALREADY_CANCELLED') {
         return NextResponse.json({ error: 'Booking has already been cancelled' }, { status: 400 })
+      }
+      if (err?.code === 'UNAUTHORIZED') {
+        return NextResponse.json({ error: 'Booking authorization changed. Please reload and try again.' }, { status: 403 })
+      }
+      if (err?.code === 'CONCURRENT_CANCELLATION') {
+        return NextResponse.json({ error: err.message }, { status: 409 })
       }
       throw err
     }

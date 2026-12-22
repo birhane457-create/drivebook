@@ -3,9 +3,8 @@ info:
   title: DriveBook - Booking Lookup API
   version: '1.0.0'
   description: >
-    Look up existing bookings, check payment status, and retrieve booking history.
-    Use bookings/lookup to find a booking by phone number. Use payment-status to
-    check if Stripe payment completed. Use timeline to read booking history aloud.
+    Internal receptionist API. Booking lookup requires trusted provider scope and
+    a purpose-specific OTP token before any booking information is returned.
 host: drivebook-production-12ab.up.railway.app
 basePath: /api
 schemes:
@@ -18,21 +17,39 @@ produces:
 paths:
   /bookings/lookup:
     get:
-      summary: Find bookings by phone number
+      summary: Find OTP-verified bookings for the trusted provider
       description: >
-        Look up all bookings for a phone number. Use to identify the booking
-        before cancel or reschedule. Note - instructor phone is NOT returned
-        here (caller not yet OTP-verified).
+        Requires the voice-service API key, providerId resolved from the trusted
+        inbound line, purpose cancel or reschedule, and the matching OTP token
+        in x-verification-token. Unscoped phone-only lookup returns 410.
       operationId: lookupBookings
       parameters:
+        - name: X-API-Key
+          in: header
+          type: string
+          required: true
+        - name: x-verification-token
+          in: header
+          type: string
+          required: true
         - name: phone
           in: query
           type: string
           required: true
           description: "Australian mobile number e.g. 0412345678 or +61412345678"
+        - name: providerId
+          in: query
+          type: string
+          required: true
+          description: Provider scope resolved by the trusted telephone line
+        - name: purpose
+          in: query
+          type: string
+          required: true
+          enum: [cancel, reschedule]
       responses:
         '200':
-          description: Bookings found
+          description: Future active bookings matching the verified customer and provider
           schema:
             type: object
             properties:
@@ -47,19 +64,23 @@ paths:
                       type: string
                     startTime:
                       type: string
-                    instructorName:
-                      type: string
-                    pickupAddress:
+                    pickupLocation:
                       type: string
                     duration:
                       type: integer
-        '404':
-          description: No bookings found
-          schema:
-            type: object
-            properties:
-              error:
-                type: string
+                    provider:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+        '401':
+          description: Missing service credential or OTP proof
+        '403':
+          description: OTP invalid, expired, mismatched, or not owned by the supplied phone
+        '410':
+          description: Unscoped phone-only lookup retired
 
   /public/bookings/{id}:
     get:

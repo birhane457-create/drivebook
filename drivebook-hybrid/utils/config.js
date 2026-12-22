@@ -109,7 +109,7 @@ module.exports = {
   VAPI_ASSISTANT_ID: process.env.VAPI_ASSISTANT_ID || '',
   // Secret token configured in Vapi Dashboard → Assistant → Server URL → Secret.
   // Every inbound Vapi tool call includes this as x-vapi-secret header.
-  // If set, the proxy rejects any request that doesn't present this value.
+  // Required at webhook request time in every environment; missing values fail closed.
   // Generate with: openssl rand -hex 32
   VAPI_WEBHOOK_SECRET: process.env.VAPI_WEBHOOK_SECRET || '',
 

@@ -37,6 +37,7 @@ model User {
   staffMember             StaffMember?
   deviceTokens            DeviceToken[]
   loginDevices            LoginDevice[]
+  bookingLifecycleProofs  BookingLifecycleProof[] @relation("BookingLifecycleProofCustomer")
 }
 
 /// Generic customer â€” works for any business type.
@@ -418,11 +419,28 @@ model Booking {
   customer                Customer?     @relation(fields: [customerId], references: [id], onDelete: Cascade)
   provider                Provider      @relation(fields: [providerId], references: [id])
   transactions            Transaction[]
+  lifecycleProofs         BookingLifecycleProof[]
   quotes                  Quote[]
 
   @@index([providerId, customerRating])
 }
 
+model BookingLifecycleProof {
+  id             String    @id @default(cuid())
+  tokenHash      String    @unique @db.VarChar(64)
+  customerUserId String
+  bookingId      String
+  action         String    @db.VarChar(16)
+  expiresAt      DateTime
+  consumedAt     DateTime?
+  createdAt      DateTime  @default(now())
+
+  customer User    @relation("BookingLifecycleProofCustomer", fields: [customerUserId], references: [id], onDelete: Cascade)
+  booking  Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId, customerUserId, action])
+  @@index([expiresAt])
+}
 model Transaction {
   id                    String              @id @default(cuid())
   bookingId             String?
@@ -1625,4 +1643,58 @@ model VoiceCallback {
 
   @@id([providerId, callId])
   @@index([providerId, createdAt])
+}
+
+/// Durable, wallet-specific queue for Stripe payment events that cannot yet be
+/// safely posted. The stable source key is not a WalletTransaction constraint.
+model WalletPaymentReconciliationHold {
+  id                String   @id @default(cuid())
+  sourceType        String
+  sourceId          String
+  checkoutSessionId String?  @unique
+  paymentIntentId   String?
+  userId            String?
+  walletId          String?
+  amountMinor       BigInt?
+  currency          String?
+  reason            String
+  status            String   @default("PENDING")
+  snapshot          Json
+  attemptCount      Int      @default(0)
+  nextAttemptAt     DateTime @default(now())
+  leaseToken        String?
+  leaseExpiresAt    DateTime?
+  lastAttemptAt     DateTime?
+  lastErrorCode     String?
+  lastErrorAt       DateTime?
+  reviewedByUserId  String?
+  reviewReason      String?
+  reviewedAt        DateTime?
+  resolvedAt        DateTime?
+  resolvedMetadata  Json?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  reviewHistory     WalletPaymentHoldReview[]
+
+  @@unique([sourceType, sourceId])
+  @@index([status, nextAttemptAt])
+  @@index([status, leaseExpiresAt])
+  @@index([paymentIntentId])
+}
+
+/// Append-only operator history for wallet payment reconciliation decisions.
+/// Application services only create rows; the forward migration should also
+/// prevent UPDATE/DELETE at the database boundary.
+model WalletPaymentHoldReview {
+  id             String   @id @default(cuid())
+  holdId         String
+  reviewerUserId String
+  action         String
+  reason         String
+  fromStatus     String
+  toStatus       String
+  createdAt      DateTime @default(now())
+  hold           WalletPaymentReconciliationHold @relation(fields: [holdId], references: [id], onDelete: Restrict)
+
+  @@index([holdId, createdAt])
 }

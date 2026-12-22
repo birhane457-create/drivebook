@@ -150,7 +150,7 @@ vi.mock('@/lib/prisma', () => {
 // ── Static imports ────────────────────────────────────────────────────────────
 
 import { POST as adminRefundPost } from '@/app/api/admin/transactions/[transactionId]/refund/route'
-import { cancelBooking, capRefundAtChargedAmount } from '@/lib/services/booking-service'
+import { cancelBooking, calculateCancellationRefund, capRefundAtChargedAmount } from '@/lib/services/booking-service'
 import { recordFullRefund } from '@/lib/services/ledger-operations'
 import { stripe } from '@/lib/services/stripe'
 import { prisma } from '@/lib/prisma'
@@ -488,6 +488,8 @@ describe('F-REVIEW-04 — Cumulative ledger reversals in cancelBooking', () => {
       packageHours: 0,
       packageTotalPaid: null,
       paymentIntentId: opts?.paymentIntentId ?? 'pi_fr04',
+      isPaid: true,
+      isNonRefundable: false,
       source: 'platform',
       startTime: new Date(Date.now() + startOffset),
       originalStartTime: new Date(Date.now() + startOffset),
@@ -565,6 +567,45 @@ describe('F-REVIEW-04 — Cumulative ledger reversals in cancelBooking', () => {
 
     expect(ledgerFullRefund).not.toHaveBeenCalled()
     expect((stripe as any).refunds.create).not.toHaveBeenCalled()
+  })
+
+  it('C1-1 | Preview and cancellation use the same earlier original/current lesson time', async () => {
+    const booking = wireCancelMocks({ startTimeOffset: 72 * 3_600_000 })
+    const now = new Date()
+    booking.originalStartTime = new Date(now.getTime() + 30 * 3_600_000)
+
+    const preview = await calculateCancellationRefund(booking, { now, lateWindowHours: 24 })
+    const result = await cancelBooking('BK-FR04', 'USER-FR04', 'CLIENT', 'same policy')
+
+    expect(preview.refundPercentage).toBe(50)
+    expect(result.refundPercentage).toBe(preview.refundPercentage)
+    expect(result.refundAmount).toBe(preview.refundAmount)
+  })
+
+  it('C1-2 | Non-refundable bookings show and apply zero refund', async () => {
+    const booking = wireCancelMocks({ startTimeOffset: 72 * 3_600_000 })
+    booking.isNonRefundable = true
+
+    const preview = await calculateCancellationRefund(booking, { lateWindowHours: 24 })
+    const result = await cancelBooking('BK-FR04', 'USER-FR04', 'CLIENT', 'non-refundable')
+
+    expect(preview.refundPercentage).toBe(0)
+    expect(preview.refundAmount).toBe(0)
+    expect(result.refundPercentage).toBe(preview.refundPercentage)
+    expect(result.refundAmount).toBe(preview.refundAmount)
+    expect((stripe as any).refunds.create).not.toHaveBeenCalled()
+  })
+
+  it('C2-1 | Cancellation authorization is checked before a Stripe refund is requested', async () => {
+    wireCancelMocks({ startTimeOffset: 72 * 3_600_000 })
+    const finalAuthorization = vi.fn().mockRejectedValue(Object.assign(new Error('revoked'), { code: 'UNAUTHORIZED' }))
+
+    await expect(cancelBooking('BK-FR04', 'USER-FR04', 'CLIENT', 'cancel', finalAuthorization))
+      .rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+
+    expect(finalAuthorization).toHaveBeenCalledOnce()
+    expect(stripeRefundsCreate).not.toHaveBeenCalled()
+    expect((prisma as any).booking.updateMany).not.toHaveBeenCalled()
   })
 })
 

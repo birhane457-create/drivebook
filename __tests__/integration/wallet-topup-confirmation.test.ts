@@ -102,6 +102,7 @@ function makeInput(walletId: string, piId: string, txId: string, amount = 100, f
     piMeta:            makePiMeta(txId, piId, amount, fee),
     pendingTxId:       txId,
     piCreatedAt:       created ?? Math.floor(Date.now() / 1000),
+    paymentSucceededAt: new Date(),
     getValidityMonths: getMonths,
   }
 }
@@ -116,6 +117,7 @@ function makeLegacyInput(walletId: string, piId: string, amount = 50) {
     piMeta:            null,
     pendingTxId:       null,
     piCreatedAt:       PRE_POLICY_TIMESTAMP,
+    paymentSucceededAt: new Date(),
     getValidityMonths: getMonths,
   }
 }
@@ -696,6 +698,7 @@ describe('T13: ambiguous pending transactions — service rejects', () => {
         piMeta:            makePiMeta(pendingTx1.id, wrongPiId),
         pendingTxId:       pendingTx1.id,
         piCreatedAt:       Math.floor(Date.now() / 1000),
+        paymentSucceededAt: new Date(),
         getValidityMonths: getMonths,
       })
     ).rejects.toMatchObject({ code: expect.stringMatching(/PI_MISMATCH|PI_ID_DB_MISMATCH/) })
@@ -746,6 +749,7 @@ describe('T16: DB-authoritative format detection — stripped PI metadata', () =
         piMeta:            strippedMeta,
         pendingTxId:       pendingTx.id,  // webhook fallback found the row
         piCreatedAt:       Math.floor(Date.now() / 1000),
+        paymentSucceededAt: new Date(),
         getValidityMonths: getMonths,
       })
     ).rejects.toMatchObject({ code: 'PI_METADATA_STRIPPED' })
@@ -804,6 +808,7 @@ describe('T16: DB-authoritative format detection — stripped PI metadata', () =
           piMeta:            strippedMeta,
           pendingTxId:       pendingTx2.id,  // simulates wallet-add's DB-recovery path
           piCreatedAt:       Math.floor(Date.now() / 1000),
+          paymentSucceededAt: new Date(),
           getValidityMonths: getMonths,
         })
       ).rejects.toMatchObject({ code: 'PI_METADATA_STRIPPED' })
@@ -931,6 +936,7 @@ describe('T17: fail-closed DB validation — missing required fields', () => {
           },
           pendingTxId:       pendingTx.id,
           piCreatedAt:       Math.floor(Date.now() / 1000),
+          paymentSucceededAt: new Date(),
           getValidityMonths: getMonths,
         })
       ).rejects.toMatchObject({ code: 'AMOUNT_DB_PI_MISMATCH' })
@@ -956,6 +962,7 @@ describe('T17: fail-closed DB validation — missing required fields', () => {
           },
           pendingTxId:       pendingTx.id,
           piCreatedAt:       Math.floor(Date.now() / 1000),
+          paymentSucceededAt: new Date(),
           getValidityMonths: getMonths,
         })
       ).rejects.toMatchObject({ code: 'AMOUNT_DB_PI_MISMATCH' })
@@ -979,6 +986,7 @@ describe('T17: fail-closed DB validation — missing required fields', () => {
         piMeta:            {},  // no fee metadata
         pendingTxId:       null,
         piCreatedAt:       postPolicyTimestamp,
+        paymentSucceededAt: new Date(),
         getValidityMonths: getMonths,
       })
     ).rejects.toMatchObject({ code: 'POST_POLICY_MISSING_METADATA' })
@@ -999,6 +1007,7 @@ describe('T17: fail-closed DB validation — missing required fields', () => {
       piMeta:            {},
       pendingTxId:       null,
       piCreatedAt:       prePolicyTimestamp,
+      paymentSucceededAt: new Date(),
       getValidityMonths: getMonths,
     })
     expect(r.creditAmount).toBe(50)
@@ -1043,6 +1052,7 @@ describe('T17: fail-closed DB validation — missing required fields', () => {
           piMeta:            {},  // no fee metadata
           pendingTxId:       pendingTx.id,
           piCreatedAt:       postPolicyTimestamp,  // ← after policy date
+          paymentSucceededAt: new Date(),
           getValidityMonths: getMonths,
         })
       ).rejects.toMatchObject({ code: 'DB_LEGACY_POST_POLICY_PI' })
@@ -1090,6 +1100,7 @@ describe('T17: fail-closed DB validation — missing required fields', () => {
           },
           pendingTxId:       pendingTx.id,
           piCreatedAt:       Math.floor(Date.now() / 1000),
+          paymentSucceededAt: new Date(),
           getValidityMonths: getMonths,
         })
       ).rejects.toMatchObject({ code: 'DB_LEGACY_PI_NEW_FORMAT' })
@@ -1146,6 +1157,7 @@ describe('T15: legacy vs new-format PI — transactionId=null distinction', () =
         },
         pendingTxId:       null,   // ← missing transactionId
         piCreatedAt:       Math.floor(Date.now() / 1000),
+        paymentSucceededAt: new Date(),
         getValidityMonths: getMonths,
       })
     ).rejects.toMatchObject({ code: 'NEW_FORMAT_MISSING_TX_ID' })

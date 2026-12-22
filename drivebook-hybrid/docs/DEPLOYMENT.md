@@ -60,12 +60,17 @@ Expected: `{"status":"ok"}`
 
 VAPI assistant is configured in the VAPI dashboard at https://app.vapi.ai.
 
-The assistant uses `VAPI_SYSTEM_PROMPT.md` as its system prompt (loaded at runtime, not hardcoded in VAPI). Tool endpoints point to `https://voice.drivebook.com.au/api/...`.
+`VAPI_SYSTEM_PROMPT.md` is the authoritative conversation prompt. `config/vapi-assistant-runtime.json` is the canonical **proposal** for function schemas, keypad settings and required server events; it has not been deployed or compared with a live assistant.
 
-**To update the assistant after prompt changes:**
-1. Run `node scripts/build-vapi-prompt.js`
-2. Copy the output to the VAPI dashboard → Assistant → System Prompt
-3. Or use the VAPI API: `node scripts/update-vapi-prompt.js` (if available)
+The intended assistant configuration uses the shared static `VAPI_ASSISTANT_ID` contract, the hybrid root Server URL, and `assistant.serverMessages` containing `tool-calls`, `conversation-update` and `status-update`. The route also handles `assistant-request`, which Vapi may send for an inbound phone number without a fixed assistant ID; that request is not required when the phone number is already linked to a static assistant. The intended `keypadInputPlan` enables input, uses a 2-second timeout and `#` delimiter, and sets `triggerResponseEnabled` to `false`. A Vapi custom credential must send the `x-vapi-secret` header expected by `middleware/auth.js`. Do not store a credential ID or secret in this manifest.
+
+Do not set a function-tool-level Server URL: Vapi gives that higher precedence than the assistant Server URL for tool calls. The intended function tools inherit the assistant endpoint. Phone-number and organization Server URL settings remain external and must be checked before any separately authorized deployment.
+
+`scripts/update-vapi-assistant.js` is a legacy prompt-only updater using the older `serverUrl`/`serverUrlSecret` fields. It does not deploy `config/vapi-assistant-runtime.json` or synchronize tool schemas, so do not use it as a complete runtime updater. The current Vapi API describes an assistant `server` object and tool-level Server URLs; verify the active account/API mapping before any deployment. See [Vapi server URL precedence](https://docs.vapi.ai/server-url/setting-server-urls) and [assistant fields](https://docs.vapi.ai/api-reference/assistants/create?explorer=true).
+
+The phone proposal-confirmation flow is not deployable yet: its core proposal/confirmation endpoints and durable transaction support are pending. Do not expose direct lifecycle mutation tools. The manifest excludes `createBooking`, `cancelBooking` and `rescheduleBooking`; local server dispatch rejects those legacy names in any case.
+
+After a separate deployment authorization, build the prompt with `node scripts/build-vapi-prompt.js`, compare the generated prompt and runtime manifest with the assistant's actual configuration, and verify the webhook credential, event subscriptions and every function schema before publishing. This package performed no Vapi update.
 
 ---
 

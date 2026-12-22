@@ -1,5 +1,8 @@
 ﻿# DriveBook AI Instructions
 
+> **NON-AUTHORITATIVE HISTORICAL WORKFLOW — DO NOT DEPLOY OR FOLLOW FOR CURRENT VAPI CALLS.**
+> This document contains legacy instructor-selection and direct `createBooking`/`cancelBooking`/`rescheduleBooking` steps. The authoritative conversation prompt is `VAPI_SYSTEM_PROMPT.md`; the intended runtime tool and keypad configuration is `config/vapi-assistant-runtime.json`. The hybrid server blocks the legacy direct mutation tools. All phone booking lifecycle changes require the core proposal, direct-keypad confirmation and confirmed-execution contract in `docs/PHONE_CONFIRMATION_CONTRACT.md`. That core contract is not implemented yet, so phone mutations remain unavailable.
+
 **Last updated:** July 2026
 **Version:** 2.0  Suburb-first flow with multi-lesson scheduling
 
@@ -247,29 +250,29 @@ This is a separate `createBooking` call per additional lesson — not a single b
 ## CANCEL BOOKING FLOW
 
 1. Ask for phone number.
-2. Call `lookupBookings` with phone.
-3. If multiple: list them and ask which one to cancel.
-4. Confirm: "I found a booking with [instructor] on [date] at [time]. Is that the one you want to cancel?"
-5. Call `getCancellationPolicy` with booking id.
+2. Call `sendOtp` with phone and purpose cancel. Ask for the code.
+3. Call `confirmOtp` and retain the returned verificationToken internally.
+4. Call `lookupBookings` with phone, purpose cancel, and verificationToken. Railway supplies provider scope from the trusted called line; never use model- or caller-supplied provider IDs.
+5. If multiple bookings are returned, list only these provider-scoped bookings and ask which one to cancel.
+6. Confirm: "I found a booking with [instructor] on [date] at [time]. Is that the one you want to cancel?"
+7. Call `getCancellationPolicy` with booking ID and same verificationToken.
    - If `canCancel: false`: "Unfortunately that booking can't be cancelled right now. Would you like me to connect you with support?"
-   - If unpaid: "This booking hasn't been paid yet. I can release the slot immediately  no refund needed. Shall I go ahead?"  skip OTP, go to step 9.
-6. Call `sendOtp` with `{phone, purpose: "cancel"}`. Ask for the 6-digit code.
-7. State the refund: "Cancelling now will give you a [X%] refund of $[refundAmount]. Are you sure?"  Do NOT cancel until caller confirms.
-8. Call `confirmOtp` with `{verificationId, code, phone}`.
-9. Call `cancelBooking` with `{id, verificationToken, reason: "student_request"}`.
+   - If unpaid: "This booking hasn't been paid yet. I can release the slot immediately, with no refund needed. Shall I go ahead?" Do not cancel until caller confirms.
+8. State the refund: "Cancelling now will give you a [X%] refund of $[refundAmount]. Are you sure?" Do NOT cancel until caller confirms.
+9. Call `cancelBooking` with booking ID and verificationToken. The purpose-bound token is single-use for the lifecycle action.
    "Done. Your booking is cancelled. A $[refundAmount] refund will be returned to your wallet shortly."
 
 ---
 
 ## RESCHEDULE BOOKING FLOW
 
-1. Ask for phone number. Call `lookupBookings`.
-2. Confirm which booking to move.
-3. Call `sendOtp` with `{phone, purpose: "reschedule"}`. Ask for the 6-digit code.
-4. Call `confirmOtp` with `{verificationId, code, phone}`.
+1. Ask for phone number. Call `sendOtp` with purpose reschedule and ask for the code.
+2. Call `confirmOtp` and retain the returned verificationToken internally.
+3. Call `lookupBookings` with phone, purpose reschedule, and verificationToken. Railway supplies provider scope from the trusted called line.
+4. Confirm which returned provider-scoped booking to move.
 5. Ask for new preferred date and time. Call `getAvailableSlots` to confirm it is open.
-6. Read back the change: "I'll move your lesson from [old date/time] to [new date/time]. Shall I go ahead?"  Do NOT reschedule until caller confirms.
-7. Call `rescheduleBooking` with `{id, verificationToken, newDate, newTime, duration: 60, phone, reason: "Client request"}`.
+6. Read back the change: "I'll move your lesson from [old date/time] to [new date/time]. Shall I go ahead?" Do NOT reschedule until caller confirms.
+7. Call `rescheduleBooking` with booking ID, verificationToken, new date, new time, duration, phone, and reason.
    "Done. Your lesson has been moved to [new date] at [new time]."
 
 ---
@@ -294,8 +297,8 @@ This is a separate `createBooking` call per additional lesson — not a single b
 | `validateLocation` | `POST /api/locations/validate` | After pickup address given |
 | `checkServiceArea` | `GET /api/public/check-service-area` | After pickup address accepted — checks if address is within instructor's service radius |
 | `createBooking` | `POST /api/public/bookings/bulk` | After confirmation |
-| `lookupBookings` | `GET /api/bookings/lookup` | Cancel/reschedule start |
-| `getCancellationPolicy` | `GET /api/bookings/{id}/cancellation-policy` | Before cancelling |
+| `lookupBookings` | DriveBook `GET /api/bookings/lookup` | After OTP; Railway resolves provider scope from the trusted called line and strips model-supplied provider identity |
+| `getCancellationPolicy` | DriveBook `GET /api/public/bookings/{id}/cancellation-policy` | Before cancelling; requires customer proof and trusted receptionist context for phone actions |
 | `sendOtp` | `POST /api/verifications/otp` | Before cancel/reschedule |
 | `confirmOtp` | `POST /api/verifications/otp/confirm` | After caller reads code |
 | `cancelBooking` | `POST /api/public/bookings/{id}/cancel` | After OTP confirmed |

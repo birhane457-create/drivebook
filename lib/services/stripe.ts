@@ -1,5 +1,6 @@
 import Stripe from 'stripe';
 import { Decimal } from '@prisma/client/runtime/library';
+import { assertStripeObjectLivemode, verifyExpectedPlatformStripeAccount } from '@/lib/services/stripe-account-scope';
 import {
   toDecimal,
   toNumber,
@@ -119,6 +120,11 @@ export class StripeService {
     }
 
     try {
+      const stripeContext = await verifyExpectedPlatformStripeAccount({
+        stripe,
+        apiKey: process.env.STRIPE_SECRET_KEY,
+        expectedAccountId: process.env.STRIPE_EXPECTED_ACCOUNT_ID,
+      });
       const paymentIntent = await stripe.paymentIntents.create({
         amount: amountInCents,
         currency: 'aud',
@@ -127,6 +133,7 @@ export class StripeService {
         description,
         metadata,
       });
+      assertStripeObjectLivemode(paymentIntent.livemode, stripeContext.livemode, 'PaymentIntent');
 
       return {
         clientSecret: paymentIntent.client_secret,

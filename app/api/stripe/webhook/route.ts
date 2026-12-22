@@ -11,7 +11,7 @@ import { notifyPaymentReceived } from '@/lib/services/notifications';
 import { getNotifChannels } from '@/lib/config/platform-settings';
 import { recordPaymentCollected } from '@/lib/services/payout-service';
 import { logger } from '@/lib/logger';
-import { parseTopupMetadata, confirmWalletTopup, confirmWalletTopupInTx } from '@/lib/services/wallet-topup-fee';
+import { calculateWalletCreditExpiry } from '@/lib/services/wallet-topup-fee';
 import { appendLedgerEntry, incrementLedger } from '@/lib/services/ledger-service';
 import { sendAlert } from '@/lib/services/alert-service';
 import { withSerializableRetry } from '@/lib/utils/transaction-retry';
@@ -21,6 +21,17 @@ import Stripe from 'stripe';
 import { Prisma } from '@prisma/client';
 import { getDisplayName } from '@/lib/utils/account';
 import { DEFAULT_TIMEZONE } from '@/lib/utils/timezone';
+import { requireStripePaymentIntentId } from '@/lib/services/stripe-payment-intent';
+import {
+  assertStripeObjectLivemode,
+  verifyExpectedPlatformStripeAccount,
+  type VerifiedPlatformStripeContext,
+} from '@/lib/services/stripe-account-scope';
+import { recordUnsupportedConnectWebhookEvent } from '@/lib/services/unsupported-connect-webhook';
+import { confirmWalletTopupPaymentIntentInTx } from '@/lib/services/wallet-topup-webhook';
+import { applyBookLaterPaymentInTx, deriveBookLaterPayment } from '@/lib/services/book-later-wallet-payment';
+import { createOrGetWalletPaymentHold } from '@/lib/services/wallet-payment-reconciliation';
+import { inspectBookNowPaymentReplay } from '@/lib/services/book-now-payment-replay';
 
 
 export const dynamic = 'force-dynamic';
@@ -63,6 +74,62 @@ const SERIALIZABLE_TX = {
   timeout: 10000,
 };
 
+async function retrieveCheckoutPaymentIntent(session: Stripe.Checkout.Session): Promise<Stripe.PaymentIntent | null> {
+  let reference: string | Stripe.PaymentIntent | null = session.payment_intent as any;
+  if (!reference) {
+    const refreshed = await stripe.checkout.sessions.retrieve(session.id, { expand: ['payment_intent'] });
+    reference = refreshed.payment_intent as any;
+  }
+  const paymentIntentId = typeof reference === 'string' ? reference : reference?.id;
+  if (!paymentIntentId) return null;
+  return await stripe.paymentIntents.retrieve(paymentIntentId, {
+    expand: ['charges.data.payment_method_details', 'payment_method'],
+  }) as unknown as Stripe.PaymentIntent;
+}
+
+async function persistWalletCheckoutHold(input: {
+  session: Stripe.Checkout.Session;
+  idempotencyKey: string;
+  reason: string;
+  paymentIntentId?: string | null;
+  stripeAccountScope: 'PLATFORM_DEFAULT';
+  stripeAccountId: string;
+}) {
+  const session = input.session;
+  const amountTotal = Number.isSafeInteger(session.amount_total) ? session.amount_total : null;
+  const metadata = session.metadata ?? {};
+  return withSerializableRetry(() => prisma.$transaction(async (tx) => {
+    const hold = await createOrGetWalletPaymentHold({
+      sourceType: 'CHECKOUT_SESSION',
+      sourceId: session.id,
+      checkoutSessionId: session.id,
+      paymentIntentId: input.paymentIntentId ?? null,
+      userId: metadata.userId || null,
+      walletId: metadata.walletId || null,
+      amountMinor: amountTotal == null ? null : BigInt(amountTotal),
+      currency: session.currency?.toLowerCase() ?? null,
+      reason: input.reason,
+      snapshot: {
+        stripeAccountScope: input.stripeAccountScope,
+        stripeAccountId: input.stripeAccountId,
+        livemode: session.livemode,
+        checkoutSessionId: session.id,
+        paymentStatus: session.payment_status,
+        amountTotal,
+        currency: session.currency ?? null,
+        customerId: typeof session.customer === 'string' ? session.customer : session.customer?.id ?? null,
+        metadata: { ...metadata },
+      },
+    }, tx)
+    await recordWebhookEvent(tx, input.idempotencyKey, 'checkout.session.completed', session.id, {
+      type: 'wallet_credit_reconciliation_hold',
+      holdId: hold.id,
+      reason: input.reason,
+    })
+    return hold
+  }, SERIALIZABLE_TX), { operationName: 'webhook-wallet-checkout-hold' })
+}
+
 /**
  * UNIFIED Stripe Webhook Handler
  * 
@@ -83,6 +150,46 @@ export async function POST(req: NextRequest) {
     // SECURITY: Verify webhook signature FIRST
     // This is cryptographic and cheap â€” do it before any DB operations
     const event = await verifyStripeWebhook(req);
+
+    // Connected-account events are not supported by DriveBook's platform
+    // payment flows. Record their terminal disposition before any rate-limit
+    // or event-specific handler can reach a booking or financial writer.
+    if (event.account != null) {
+      try {
+        const disposition = await recordUnsupportedConnectWebhookEvent(prisma, {
+          id: event.id,
+          type: event.type,
+          account: event.account,
+          livemode: event.livemode,
+        });
+        return NextResponse.json({
+          received: true,
+          disposition: 'unsupported_connect_event',
+          duplicate: disposition === 'DUPLICATE',
+        });
+      } catch (error) {
+        logger.error('Unsupported Stripe Connect event could not be durably audited', {
+          stripeEventId: event.id,
+          eventType: event.type,
+          connectedAccountId: event.account,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return NextResponse.json(
+          { error: 'Unsupported Connect event audit failed; Stripe may retry' },
+          { status: 500 },
+        );
+      }
+    }
+
+    // The API-key prefix establishes mode; Stripe's current-account endpoint
+    // independently establishes account identity. Both must pass before any
+    // platform event handler is dispatched.
+    const stripeContext = await verifyExpectedPlatformStripeAccount({
+      stripe,
+      apiKey: process.env.STRIPE_SECRET_KEY,
+      expectedAccountId: process.env.STRIPE_EXPECTED_ACCOUNT_ID,
+    });
+    assertStripeObjectLivemode(event.livemode, stripeContext.livemode, 'Stripe event');
 
     // SECURITY: Rate limiting by event ID (not IP)
     // Prevents duplicate processing of same Stripe event
@@ -110,7 +217,7 @@ export async function POST(req: NextRequest) {
 
     // Process event based on type
     try {
-      await handleStripeEvent(event, idempotencyKey);
+      await handleStripeEvent(event, idempotencyKey, stripeContext);
     } catch (handlerErr) {
       if (handlerErr instanceof DuplicateWebhookEventError) {
         logger.info('âœ… Concurrent webhook delivery lost the idempotency race', {
@@ -201,19 +308,23 @@ async function verifyStripeWebhook(req: NextRequest): Promise<Stripe.Event> {
 /**
  * Route events to appropriate handlers
  */
-async function handleStripeEvent(event: Stripe.Event, idempotencyKey: string): Promise<void> {
+async function handleStripeEvent(
+  event: Stripe.Event,
+  idempotencyKey: string,
+  stripeContext: VerifiedPlatformStripeContext,
+): Promise<void> {
   logger.info(`ðŸ“¥ Processing webhook: ${event.type}`);
 
   // Stripe's TS union may lag behind some event types; treat as string for routing.
   switch (event.type as string) {
     // CHECKOUT EVENTS
     case 'checkout.session.completed':
-      await handleCheckoutCompleted(event.data.object as Stripe.Checkout.Session, idempotencyKey);
+      await handleCheckoutCompleted(event.data.object as Stripe.Checkout.Session, idempotencyKey, stripeContext);
       break;
 
     // BOOKING PAYMENTS
     case 'payment_intent.succeeded':
-      await handleBookingPaymentSuccess(event.data.object as Stripe.PaymentIntent, idempotencyKey);
+      await handleBookingPaymentSuccess(event.data.object as Stripe.PaymentIntent, idempotencyKey, stripeContext);
       break;
 
     case 'payment_intent.payment_failed':
@@ -305,7 +416,8 @@ async function handleStripeEvent(event: Stripe.Event, idempotencyKey: string): P
 
 async function handleCheckoutCompleted(
   checkoutSession: Stripe.Checkout.Session,
-  idempotencyKey: string
+  idempotencyKey: string,
+  stripeContext: VerifiedPlatformStripeContext,
 ): Promise<void> {
   const { customer, metadata, payment_intent } = checkoutSession;
   const { type, providerId, userId, hours, packageType, hourlyRate: hourlyRateStr, discountPct: discountPctStr, packagePlatformFee: packagePlatformFeeStr } = metadata || {};
@@ -316,11 +428,27 @@ async function handleCheckoutCompleted(
   // We credit the wallet here instead of in payment_intent.succeeded because Checkout
   // Sessions embed the PaymentIntent internally and fire this event on success.
   if (type === 'wallet_credit') {
+    // Wallet payment processing currently supports only the platform account
+    // that owns STRIPE_SECRET_KEY. Connected-account support is deliberately
+    // rejected until separately designed and verified.
+    assertStripeObjectLivemode(checkoutSession.livemode, stripeContext.livemode, 'Checkout Session');
+
     if (!userId) {
       logger.error('âŒ wallet_credit checkout missing userId in metadata', { sessionId: checkoutSession.id });
-      await recordWebhookEvent(prisma, idempotencyKey, 'checkout.session.completed', checkoutSession.id, {
-        error: 'Missing userId for wallet_credit'
-      });
+      if (checkoutSession.payment_status !== 'paid') {
+        throw new Error(`Wallet Checkout Session ${checkoutSession.id} is not paid`)
+      }
+      const rawId = typeof payment_intent === 'string' ? payment_intent : payment_intent?.id
+      let paymentIntentId: string | null = null
+      try { paymentIntentId = rawId ? String(requireStripePaymentIntentId(rawId)) : null } catch { /* keep null for review */ }
+      await persistWalletCheckoutHold({
+        session: checkoutSession,
+        idempotencyKey,
+        reason: 'MISSING_USER_METADATA',
+        paymentIntentId,
+        stripeAccountScope: stripeContext.accountScope,
+        stripeAccountId: stripeContext.accountId,
+      })
       return;
     }
 
@@ -368,6 +496,69 @@ async function handleCheckoutCompleted(
     logger.info(`âœ… Amount validation passed: ${receivedCents} cents`);
 
     // â”€â”€ 3DS & Prepaid Card Validation (Book Later fraud protection) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    let verifiedPaymentIntent: Stripe.PaymentIntent | null = null
+    let paymentIntentLookupFailed = false
+    try {
+      verifiedPaymentIntent = await retrieveCheckoutPaymentIntent(checkoutSession)
+    } catch (error) {
+      paymentIntentLookupFailed = true
+      logger.warn('Wallet Checkout PaymentIntent is temporarily unavailable; creating a durable hold', {
+        sessionId: checkoutSession.id,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+    const rawPaymentIntentId = typeof checkoutSession.payment_intent === 'string'
+      ? checkoutSession.payment_intent
+      : checkoutSession.payment_intent?.id
+    let knownPaymentIntentId: string | null = null
+    try { knownPaymentIntentId = rawPaymentIntentId ? String(requireStripePaymentIntentId(rawPaymentIntentId)) : null } catch { /* held for review below */ }
+
+    if (!verifiedPaymentIntent) {
+      await persistWalletCheckoutHold({
+        session: checkoutSession,
+        idempotencyKey,
+        reason: paymentIntentLookupFailed ? 'PAYMENT_INTENT_UNAVAILABLE' : 'PAYMENT_INTENT_MISSING',
+        paymentIntentId: knownPaymentIntentId,
+        stripeAccountScope: stripeContext.accountScope,
+        stripeAccountId: stripeContext.accountId,
+      })
+      logger.warn('Wallet checkout was durably held; no wallet credit or subsidy was posted', { sessionId: checkoutSession.id })
+      return
+    }
+
+    if (
+      verifiedPaymentIntent.status !== 'succeeded' ||
+      verifiedPaymentIntent.livemode !== stripeContext.livemode ||
+      verifiedPaymentIntent.amount_received !== receivedCents ||
+      verifiedPaymentIntent.currency.toLowerCase() !== String(checkoutSession.currency ?? '').toLowerCase() ||
+      (verifiedPaymentIntent.metadata?.userId && verifiedPaymentIntent.metadata.userId !== userId)
+    ) {
+      await persistWalletCheckoutHold({
+        session: checkoutSession,
+        idempotencyKey,
+        reason: 'PAYMENT_INTENT_SETTLEMENT_MISMATCH',
+        paymentIntentId: String(requireStripePaymentIntentId(verifiedPaymentIntent.id)),
+        stripeAccountScope: stripeContext.accountScope,
+        stripeAccountId: stripeContext.accountId,
+      })
+      return
+    }
+
+    const existingHold = await (prisma as any).walletPaymentReconciliationHold.findUnique({
+      where: { sourceType_sourceId: { sourceType: 'CHECKOUT_SESSION', sourceId: checkoutSession.id } },
+    })
+    if (existingHold && existingHold.status !== 'RESOLVED') {
+      if (existingHold.status === 'MANUAL_REVIEW') {
+        await recordWebhookEvent(prisma, idempotencyKey, 'checkout.session.completed', checkoutSession.id, {
+          type: 'wallet_credit_reconciliation_hold', holdId: existingHold.id, status: existingHold.status,
+        })
+        return
+      }
+      // The scheduled worker owns retries and the fenced lease. Do not race it
+      // by bypassing a durable hold with a fresh event ID.
+      throw new Error(`Wallet payment reconciliation hold ${existingHold.id} is still ${existingHold.status}`)
+    }
+
     if (metadata?.require_3ds_validation === 'true') {
       try {
         const Stripe = (await import('stripe')).default;
@@ -526,6 +717,10 @@ async function handleCheckoutCompleted(
       }
     }
 
+    const paymentSucceededAt = new Date()
+    const { getWalletCreditValidityMonths } = await import('@/lib/services/platform-pricing')
+    const walletCreditValidityMonths = await getWalletCreditValidityMonths()
+
     await withSerializableRetry(async () => {
       await prisma.$transaction(async (tx) => {
             await recordWebhookEvent(tx, idempotencyKey, 'checkout.session.completed', checkoutSession.id, {
@@ -533,136 +728,22 @@ async function handleCheckoutCompleted(
               userId,
               amount: amountPaid,
             });
-      
-            // Find or create wallet
-            let wallet = await tx.clientWallet.findUnique({ where: { userId } });
-            if (!wallet) {
-              wallet = await tx.clientWallet.create({ data: { userId } });
-            }
-      
-            // H-02 ACCOUNTING: Credit face value per approved policy (PACKAGE-ACCOUNTING-POLICY.md, 2026-10-18)
-            // Metadata sealed at Checkout Session creation includes hourlyRate, discountPct,
-            // packagePlatformFee so we don't need a live DB lookup here.
-            const hoursNum           = parseInt(hours ?? '0', 10);
-            const hourlyRateNum      = parseFloat(hourlyRateStr ?? '0');
-            const discountPctNum     = parseFloat(discountPctStr ?? '0');
-            const sealedPkgFee       = parseFloat(packagePlatformFeeStr ?? '0');
-            const stripePaymentIntId = typeof payment_intent === 'string' ? payment_intent : payment_intent?.id ?? '';
 
-            // Face value = undiscounted package total (e.g. $700)
-            const packageFaceValue   = hoursNum > 0 && hourlyRateNum > 0
-              ? parseFloat((hoursNum * hourlyRateNum).toFixed(2))
-              : amountPaid; // fallback: credit what was paid (old behaviour, safe)
+            const payment = deriveBookLaterPayment({
+              session: checkoutSession,
+              paymentIntent: verifiedPaymentIntent!,
+              paymentSucceededAt,
+              walletCreditValidityMonths,
+              expectedLivemode: stripeContext.livemode,
+              providerId,
+            })
+            await applyBookLaterPaymentInTx({
+              tx,
+              payment,
+              allowCreate: existingHold?.status === 'RESOLVED' ? false : true,
+            })
+            return
 
-            // DriveBook promotional residual (face value - what customer paid)
-            const drivebookPromotion = parseFloat((packageFaceValue - amountPaid).toFixed(2));
-
-            // Full platform fee: use sealed value if available, else derive from amounts
-            const packagePlatformFee = sealedPkgFee > 0
-              ? sealedPkgFee
-              : parseFloat((amountPaid - packageFaceValue * (1 - discountPctNum / 100)).toFixed(2));
-
-            // 1. CREDIT wallet with face value
-            // expiresAt: 12 calendar months from this payment confirmation (per product rule)
-            const { getWalletCreditValidityMonths } = await import('@/lib/services/platform-pricing');
-            const validityMonths = await getWalletCreditValidityMonths();
-            const creditExpiresAt = new Date(checkoutSession.created * 1000);
-            creditExpiresAt.setMonth(creditExpiresAt.getMonth() + validityMonths);
-
-            await tx.walletTransaction.create({
-              data: {
-                walletId: wallet.id,
-                type: 'CREDIT',
-                amount: packageFaceValue,
-                description: `Package purchase — ${hours ?? '?'} hours via Stripe Checkout — face value credit`,
-                status: 'CONFIRMED',
-                expiresAt: creditExpiresAt,
-                metadata: {
-                  stripePaymentIntentId: stripePaymentIntId,
-                  stripeCheckoutSessionId: checkoutSession.id,
-                  packageType: packageType ?? 'unknown',
-                  amountPaid,
-                  packageFaceValue,
-                  discountAmount: parseFloat((packageFaceValue - amountPaid + packagePlatformFee).toFixed(2)),
-                  drivebookPromotion,
-                  packagePlatformFee,
-                },
-              },
-            });
-
-            // 2. PROMOTION entry: DriveBook-funded residual (audit only, not spendable)
-            // type:'PLATFORM_SUBSIDY' is intentionally not 'CREDIT' so getWalletBalance()
-            // does not count it twice. The face-value CREDIT above already gives $700.
-            if (drivebookPromotion > 0.001) {
-              await tx.walletTransaction.create({
-                data: {
-                  walletId: wallet.id,
-                  type: 'PLATFORM_SUBSIDY',
-                  amount: drivebookPromotion,
-                  description: `DriveBook promotional subsidy — package discount residual (non-spendable audit record)`,
-                  status: 'CONFIRMED',
-                  metadata: {
-                    stripePaymentIntentId: stripePaymentIntId,
-                    stripeCheckoutSessionId: checkoutSession.id,
-                    subsidyType: 'DRIVEBOOK_PROMOTION',
-                    packageFaceValue,
-                    amountPaid,
-                  },
-                },
-              });
-            }
-
-            // 3. PACKAGE_FEE Transaction: explicit, immutable record of the full platform fee.
-            // Fields match the Transaction Prisma model exactly (no totalAmount, no createdBy).
-            if (packagePlatformFee > 0) {
-              await (tx as any).transaction.create({
-                data: {
-                  type: 'PACKAGE_FEE',
-                  amount: packagePlatformFee,
-                  platformFee: packagePlatformFee,
-                  providerPayout: 0,
-                  commissionRate: 0,
-                  status: 'SETTLED',
-                  stripePaymentIntentId: stripePaymentIntId,
-                  providerId: providerId ?? 'UNKNOWN',
-                  metadata: {
-                    packageFaceValue,
-                    amountPaid,
-                    discountAmount: parseFloat((packageFaceValue - amountPaid + packagePlatformFee).toFixed(2)),
-                    drivebookPromotion,
-                    discountPctNum,
-                    hourlyRateNum,
-                    hoursNum,
-                    stripeCheckoutSessionId: checkoutSession.id,
-                    idempotencyKey: `pkg-fee-checkout-${checkoutSession.id}`,
-                    createdBy: 'STRIPE_WEBHOOK',
-                  },
-                },
-              });
-            }
-
-            logger.info(`Package wallet (Book Later): face=$${packageFaceValue} / paid=$${amountPaid} / promo=+$${drivebookPromotion} / pkg_fee=$${packagePlatformFee} for userId=${userId}`);
-
-            // FinancialLedger — record wallet credit INSIDE transaction (atomic with wallet confirmation)
-            // wallet already fetched/created above, no need to query again
-            if (wallet) {
-              const walletTx = await tx.walletTransaction.findFirst({
-                where: { walletId: wallet.id, type: 'CREDIT', status: 'CONFIRMED',
-                  metadata: { path: ['stripeCheckoutSessionId'], equals: checkoutSession.id } },
-                orderBy: { createdAt: 'desc' },
-              });
-              if (walletTx) {
-                const { recordWalletCredit } = await import('@/lib/services/ledger-operations');
-                await recordWalletCredit({
-                  walletTransactionId: walletTx.id,
-                  userId,
-                  amount: packageFaceValue,
-                  stripePaymentIntentId: typeof payment_intent === 'string' ? payment_intent : checkoutSession.id,
-                  createdBy: 'STRIPE_WEBHOOK',
-                  txClient: tx,
-                });
-              }
-            }
           }, SERIALIZABLE_TX);
     }, { operationName: 'webhook-checkout-session-1' });
 
@@ -887,174 +968,73 @@ async function handleCheckoutCompleted(
 async function handleWalletPaymentSuccess(
   paymentIntent: Stripe.PaymentIntent,
   idempotencyKey: string,
+  stripeContext: VerifiedPlatformStripeContext,
   transactionId?: string,
-  walletId?: string
+  walletId?: string,
 ): Promise<void> {
+  assertStripeObjectLivemode(paymentIntent.livemode, stripeContext.livemode, 'PaymentIntent');
   logger.info(`ðŸ’° Processing wallet payment: transactionId=${transactionId}, walletId=${walletId}`);
+  if (paymentIntent.status !== 'succeeded') {
+    throw new Error(`PaymentIntent ${paymentIntent.id} is not succeeded`)
+  }
+  const paymentIntentId = String(requireStripePaymentIntentId(paymentIntent.id))
+  const metadata = paymentIntent.metadata ?? {}
+  const sourceTransactionId = metadata.transactionId
+  const sourceWalletId = metadata.walletId
+  const sourceUserId = metadata.userId
+  if (
+    typeof sourceWalletId !== 'string' || !sourceWalletId.trim() ||
+    typeof sourceUserId !== 'string' || !sourceUserId.trim()
+  ) {
+    throw new Error(`Wallet PaymentIntent ${paymentIntentId} is missing its wallet or user source identity`)
+  }
+  if (sourceTransactionId != null && (typeof sourceTransactionId !== 'string' || !sourceTransactionId.trim())) {
+    throw new Error(`Wallet PaymentIntent ${paymentIntentId} has malformed transaction source identity`)
+  }
+  if ((transactionId && transactionId !== sourceTransactionId) || (walletId && walletId !== sourceWalletId)) {
+    throw new Error(`Wallet PaymentIntent ${paymentIntentId} source identity does not match its webhook metadata`)
+  }
+  if (!Number.isSafeInteger(paymentIntent.amount_received) || paymentIntent.amount_received <= 0) {
+    throw new Error(`Wallet PaymentIntent ${paymentIntentId} has an invalid received amount`)
+  }
 
-  let confirmedTransactions: any[] = [];
+  // Capture once, outside the serializable retry callback. If wallet-add won
+  // the race, its persisted expiry snapshot remains authoritative and this
+  // helper returns exact replay without creating another credit or fee.
+  const paymentSucceededAt = new Date();
+  const { getWalletCreditValidityMonths } = await import('@/lib/services/platform-pricing');
+  const walletCreditValidityMonths = await getWalletCreditValidityMonths();
 
-  await withSerializableRetry(async () => {
-    await prisma.$transaction(async (tx) => {
-        // Record webhook event
-        await recordWebhookEvent(tx, idempotencyKey, 'payment_intent.succeeded', paymentIntent.id, {
-          transactionId,
-          walletId,
-          amount: paymentIntent.amount / 100,
-          type: 'wallet_purchase'
-        });
-    
-        // Find wallet transaction(s) to confirm
-        let transactions: any[] = [];
-    
-        if (transactionId) {
-          // Specific transaction ID provided
-          const transaction = await tx.walletTransaction.findUnique({
-            where: { id: transactionId }
-          });
-          if (transaction) {
-            transactions = [transaction];
-          }
-        } else if (walletId) {
-          // F-12 FIX: Match by PaymentIntent ID in metadata (explicit correlation)
-          // Fallback to time window only if no PaymentIntent ID match found
-          const paymentIntentId = paymentIntent.id;
-          
-          // Try explicit match first
-          const explicitMatch = await tx.walletTransaction.findFirst({
-            where: {
-              walletId,
-              status: 'PENDING',
-              metadata: {
-                path: ['stripePaymentIntentId'],
-                equals: paymentIntentId
-              }
-            }
-          });
-          
-          if (explicitMatch) {
-            transactions = [explicitMatch];
-          } else {
-            // CORRECTION 2: Legacy time-window fallback — ambiguous when multiple
-            // pending transactions exist. Accept exactly one; reject multiple.
-            const recentPending = await tx.walletTransaction.findMany({
-              where: {
-                walletId,
-                status: 'PENDING',
-                createdAt: { gte: new Date(Date.now() - 10 * 60 * 1000) }
-              }
-            });
-            if (recentPending.length === 1) {
-              // Unambiguous: exactly one pending transaction — confirm it
-              transactions = [recentPending[0]];
-            } else if (recentPending.length > 1) {
-              // Ambiguous: multiple pending transactions — reject rather than guess
-              logger.error('Multiple PENDING wallet transactions found — cannot determine which to confirm', {
-                walletId, paymentIntentId: paymentIntent.id, count: recentPending.length
-              });
-              throw new Error(`Ambiguous wallet confirmation: ${recentPending.length} pending transactions for wallet ${walletId}`);
-            }
-            // recentPending.length === 0: falls through to "No wallet transactions found" below
-          }
-        }
-    
-        if (transactions.length === 0) {
-          logger.error('âŒ No wallet transactions found to confirm');
-          throw new Error('No wallet transactions found');
-        }
-    
-        // Delegate to shared confirmation service — same function as wallet-add.
-        // Owns: amount validation, PENDING-state guard, tx state verification,
-        // and PLATFORM_FEE idempotency. Fix C: webhook now uses conditional
-        // updateMany(status:'PENDING') instead of unconditional update.
-        // CORRECTION 2: Pass the found pending transaction's ID when we have one.
-        // When transactionId is absent but we found a row by explicit PI metadata
-        // match or by unambiguous time-window fallback, use that row's ID so
-        // confirmWalletTopupInTx can do the conditional PENDING?CONFIRMED update.
-        const pendingTxId = transactionId ?? transactions[0]?.id ?? null;
-        const walletIdForConfirm = transactions[0]?.walletId;
-        if (!walletIdForConfirm) throw new Error('No walletId on transaction');
+  const topupResult = await withSerializableRetry(
+    () => prisma.$transaction(async (tx) => {
+      // Event marker, exact source verification and every financial write are
+      // committed together. A failure leaves the webhook retryable.
+      await recordWebhookEvent(tx, idempotencyKey, 'payment_intent.succeeded', paymentIntentId, {
+        transactionId: sourceTransactionId,
+        walletId: sourceWalletId,
+        userId: sourceUserId,
+        amount: paymentIntent.amount_received / 100,
+        type: 'wallet_purchase',
+      })
 
-        const confirmation = await confirmWalletTopupInTx(
-          tx,
-          {
-            walletId:          walletIdForConfirm,
-            paymentIntentId:   paymentIntent.id,
-            piAmountReceived:  paymentIntent.amount_received / 100,
-            piMeta:            paymentIntent.metadata as any,
-            pendingTxId,
-            piCreatedAt:       paymentIntent.created,
-            getValidityMonths: async () => {
-              const { getWalletCreditValidityMonths } = await import('@/lib/services/platform-pricing');
-              return getWalletCreditValidityMonths();
-            },
-          },
-        )
-
-        logger.info(
-          `Wallet top-up confirmed via webhook: ${confirmation.walletTxId} ` +
-          `credit=$${confirmation.creditAmount.toFixed(2)} ` +
-          `fee=$${confirmation.feeAmount.toFixed(2)} ` +
-          `alreadyConfirmed=${confirmation.wasAlreadyConfirmed}`
-        );
-        // CORRECTION 1: Fetch the FRESH confirmed record by walletTxId.
-        // Do NOT reuse the pre-confirmation 'transactions' array — those rows
-        // were read as PENDING and may not reflect the post-confirmation state.
-        const confirmedTx = await tx.walletTransaction.findUnique({
-          where: { id: confirmation.walletTxId },
-        });
-        if (!confirmedTx) throw new Error('Confirmed wallet transaction not found after confirmation');
-        confirmedTransactions = [confirmedTx];
-
-        // Get wallet details for logging
-        const wallet = await tx.clientWallet.findUnique({
-          where: { id: confirmedTx.walletId },
-          include: { user: true }
-        });
-
-        logger.info(`Wallet payment processed: ${wallet?.user?.email} - confirmed tx ${confirmedTx.id}`);
-
-        // FinancialLedger — record wallet credit INSIDE transaction (atomic with wallet confirmation)
-        if (wallet?.user) {
-          const amountAdded = confirmedTransactions
-            .filter((t: any) => t.type === 'CREDIT')
-            .reduce((sum: number, t: any) => sum + t.amount, 0);
-
-          if (amountAdded > 0) {
-            const { recordWalletCredit } = await import('@/lib/services/ledger-operations');
-            await recordWalletCredit({
-              walletTransactionId: confirmedTx.id,
-              userId: wallet.userId,
-              amount: amountAdded,
-              stripePaymentIntentId: paymentIntent.id,
-              createdBy: 'STRIPE_WEBHOOK',
-              txClient: tx,
-            });
-
-            // GP-4.1 FIX: a wallet top-up is a real Stripe collection. It
-            // must increase PlatformLedger.totalCollected, otherwise later
-            // wallet-funded lesson payouts fail the available-balance check
-            // (availableBalance = collected − paidOut − refunded − reserved).
-            // The full amount_received is collected; the top-up fee is
-            // platform revenue, the credited amount funds future lesson
-            // payouts. Guarded on wasAlreadyConfirmed so webhook replays
-            // never double-increment.
-            if (!confirmation.wasAlreadyConfirmed) {
-              const { appendLedgerEntry, incrementLedger } = await import('@/lib/services/ledger-service');
-              const collectedTotal = parseFloat((paymentIntent.amount_received / 100).toFixed(2));
-              await appendLedgerEntry({
-                type: 'PAYMENT_COLLECTED',
-                amount: collectedTotal,
-                referenceId: confirmedTx.id,
-                referenceType: 'WALLET_TRANSACTION',
-                description: `Wallet top-up ${confirmedTx.id} payment captured (PI ${paymentIntent.id})`,
-              }, tx);
-              await incrementLedger({ totalCollected: collectedTotal }, tx);
-            }
-          }
-        }
-              }, SERIALIZABLE_TX);
-  }, { operationName: 'webhook-wallet-payment' });
+      return confirmWalletTopupPaymentIntentInTx({
+        tx,
+        paymentIntent,
+        paymentSucceededAt,
+        walletCreditValidityMonths,
+      })
+    }, SERIALIZABLE_TX),
+    { operationName: 'webhook-wallet-payment' },
+  )
+  const { confirmedTransaction: confirmedTx, confirmation, userEmail } = topupResult
+  const confirmedTransactions = [confirmedTx]
+  logger.info(
+    `Wallet top-up confirmed via webhook: ${confirmation.walletTxId} ` +
+    `credit=$${confirmation.creditAmount.toFixed(2)} ` +
+    `fee=$${confirmation.feeAmount.toFixed(2)} ` +
+    `exactReplay=${confirmation.exactReplay}`,
+  )
+  logger.info(`Wallet payment processed: ${userEmail ?? 'unknown customer'} - confirmed tx ${confirmedTx.id}`)
 
   // AUDIT-01/02 fix (Tier 4): wallet payment — financial tx already committed above.
   // writeAuditLogSafe documents this as explicitly non-critical (receipt/notification path).
@@ -1118,37 +1098,54 @@ async function handleWalletPaymentSuccess(
 
 async function handleBookingPaymentSuccess(
   paymentIntent: Stripe.PaymentIntent,
-  idempotencyKey: string
+  idempotencyKey: string,
+  stripeContext: VerifiedPlatformStripeContext,
 ): Promise<void> {
-  const { id: paymentIntentId, metadata } = paymentIntent;
+  // All current DriveBook PaymentIntent flows, including Book Now package
+  // purchases, are created on the platform account. Refuse Connect events and
+  // mode mismatches before booking, wallet, or ledger effects can be written.
+  assertStripeObjectLivemode(paymentIntent.livemode, stripeContext.livemode, 'PaymentIntent');
+
+  const { id: rawPaymentIntentId, metadata } = paymentIntent;
+  const paymentIntentId = requireStripePaymentIntentId(rawPaymentIntentId);
   const { bookingId, transactionId, walletId, type } = metadata;
 
   // Wallet Checkout is financially credited by checkout.session.completed.
   // If this PaymentIntent is only the embedded PaymentIntent for that flow and
   // has no DriveBook wallet transaction linkage, do not invent a second credit.
   if (type === 'wallet_credit' && !transactionId && !walletId) {
+    assertStripeObjectLivemode(paymentIntent.livemode, stripeContext.livemode, 'PaymentIntent');
     logger.info(`â„¹ï¸ Ignoring embedded wallet_credit PaymentIntent ${paymentIntent.id}; Checkout Session is authoritative`);
+    await recordWebhookEvent(prisma, idempotencyKey, 'payment_intent.succeeded', paymentIntent.id, {
+      type: 'embedded_wallet_checkout_payment',
+      checkoutSessionIsAuthoritative: true,
+    })
     return;
   }
 
   // Handle both booking payments AND wallet/package purchases
   if (!bookingId && !transactionId && !walletId) {
-    logger.error('âŒ No bookingId, transactionId, or walletId in payment intent metadata');
-    await recordWebhookEvent(prisma, idempotencyKey, 'payment_intent.succeeded', paymentIntent.id, {
-      error: 'Missing bookingId, transactionId, or walletId'
-    });
-    return;
+    throw new Error(`PaymentIntent ${paymentIntent.id} has no booking or wallet source identity`)
   }
 
   // âœ… Handle wallet/package purchase (book later)
   if (transactionId || walletId) {
-    await handleWalletPaymentSuccess(paymentIntent, idempotencyKey, transactionId, walletId);
+    await handleWalletPaymentSuccess(paymentIntent, idempotencyKey, stripeContext, transactionId, walletId);
     return;
   }
+
+  if (paymentIntent.status !== 'succeeded') throw new Error(`PaymentIntent ${paymentIntent.id} is not succeeded`)
+  if (String(paymentIntent.currency ?? '').toLowerCase() !== 'aud') {
+    throw new Error(`PaymentIntent ${paymentIntent.id} has an unsupported currency`)
+  }
+  const paymentSucceededAt = new Date()
+  const { getWalletCreditValidityMonths } = await import('@/lib/services/platform-pricing')
+  const walletCreditValidityMonths = await getWalletCreditValidityMonths()
 
   try {
     await withSerializableRetry(async () => {
       await prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`drivebook-booking-payment:${bookingId}`}, 0))`
             // Claim the webhook inside the same DB transaction as the booking mutation.
             await recordWebhookEvent(tx, idempotencyKey, 'payment_intent.succeeded', paymentIntent.id, {
               bookingId,
@@ -1193,6 +1190,22 @@ async function handleBookingPaymentSuccess(
       
           // â”€â”€ Already confirmed (idempotent replay) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
           if (booking.status === 'CONFIRMED' || booking.status === 'COMPLETED') {
+            let replayUserId = booking.customer?.userId
+            if (!replayUserId && booking.customerId) {
+              const customerRecord = await tx.customer.findUnique({ where: { id: booking.customerId } })
+              replayUserId = customerRecord?.userId ?? undefined
+            }
+            if (!replayUserId && booking.customerPhone) {
+              const customerRecord = await tx.customer.findFirst({ where: { phone: booking.customerPhone } })
+              replayUserId = customerRecord?.userId ?? undefined
+            }
+            if (!replayUserId || (paymentIntent.metadata?.userId && paymentIntent.metadata.userId !== replayUserId)) {
+              throw new Error(`Booking ${bookingId} payment customer ownership mismatch`)
+            }
+            const replay = await inspectBookNowPaymentReplay({ tx, booking, paymentIntentId, userId: replayUserId })
+            if (replay.kind !== 'EXACT') {
+              throw new Error(`Booking ${bookingId} payment replay requires reconciliation: ${replay.code}`)
+            }
             logger.info(`â„¹ï¸ Booking ${bookingId} already ${booking.status} â€” skipping wallet ops`);
             return;
           }
@@ -1200,7 +1213,7 @@ async function handleBookingPaymentSuccess(
           // â”€â”€ Strict state machine: only PENDING_PAYMENT â†’ CONFIRMED â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
           if (booking.status !== 'PENDING_PAYMENT') {
             logger.error(`ðŸš¨ Webhook rejected: booking ${bookingId} is in status '${booking.status}' â€” cannot confirm`);
-            return;
+            throw new Error(`Booking ${bookingId} is in status '${booking.status}' and cannot be confirmed by this payment event`)
           }
       
           // ✅ Validate payment amount matches what was charged
@@ -1234,6 +1247,18 @@ async function handleBookingPaymentSuccess(
               where: { phone: booking.customerPhone }
             });
             userId = client?.userId ?? undefined;
+          }
+
+          if (!userId) throw new Error(`Booking ${bookingId} has no verified customer account`)
+          if (paymentIntent.metadata?.bookingId && paymentIntent.metadata.bookingId !== bookingId) {
+            throw new Error(`PaymentIntent ${paymentIntentId} is linked to a different booking`)
+          }
+          if (paymentIntent.metadata?.userId && paymentIntent.metadata.userId !== userId) {
+            throw new Error(`PaymentIntent ${paymentIntentId} is linked to a different customer`)
+          }
+          const priorEffects = await inspectBookNowPaymentReplay({ tx, booking, paymentIntentId, userId })
+          if (priorEffects.kind !== 'NONE') {
+            throw new Error(`Pending booking ${bookingId} already has payment effects: ${'code' in priorEffects ? priorEffects.code : priorEffects.kind}`)
           }
       
           if (!userId) {
@@ -1269,7 +1294,7 @@ async function handleBookingPaymentSuccess(
           {
             const chargeId = (paymentIntent as any).charges?.data[0]?.id;
             const settled = await (tx as any).transaction.updateMany({
-              where: { stripePaymentIntentId: paymentIntentId },
+              where: { bookingId, stripePaymentIntentId: paymentIntentId, status: 'PENDING' },
               data: {
                 status: 'SETTLED',
                 processedAt: new Date(),
@@ -1279,7 +1304,7 @@ async function handleBookingPaymentSuccess(
 
             if (settled.count === 0) {
               const pendingByBooking = await (tx as any).transaction.findFirst({
-                where: { bookingId, type: 'BOOKING_PAYMENT' },
+                where: { bookingId, type: 'BOOKING_PAYMENT', status: 'PENDING' },
                 orderBy: { createdAt: 'desc' },
               });
 
@@ -1418,10 +1443,7 @@ async function handleBookingPaymentSuccess(
 
               // 1. CREDIT wallet with face value
               // expiresAt: 12 calendar months from this payment confirmation (per product rule)
-              const { getWalletCreditValidityMonths: getValidity } = await import('@/lib/services/platform-pricing');
-              const bookNowValidityMonths = await getValidity();
-              const bookNowCreditExpiresAt = new Date(paymentIntent.created * 1000);
-              bookNowCreditExpiresAt.setMonth(bookNowCreditExpiresAt.getMonth() + bookNowValidityMonths);
+              const bookNowCreditExpiresAt = calculateWalletCreditExpiry(paymentSucceededAt, walletCreditValidityMonths)
 
               await tx.walletTransaction.create({
                 data: {
@@ -1432,12 +1454,18 @@ async function handleBookingPaymentSuccess(
                   status: 'CONFIRMED',
                   expiresAt: bookNowCreditExpiresAt,
                   metadata: {
+                    bookingId,
                     stripePaymentIntentId: paymentIntentId,
                     packageTotalPaid,
                     packageFaceValue,
                     discountAmount: parseFloat((packageFaceValue - discountedBase).toFixed(2)),
                     drivebookPromotion,
                     packagePlatformFee,
+                    paymentSucceededAt: paymentSucceededAt.toISOString(),
+                    walletCreditValidityMonths,
+                    hoursNum: packageHours,
+                    hourlyRateNum: lockedHourlyRate,
+                    discountPctNum: lockedDiscountPct,
                   },
                 },
               });
@@ -1450,6 +1478,11 @@ async function handleBookingPaymentSuccess(
                   amount: booking.price,
                   description: `Lesson: ${booking.provider?.user?.name || "Instructor"} — ${new Date(booking.startTime!).toLocaleDateString('en-AU', { timeZone: DEFAULT_TIMEZONE })} ${new Date(booking.startTime!).toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit', timeZone: DEFAULT_TIMEZONE })} (${Number(booking.duration ?? 60)}min) #${bookingId.slice(0, 8)}`,
                   status: 'CONFIRMED',
+                  metadata: {
+                    type: 'BOOKING_PACKAGE_FIRST_LESSON',
+                    sourceBookingId: bookingId,
+                    stripePaymentIntentId: paymentIntentId,
+                  },
                 },
               });
 
@@ -1465,6 +1498,7 @@ async function handleBookingPaymentSuccess(
                     description: `DriveBook promotional subsidy — package discount residual (non-spendable audit record)`,
                     status: 'CONFIRMED',
                     metadata: {
+                      bookingId,
                       stripePaymentIntentId: paymentIntentId,
                       subsidyType: 'DRIVEBOOK_PROMOTION',
                       packageFaceValue,

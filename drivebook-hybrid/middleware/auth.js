@@ -1,6 +1,7 @@
 ﻿'use strict';
 
 const config = require('../utils/config');
+const { createVerifyVapiSecret } = require('../utils/vapi-webhook-auth');
 
 // ── Per-IP rate limiting ──────────────────────────────────────────────────────
 // Gap 21 fix: limits are now applied via Redis when REDIS_URL is configured,
@@ -124,54 +125,14 @@ function checkMapRateLimit(ip) {
  * Configure in Vapi Dashboard → Assistant → Server URL → Secret.
  * Set VAPI_WEBHOOK_SECRET in the hybrid .env to the same value.
  *
- * If VAPI_WEBHOOK_SECRET is not set (unset/empty), verification is skipped with
- * a warning — allowing development without the secret while requiring it in prod.
- * The config.js startup check will warn in dev and hard-fail in production if the
- * var is missing or still set to a placeholder.
+ * VAPI_WEBHOOK_SECRET is required for every webhook request in every environment.
+ * Missing, blank, or incorrect credentials are rejected before dispatch. The
+ * config.js startup check also warns in development and hard-fails in production
+ * when the variable is missing or still set to a placeholder.
  *
  * Only applied to Vapi tool-call routes — health check is excluded.
  */
-function verifyVapiSecret(req, res, next) {
-  // Skip for health check — monitoring tools don't carry Vapi headers
-  if (req.path === '/api/health') return next();
-
-  // Skip for legacy local endpoints — these are internal, not Vapi tool calls
-  if (req.path.startsWith('/api/bookings') || req.path.startsWith('/api/instructor')) {
-    return next();
-  }
-
-  const secret = config.VAPI_WEBHOOK_SECRET;
-
-  if (!secret) {
-    // Not configured — log a warning but allow through (dev-friendly, blocked in prod by config)
-    if (config.NODE_ENV === 'production') {
-      // Config already hard-fails at startup if secret is missing in prod,
-      // but add a runtime safety net here too
-      return res.status(401).json({
-        error: 'Unauthorized',
-        message: 'VAPI_WEBHOOK_SECRET not configured on this service',
-      });
-    }
-    return next();
-  }
-
-  const provided = req.headers['x-vapi-secret']
-    || (() => {
-      // Also accept Bearer token from Authorization header
-      // (VAPI Credential system sends: Authorization: Bearer <secret>)
-      const auth = req.headers['authorization'] || '';
-      return auth.startsWith('Bearer ') ? auth.slice(7) : null;
-    })();
-
-  if (!provided || provided !== secret) {
-    return res.status(401).json({
-      error: 'Unauthorized',
-      message: 'Invalid or missing x-vapi-secret header',
-    });
-  }
-
-  next();
-}
+const verifyVapiSecret = createVerifyVapiSecret(config);
 
 /**
  * ipRateLimit
@@ -233,10 +194,16 @@ function restrictAccess(req, res, next) {
     return next();
   }
 
-  // Legacy local booking and instructor lookup endpoints
+  // Exact retired compatibility endpoints return controlled 410 responses.
+  // They still require the Vapi secret above; no generic booking/instructor
+  // prefix is exempt from the perimeter.
   if (
-    req.path.startsWith('/api/bookings') ||
-    req.path.startsWith('/api/instructor')
+    (req.method === 'POST' && req.path === '/api/bookings') ||
+    (req.method === 'GET' && (
+      req.path === '/api/bookings/lookup' ||
+      req.path === '/api/instructor/lookup' ||
+      /^\/api\/bookings\/[^/]+\/cancellation-policy$/.test(req.path)
+    ))
   ) {
     return next();
   }

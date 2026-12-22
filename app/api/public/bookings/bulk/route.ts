@@ -1,4 +1,4 @@
-﻿// @ts-nocheck
+// @ts-nocheck
 import { logger } from '@/lib/logger';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
@@ -14,6 +14,9 @@ import crypto from 'crypto';
 import { invalidateAvailabilityCache } from '@/lib/services/availability';
 import { validateBookingSubmission } from '@/lib/booking/validateBookingSubmission';
 import { withSerializableRetry } from '@/lib/utils/transaction-retry';
+import { authorizeFinalReceptionistProvider } from '@/lib/voice/final-receptionist-authorization';
+import { createCheckoutSessionInExpectedMode, createCheckoutStripeClient } from '@/lib/stripe/checkout-client';
+import { verifyExpectedPlatformStripeAccount } from '@/lib/services/stripe-account-scope';
 import { checkBufferConflict } from '@/lib/booking/checkBufferConflict';
 import { resolveTimezone, timezoneFromState, localDateTimeToUTC } from '@/lib/utils/timezone';
 
@@ -118,6 +121,19 @@ function buildRequestFingerprint(data: {
   return JSON.stringify(canonical);
 }
 
+// Loopback integration tests use this probe to verify the running app has its
+// outbound-Stripe guard enabled before any booking request is sent.
+export async function GET() {
+  if (
+    process.env.NODE_ENV !== 'production' &&
+    process.env.DRIVEBOOK_HTTP_TEST_MODE === '1' &&
+    process.env.DRIVEBOOK_TEST_STRIPE_MOCK === '1'
+  ) {
+    return NextResponse.json({ stripeCheckoutMock: true })
+  }
+  return NextResponse.json({ error: 'Not found' }, { status: 404 })
+}
+
 export async function POST(req: NextRequest) {
   try {
     const rawBody = await req.json();
@@ -153,6 +169,26 @@ export async function POST(req: NextRequest) {
 
     const body = rawBody;
     const data = bulkBookingSchema.parse(body);
+
+    // Re-authorize receptionist calls before replay or write handling. Public
+    // customer bookings without receptionist context remain customer initiated.
+    const initialProviderAuthorization = await authorizeFinalReceptionistProvider(
+      req,
+      { providerId: data.providerId ?? '' },
+      'book',
+    )
+    if (!initialProviderAuthorization.ok) {
+      return NextResponse.json(
+        { error: initialProviderAuthorization.error },
+        { status: initialProviderAuthorization.status },
+      )
+    }
+    if (
+      initialProviderAuthorization.providerId &&
+      initialProviderAuthorization.providerId !== data.providerId
+    ) {
+      return NextResponse.json({ error: 'Booking provider does not match the assigned receptionist line.' }, { status: 403 })
+    }
     // P2-1 FIX: Do not log full request body Ã¢â‚¬â€ it contains PII (name, email, phone)
     logger.info('Bulk booking request:', { packageType: data.packageType, hours: data.hours, providerId: data.providerId ?? data.instructorQuery, bookingType: data.bookingType });
 
@@ -187,6 +223,13 @@ export async function POST(req: NextRequest) {
       if (existing) {
         if (existing.email !== data.accountHolderEmail) {
           return NextResponse.json({ error: 'Idempotency-Key does not match account' }, { status: 409 });
+        }
+        const replayProviderId = (existing.response as any)?.providerId
+        if (
+          initialProviderAuthorization.providerId &&
+          replayProviderId !== initialProviderAuthorization.providerId
+        ) {
+          return NextResponse.json({ error: 'Idempotency-Key does not match the assigned provider.' }, { status: 403 })
         }
         // PH5-SCH-37 FIX (complete): Compare a canonical request fingerprint stored at
         // booking time against the current request. This catches changed scheduled slots,
@@ -836,8 +879,12 @@ export async function POST(req: NextRequest) {
     // can SMS to the student Ã¢â‚¬â€ a raw client_secret cannot be sent over SMS.
     if (data.bookingType === 'later') {
       try {
-        const Stripe = (await import('stripe')).default;
-        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, { apiVersion: '2026-02-25.clover' });
+        const stripe = createCheckoutStripeClient(process.env.STRIPE_SECRET_KEY);
+        const stripeContext = await verifyExpectedPlatformStripeAccount({
+          stripe,
+          apiKey: process.env.STRIPE_SECRET_KEY,
+          expectedAccountId: process.env.STRIPE_EXPECTED_ACCOUNT_ID,
+        });
 
         const baseUrl = process.env.NEXTAUTH_URL || 'https://drivebook.com.au';
 
@@ -848,7 +895,7 @@ export async function POST(req: NextRequest) {
         // concurrent requests with the same key return the same Stripe session.
         // After session creation, we write the BookingIdempotencyKey record so that
         // subsequent requests (even non-concurrent ones) are handled by the pre-check above.
-        const session = await stripe.checkout.sessions.create({
+        const session = await createCheckoutSessionInExpectedMode(stripe, {
           mode: 'payment',
           line_items: [
             {
@@ -880,7 +927,7 @@ export async function POST(req: NextRequest) {
           cancel_url:  `${baseUrl}/client-dashboard/wallet?payment=cancelled`,
           // Pre-fill email so returning students don't have to type it again
           customer_email: data.accountHolderEmail,
-        }, idempotencyKey ? { idempotencyKey: `book-later-${idempotencyKey}` } : {});
+        }, idempotencyKey ? { idempotencyKey: `book-later-${idempotencyKey}` } : {}, stripeContext.livemode);
 
         // Write the idempotency record so sequential retries are handled by the pre-check.
         // Concurrent retries are handled by Stripe's idempotency key (above).
@@ -1049,6 +1096,19 @@ export async function POST(req: NextRequest) {
 
       booking = await withSerializableRetry(
         () => prisma.$transaction(async (tx) => {
+        const finalProviderAuthorization = await authorizeFinalReceptionistProvider(
+          req,
+          { providerId: resolvedInstructorId },
+          'book',
+          tx,
+        )
+        if (!finalProviderAuthorization.ok) {
+          throw Object.assign(new Error(finalProviderAuthorization.error), {
+            code: 'RECEPTIONIST_AUTH_DENIED',
+            status: finalProviderAuthorization.status,
+          })
+        }
+
         if (startTime && endTime) {
           // Buffer-aware symmetric conflict re-check inside a SERIALIZABLE transaction.
           const bulkConflict = await checkBufferConflict(tx, {
@@ -1577,6 +1637,10 @@ export async function POST(req: NextRequest) {
     // (Idempotency key was already persisted inside the $transaction above)
     return NextResponse.json(responsePayload, { status: 201 });
   } catch (error) {
+    if ((error as any)?.code === 'RECEPTIONIST_AUTH_DENIED') {
+      const status = (error as any).status === 503 ? 503 : ((error as any).status === 401 ? 401 : 403)
+      return NextResponse.json({ error: (error as Error).message }, { status })
+    }
     if (error instanceof z.ZodError) {
       logger.error('Bulk booking Zod error', { issues: error.issues });
       return NextResponse.json({ error: 'Validation failed', issues: error.issues }, { status: 400 });

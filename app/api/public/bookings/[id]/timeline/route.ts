@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { validateCustomerBookingReadProof } from '@/lib/booking/verification'
+import { authorizeFinalReceptionistProvider } from '@/lib/voice/final-receptionist-authorization'
 
 /**
  * GET /api/public/bookings/:id/timeline
@@ -16,18 +18,24 @@ export async function GET(
   { params }: { params: { id: string } }
 ) {
   try {
-    const token = req.nextUrl.searchParams.get('token')
+    const paymentToken = req.headers.get('x-payment-token') ?? req.nextUrl.searchParams.get('token')
+    const verificationToken = req.headers.get('x-verification-token')
     const bookingId = params.id
 
     if (!bookingId) {
       return NextResponse.json({ error: 'Missing booking ID' }, { status: 400 })
+    }
+    if (!paymentToken && !verificationToken) {
+      return NextResponse.json({ error: 'A valid payment token or customer verification is required.' }, { status: 401 })
     }
 
     const booking = await prisma.booking.findUnique({
       where: { id: bookingId },
       include: {
         provider: { select: { name: true } },
-        customer: { select: { name: true } },
+        customer: {
+          select: { name: true, userId: true, user: { select: { id: true, email: true } } },
+        },
       },
     }) as any
 
@@ -35,10 +43,29 @@ export async function GET(
       return NextResponse.json({ error: 'Booking not found' }, { status: 404 })
     }
 
-    // Verify token matches — paymentToken is required unless booking is unpaid
-    // (unpaid bookings have no payment link, so token may be absent)
-    if (booking.paymentToken && token !== booking.paymentToken) {
-      return NextResponse.json({ error: 'Invalid token' }, { status: 403 })
+    const tokenPurpose = verificationToken?.split('.', 1)[0]
+    const receptionistAction = tokenPurpose === 'cancel' || tokenPurpose === 'reschedule'
+      ? tokenPurpose
+      : 'message'
+    const providerAuthorization = await authorizeFinalReceptionistProvider(req, booking, receptionistAction)
+    if (!providerAuthorization.ok) {
+      return NextResponse.json({ error: providerAuthorization.error }, { status: providerAuthorization.status })
+    }
+
+    if (verificationToken) {
+      const authorization = await validateCustomerBookingReadProof({
+        booking,
+        verificationToken,
+      })
+      if (!authorization.ok) {
+        const status = authorization.status === 503 ? 503 : 404
+        return NextResponse.json({ error: status === 503 ? authorization.error : 'Booking not found' }, { status })
+      }
+    } else {
+      if (!booking.paymentToken || paymentToken !== booking.paymentToken) {
+        return NextResponse.json({ error: 'Booking not found' }, { status: 404 })
+      }
+
     }
 
     const instructorName = booking.provider?.name ?? 'your instructor'

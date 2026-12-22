@@ -1,4 +1,4 @@
-﻿/**
+/**
  * lib/services/booking-service.ts
  *
  * The single source of truth for all booking lifecycle transitions.
@@ -66,6 +66,9 @@ export interface RescheduleInput {
   newEndTime:   Date
   reason?:      string
   confirmedPenaltyWaiver?: boolean
+  pickupAddress?: string
+  dropoffAddress?: string
+  notes?: string
 }
 
 export interface CancelResult {
@@ -81,7 +84,7 @@ export interface BookingServiceError extends Error {
         'CHECK_IN_TOO_EARLY' | 'CHECK_IN_TOO_LATE' | 'CHECK_OUT_TOO_SOON' |
         'STRIPE_PAID_PRICE_CHANGE' | 'PACKAGE_DURATION_LOCKED' |
         'CONCURRENT_RESCHEDULE' | 'INVALID_DURATION' | 'REFUND_INTENT_MISSING' |
-        'WALLET_NOT_FOUND_AFTER_REFUND' | 'REFUND_CAP_DATA_MISSING'
+        'WALLET_NOT_FOUND_AFTER_REFUND' | 'REFUND_CAP_DATA_MISSING' | 'CONCURRENT_CANCELLATION'
   detail?: string
 }
 
@@ -243,6 +246,7 @@ export async function rescheduleBooking(
   input: RescheduleInput,
   actorId: string,
   actorRole: ActorRole,
+  finalAuthorization?: (tx: any, booking: any) => Promise<void>,
 ): Promise<any | { requiresConfirmation: true; hoursUntil: number; warning: string }> {
   const { newStartTime, newEndTime, reason, confirmedPenaltyWaiver } = input
 
@@ -334,9 +338,35 @@ export async function rescheduleBooking(
   let updated: any
   await withSerializableRetry(async () => {
     updated = await prisma.$transaction(async (tx) => {
+      // Optional channel authorization callback runs in the same transaction
+      // immediately before the existing lifecycle mutation. Use a fresh booking
+      // read so the callback validates current provider and customer ownership.
+      if (finalAuthorization) {
+        const currentBooking = await tx.booking.findUnique({
+          where: { id: bookingId },
+          include: { provider: true, customer: true },
+        }) as any
+        if (!currentBooking) {
+          throw makeError('BOOKING_NOT_FOUND', 'Booking not found')
+        }
+        if (currentBooking.providerId !== booking.providerId) {
+          throw makeError('CONCURRENT_RESCHEDULE', 'Booking ownership changed concurrently. Please reload and try again.')
+        }
+        if (currentBooking.status === 'COMPLETED') {
+          throw makeError('ALREADY_COMPLETED', 'Cannot reschedule a completed booking')
+        }
+        if (currentBooking.status === 'CANCELLED') {
+          throw makeError('ALREADY_CANCELLED', 'Cannot reschedule a cancelled booking')
+        }
+        if (currentBooking.status !== booking.status) {
+          throw makeError('CONCURRENT_RESCHEDULE', 'Booking state changed concurrently. Please reload and try again.')
+        }
+        await finalAuthorization(tx, currentBooking)
+      }
+
       // CAS on rescheduleCount — prevents concurrent double-reschedule
       const casResult = await (tx as any).booking.updateMany({
-        where: { id: bookingId, rescheduleCount: currentRescheduleCount },
+        where: { id: bookingId, providerId: booking.providerId, status: booking.status, rescheduleCount: currentRescheduleCount },
         data:  { rescheduleCount: { increment: 1 } },
       })
       if (casResult.count === 0)
@@ -407,6 +437,9 @@ export async function rescheduleBooking(
         rescheduledFrom: [...existingHistory, historyEntry],
         // rescheduleCount already incremented by CAS above
         ...financialUpdate,
+        ...(input.pickupAddress !== undefined ? { pickupAddress: input.pickupAddress } : {}),
+        ...(input.dropoffAddress !== undefined ? { dropoffAddress: input.dropoffAddress } : {}),
+        ...(input.notes !== undefined ? { notes: input.notes } : {}),
       }
       if (!booking.originalStartTime && booking.startTime) updateData.originalStartTime = booking.startTime
       if (isInsidePenaltyWindow) updateData.isNonRefundable = true
@@ -1051,6 +1084,52 @@ async function calculatePartialPackageRefund(booking: any): Promise<number> {
   return capRefundAtChargedAmount(booking, parseFloat(refundableBase.toFixed(2)))
 }
 
+export interface CancellationRefundCalculation {
+  calculatedAt: Date
+  refundPercentage: number
+  refundAmount: number
+  hoursNotice: number
+  isPast: boolean
+  isNonRefundable: boolean
+  lateWindowHours: number
+}
+
+/** Shared policy calculation for cancellation previews and the final operation. */
+export async function calculateCancellationRefund(
+  booking: any,
+  options: { now?: Date; lateWindowHours?: number } = {},
+): Promise<CancellationRefundCalculation> {
+  const calculatedAt = options.now ?? new Date()
+  const settings = options.lateWindowHours === undefined
+    ? await (prisma as any).platformSettings.findFirst({ select: { lateCancellationWindowHours: true } }).catch(() => null)
+    : null
+  const lateWindowHours = Number(options.lateWindowHours ?? settings?.lateCancellationWindowHours ?? 24)
+  const originalTime = new Date(booking.originalStartTime || booking.startTime || calculatedAt)
+  const currentTime = new Date(booking.startTime || calculatedAt)
+  const policyTime = originalTime < currentTime ? originalTime : currentTime
+  const hoursNotice = (policyTime.getTime() - calculatedAt.getTime()) / 3_600_000
+  const isPast = hoursNotice < 0
+  const isNonRefundable = booking.isNonRefundable === true
+  const terminal = ['CANCELLED', 'COMPLETED', 'EXPIRED', 'NO_SHOW'].includes(booking.status)
+
+  if (!booking.isPaid || booking.status === 'PENDING_PAYMENT' || terminal || isPast || isNonRefundable) {
+    return { calculatedAt, refundPercentage: 0, refundAmount: 0, hoursNotice, isPast, isNonRefundable, lateWindowHours }
+  }
+
+  const baseRefundAmount = await calculatePartialPackageRefund(booking)
+  const fullRefundWindow = lateWindowHours * 2
+  let refundPercentage = 0
+  let refundAmount = 0
+  if (hoursNotice >= fullRefundWindow) {
+    refundPercentage = 100
+    refundAmount = baseRefundAmount
+  } else if (hoursNotice >= lateWindowHours) {
+    refundPercentage = 50
+    refundAmount = toNumber(roundAmount(multiplyAmount(toDecimal(baseRefundAmount), 0.5), 2))
+  }
+  return { calculatedAt, refundPercentage, refundAmount, hoursNotice, isPast, isNonRefundable, lateWindowHours }
+}
+
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Package Cancellation Approval Workflow (PKG-3)
@@ -1450,7 +1529,8 @@ export async function cancelBooking(
   bookingId: string,
   actorId: string,
   actorRole: ActorRole,
-  reason?: string
+  reason?: string,
+  finalAuthorization?: (tx: any, booking: any) => Promise<void>,
 ): Promise<{ booking: any } & CancelResult> {
   const booking = await prisma.booking.findUnique({
     where: { id: bookingId },
@@ -1469,36 +1549,10 @@ export async function cancelBooking(
     assertPlatformPaymentMode(booking.provider ?? {})
   }
 
-  const now = new Date()
-  const originalTime = new Date((booking as any).originalStartTime || booking.startTime || now)
-  const currentTime  = new Date(booking.startTime || now)
-  const policyTime   = originalTime < currentTime ? originalTime : currentTime
-  const hoursNotice  = (policyTime.getTime() - now.getTime()) / 3_600_000
-  const isPast       = hoursNotice < 0
-  const isNonRefundable = (booking as any).isNonRefundable === true
-
-  const settings = await (prisma as any).platformSettings.findFirst({
-    select: { lateCancellationWindowHours: true },
-  }).catch(() => null)
-  const lateWindow      = settings?.lateCancellationWindowHours ?? 24
-  const fullRefundWindow = lateWindow * 2
-
-  let refundPercentage = 0
-  let refundAmount     = 0
-
-  if (!isNonRefundable && !isPast) {
-    // Calculate base refundable amount using tier-aware package logic
-    const baseRefundAmount = await calculatePartialPackageRefund(booking)
-
-    // Apply time-based cancellation policy
-    if (hoursNotice >= fullRefundWindow) {
-      refundPercentage = 100
-      refundAmount     = baseRefundAmount
-    } else if (hoursNotice >= lateWindow) {
-      refundPercentage = 50
-      refundAmount     = toNumber(roundAmount(multiplyAmount(toDecimal(baseRefundAmount), 0.5), 2))
-    }
-  }
+  const calculation = await calculateCancellationRefund(booking)
+  const { calculatedAt: now, refundPercentage, refundAmount, hoursNotice } = calculation
+  const isPast = calculation.isPast
+  const isNonRefundable = calculation.isNonRefundable
 
   // ── Phase F refund-destination split ─────────────────────────────────────────
   // Requirement 1: card-paid cancellations must NOT generate wallet credits
@@ -1517,6 +1571,37 @@ export async function cancelBooking(
       'REFUND_INTENT_MISSING',
       `Card-paid booking ${bookingId} has no paymentIntentId — cannot issue a Stripe refund, and wallet credit is suppressed (Phase F fail-closed). Resolve the payment record manually.`
     )
+  }
+
+  const checkCurrentAuthorization = async (tx: any) => {
+    const current = await tx.booking.findUnique({
+      where: { id: bookingId },
+      include: { customer: true, provider: { include: { user: true } } },
+    }) as any
+    if (!current) throw makeError('BOOKING_NOT_FOUND', 'Booking not found')
+    const policyFields = ['providerId', 'customerId', 'status', 'startTime', 'originalStartTime',
+      'isNonRefundable', 'isPaid', 'source', 'paymentIntentId', 'price', 'packageHours',
+      'packageTotalPaid', 'lockedHourlyRate', 'lockedDiscountPct', 'lockedDiscountMinHours']
+    const normalize = (value: any) => value instanceof Date ? value.toISOString() : value == null ? value : String(value)
+    if (policyFields.some((field) => normalize(current[field]) !== normalize(booking[field]))) {
+      throw makeError('CONCURRENT_CANCELLATION', 'Booking changed while cancellation was being prepared. Please reload and try again.')
+    }
+    if (current.provider?.paymentMode !== booking.provider?.paymentMode) {
+      throw makeError('CONCURRENT_CANCELLATION', 'Provider payment settings changed. Please reload and try again.')
+    }
+    if (current.status === 'CANCELLED' || current.status === 'COMPLETED' ||
+        current.status === 'EXPIRED' || current.status === 'NO_SHOW') {
+      throw makeError('ALREADY_CANCELLED', 'Booking is no longer cancellable')
+    }
+    await finalAuthorization?.(tx, current)
+    return current
+  }
+
+  // Preserve the existing external Stripe-before-mutation ordering, but fail
+  // authorization before any refund request when the caller has a final guard.
+  // The same guard is repeated in the mutation transaction below.
+  if (finalAuthorization) {
+    await prisma.$transaction(async (tx) => { await checkCurrentAuthorization(tx) })
   }
 
   let stripeRefund: any = null
@@ -1541,10 +1626,17 @@ export async function cancelBooking(
   let updated: any
   try {
     updated = await prisma.$transaction(async (tx) => {
+      const currentBooking = await checkCurrentAuthorization(tx)
       const guard = await tx.booking.updateMany({
-        where: { id: bookingId, status: { notIn: ['CANCELLED', 'COMPLETED', 'EXPIRED', 'NO_SHOW'] } },
+        where: {
+          id: bookingId,
+          providerId: currentBooking.providerId,
+          customerId: currentBooking.customerId,
+          status: currentBooking.status,
+        },
         data: {
           status: 'CANCELLED',
+          cancelledAt: now,
           notes: `${booking.notes || ''}\n\nCancelled ${now.toISOString()}. Refund: ${refundPercentage}% ($${refundAmount.toFixed(2)})`.trim(),
           ...(stripeRefund?.id ? { stripeRefundId: stripeRefund.id } : {}),
         },
@@ -1599,7 +1691,7 @@ export async function cancelBooking(
       })
 
       return tx.booking.findUnique({ where: { id: bookingId } })
-    })
+    }, { isolationLevel: 'Serializable', maxWait: 5000, timeout: 10000 })
   } catch (txErr: any) {
     if (stripeRefund?.id) {
       // Stripe refund succeeded but the DB transaction failed — critical partial

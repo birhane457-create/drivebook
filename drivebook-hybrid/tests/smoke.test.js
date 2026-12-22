@@ -19,6 +19,11 @@ jest.mock('../services/database-service', () => ({
   },
 }));
 
+jest.mock('../utils/prisma', () => ({
+  $queryRaw: jest.fn(() => Promise.reject(new Error('Database disabled in smoke tests'))),
+  booking: { create: jest.fn() },
+}));
+
 jest.mock('../services/instructor-service', () => ({
   findInstructorByPhone: jest.fn(() => Promise.resolve(null)),
 }));
@@ -44,37 +49,28 @@ describe('Health endpoint', () => {
   });
 });
 
-describe('Booking API  validation', () => {
-  test('returns 400 on invalid phone number', async () => {
+describe('Legacy local booking API', () => {
+  test('returns 410 and no longer creates a booking or sends SMS', async () => {
+    const prisma = require('../utils/prisma');
+    const smsService = require('../services/sms-service');
     const res = await request(app).post('/api/bookings').send({
       instructorId: 'inst-123', clientName: 'John Smith',
-      clientPhone: 'badphone', date: '2050-01-01', time: '09:00', duration: 60,
+      clientPhone: '+61412345678', date: '2050-01-01', time: '09:00', duration: 60,
     });
-    expect(res.status).toBe(400);
-  });
-
-  test('returns 400 on past date', async () => {
-    const res = await request(app).post('/api/bookings').send({
-      instructorId: 'inst-123', clientName: 'John Smith',
-      clientPhone: '+61412345678', date: '2000-01-01', time: '09:00', duration: 60,
-    });
-    expect(res.status).toBe(400);
-  });
-
-  test('returns 400 on out-of-hours time', async () => {
-    const res = await request(app).post('/api/bookings').send({
-      instructorId: 'inst-123', clientName: 'John Smith',
-      clientPhone: '+61412345678', date: '2050-01-01', time: '23:00', duration: 60,
-    });
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(410);
+    expect(res.body).toMatchObject({ code: 'BOOKING_ROUTE_RETIRED' });
+    expect(prisma.booking.create).not.toHaveBeenCalled();
+    expect(smsService.sendBookingConfirmation).not.toHaveBeenCalled();
   });
 });
 
 describe('Instructor lookup', () => {
-  test('GET /api/instructor/lookup returns 404 when instructor not found', async () => {
+  test('retires the legacy arbitrary-phone lookup without querying its cache', async () => {
+    const instructorService = require('../services/instructor-service');
     const res = await request(app)
       .get('/api/instructor/lookup?phone=0499999999')
-      .expect(404);
+      .expect(410);
     expect(res.body).toHaveProperty('error');
+    expect(instructorService.findInstructorByPhone).not.toHaveBeenCalled();
   });
 });

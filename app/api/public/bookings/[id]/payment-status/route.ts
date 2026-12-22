@@ -15,6 +15,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { authorizeFinalReceptionistProvider } from '@/lib/voice/final-receptionist-authorization'
 
 export const dynamic = 'force-dynamic'
 
@@ -26,7 +27,7 @@ export async function GET(
 ) {
   try {
     const { searchParams } = new URL(req.url)
-    const token = searchParams.get('token')
+    const token = req.headers.get('x-payment-token') ?? searchParams.get('token')
 
     if (!token) {
       return NextResponse.json({ error: 'Payment token required' }, { status: 401 })
@@ -48,6 +49,11 @@ export async function GET(
 
     if (!booking) {
       return NextResponse.json({ error: 'Booking not found' }, { status: 404 })
+    }
+
+    const providerAuthorization = await authorizeFinalReceptionistProvider(req, booking, 'message')
+    if (!providerAuthorization.ok) {
+      return NextResponse.json({ error: providerAuthorization.error }, { status: providerAuthorization.status })
     }
 
     // Token validation

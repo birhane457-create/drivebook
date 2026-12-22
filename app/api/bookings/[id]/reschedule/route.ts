@@ -6,6 +6,7 @@ import { googleCalendarService } from '@/lib/services/googleCalendar'
 import { z } from 'zod'
 import { notifyBookingRescheduled, notifyClientBookingRescheduled } from '@/lib/services/notifications'
 import { getNotifChannels } from '@/lib/config/platform-settings'
+import { assertSessionBookingMutationAccess } from '@/lib/booking/session-booking-authorization'
 
 export const dynamic = 'force-dynamic'
 
@@ -25,7 +26,7 @@ export async function PATCH(
 ) {
   try {
     const session = await getServerSession(authOptions)
-    if (!session?.user?.providerId) {
+    if (!session?.user?.id || !session.user.providerId) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
@@ -104,6 +105,11 @@ export async function PATCH(
       { newStartTime: newStart, newEndTime: newEnd, reason: data.reason, confirmedPenaltyWaiver: data.confirmedPenaltyWaiver },
       session!.user!.id,
       'provider',
+      (tx, currentBooking) => assertSessionBookingMutationAccess(tx, currentBooking, {
+        userId: session!.user!.id!,
+        mode: 'provider',
+        expectedProviderId: session!.user!.providerId,
+      }),
     )
 
     if ('requiresConfirmation' in result) {
@@ -193,6 +199,9 @@ export async function PATCH(
     }
     if (code === 'CONCURRENT_RESCHEDULE') {
       return NextResponse.json({ error: (error as Error).message, code }, { status: 409 })
+    }
+    if (code === 'UNAUTHORIZED') {
+      return NextResponse.json({ error: (error as Error).message, code }, { status: 403 })
     }
     console.error('Reschedule error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

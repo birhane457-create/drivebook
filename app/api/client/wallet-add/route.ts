@@ -3,18 +3,62 @@ import { getServerSession } from 'next-auth/next';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { walletRateLimit, checkRateLimit, getRateLimitIdentifier } from '@/lib/ratelimit';
-import { recordWalletCredit } from '@/lib/services/ledger-operations';
 import { getAccountBalance, buildAccount, AccountType } from '@/lib/services/ledger';
 import { getWalletBalance, getOrCreateWallet } from '@/lib/services/wallet-helpers';
 import { sendWalletTopUpReceipt } from '@/lib/services/receipt-bridge';
-import { parseTopupMetadata, confirmWalletTopup, TopupConfirmationError } from '@/lib/services/wallet-topup-fee';
-import { getPlatformPricing } from '@/lib/services/platform-pricing';
+import { parseTopupMetadata } from '@/lib/services/wallet-topup-fee';
+import { inspectWalletTopupReplay } from '@/lib/services/wallet-topup-replay';
+import { requireStripePaymentIntentId } from '@/lib/services/stripe-payment-intent';
+import { assertStripeObjectLivemode, verifyExpectedPlatformStripeAccount } from '@/lib/services/stripe-account-scope';
+import {
+  confirmWalletTopupWithLedgerInTx,
+  WalletTopupReplayMismatchError,
+  withWalletTopupSerializableTransaction,
+} from '@/lib/services/wallet-topup-atomic';
 import { z } from 'zod';
+import { stripe, stripeService } from '@/lib/services/stripe';
 import { Prisma } from '@prisma/client';
-import { stripeService } from '@/lib/services/stripe';
 
 
 export const dynamic = 'force-dynamic';
+
+type WalletTopupReplayInput = Parameters<typeof inspectWalletTopupReplay>[0]
+type WalletTopupReplayLookup = Omit<WalletTopupReplayInput, 'db'>
+
+async function inspectWalletTopupReplayConsistently(input: WalletTopupReplayLookup) {
+  return withWalletTopupSerializableTransaction({
+    db: prisma,
+    operationName: 'wallet-topup-replay-snapshot',
+    run: (tx) => inspectWalletTopupReplay({ ...input, db: tx }),
+  })
+}
+
+async function exactWalletTopupDuplicateResponse(userId: string, walletTransaction: any) {
+  const balance = await getWalletBalance(userId)
+  return NextResponse.json({
+    success: true,
+    duplicate: true,
+    wallet: { balance: balance.balance, totalPaid: balance.totalPaid, creditsRemaining: balance.balance },
+    transaction: {
+      id: walletTransaction.id,
+      amount: walletTransaction.amount,
+      createdAt: walletTransaction.createdAt,
+    },
+  })
+}
+
+function isWalletUniqueConflict(error: unknown) {
+  return (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') ||
+    (error instanceof Error && error.message.startsWith('Duplicate ledger entry detected:'))
+}
+
+function isSerializableConflict(error: unknown) {
+  return (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') ||
+    (error instanceof Error && (
+      error.message.includes('40001') ||
+      error.message.includes('could not serialize access due to concurrent')
+    ))
+}
 
 // Input validation — amount here is the chargeAmount (topupAmount + platformFee).
 // Min/max are validated against PlatformSettings after Stripe verification, not here,
@@ -30,6 +74,7 @@ const walletAddSchema = z.object({
 });
 
 export async function POST(req: NextRequest) {
+  let duplicateReplayInput: WalletTopupReplayLookup | null = null
   try {
     const session = await getServerSession(authOptions);
     
@@ -61,7 +106,28 @@ export async function POST(req: NextRequest) {
 
     // FIXED: Validate input
     const body = await req.json();
-    const { amount, paymentIntentId } = walletAddSchema.parse(body);
+    const { amount, paymentIntentId: suppliedPaymentIntentId } = walletAddSchema.parse(body);
+    let paymentIntentId: string;
+    try {
+      // Validate the identifier before making an outbound Stripe lookup.
+      paymentIntentId = requireStripePaymentIntentId(suppliedPaymentIntentId);
+    } catch {
+      return NextResponse.json({ error: 'Invalid payment intent' }, { status: 400 });
+    }
+
+    let stripeContext: Awaited<ReturnType<typeof verifyExpectedPlatformStripeAccount>>;
+    try {
+      stripeContext = await verifyExpectedPlatformStripeAccount({
+        stripe,
+        apiKey: process.env.STRIPE_SECRET_KEY,
+        expectedAccountId: process.env.STRIPE_EXPECTED_ACCOUNT_ID,
+      });
+    } catch (error) {
+      console.error('[wallet-add] Stripe platform account verification failed', {
+        code: (error as { code?: unknown })?.code,
+      });
+      return NextResponse.json({ error: 'Stripe account verification unavailable' }, { status: 503 });
+    }
 
     const user = await prisma.user.findUnique({
       where: { email: session!.user!.email },
@@ -82,6 +148,7 @@ export async function POST(req: NextRequest) {
     // Don't accept any paymentIntentId without Stripe confirmation
     // This prevents fraud where attacker could call wallet-add with a fake/pending intent ID
     let paymentIntent: any;
+    let successfulPaymentVerifiedAt: Date | null = null;
     try {
       paymentIntent = await stripeService.retrievePaymentIntent(paymentIntentId);
       
@@ -92,12 +159,17 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      // Account identity was verified before the lookup; mode remains a
+      // separate property check on the retrieved PaymentIntent.
+      assertStripeObjectLivemode(paymentIntent.livemode, stripeContext.livemode, 'PaymentIntent');
+
       if (paymentIntent.status !== 'succeeded') {
         return NextResponse.json(
           { error: `Payment not confirmed (status: ${paymentIntent.status})` },
           { status: 400 }
         );
       }
+      successfulPaymentVerifiedAt = new Date();
 
       // Amount validation: compare against chargeAmount (topupAmount + platformFee),
       // not the topupAmount alone. For legacy top-ups with no fee metadata, fall back
@@ -191,21 +263,36 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
+    if (!successfulPaymentVerifiedAt) {
+      return NextResponse.json({ error: 'Payment success could not be verified' }, { status: 503 });
+    }
     
-    // Fast-path idempotency: if already confirmed by an earlier call, return it now.
-    const existingConfirmed = await prisma.walletTransaction.findFirst({
-      where: {
-        walletId: wallet.id, status: 'CONFIRMED', type: 'CREDIT',
-        metadata: { path: ['stripePaymentIntentId'], equals: paymentIntentId }
-      }
-    });
-    if (existingConfirmed) {
-      const newBal = await getWalletBalance(user.id);
+    // A persisted CREDIT alone is not proof that the top-up completed. Compare
+    // the credit, optional fee, and ledger entry before acknowledging a replay.
+    const { getWalletCreditValidityMonths } = await import('@/lib/services/platform-pricing')
+    const validityMonths = await getWalletCreditValidityMonths()
+    // This server timestamp is the stable DriveBook observation of successful
+    // payment. If another path commits first, its persisted snapshot wins.
+    const paymentSucceededAt = successfulPaymentVerifiedAt
+    duplicateReplayInput = {
+      walletId: wallet.id,
+      userId: user.id,
+      paymentIntentId,
+      paymentIntentCurrency: paymentIntent.currency,
+      transactionId: paymentIntent.metadata?.transactionId ?? null,
+      expected: parseTopupMetadata(paymentIntent.metadata, paymentIntent.amount_received / 100),
+    }
+    const replay = await inspectWalletTopupReplayConsistently(duplicateReplayInput)
+    if (replay.kind === 'MISMATCH') {
+      console.error(`[wallet-add] Reconciliation required for ${paymentIntentId}: ${replay.code}`);
       return NextResponse.json({
-        success: true, duplicate: true,
-        wallet: { balance: newBal.balance, totalPaid: newBal.totalPaid, creditsRemaining: newBal.balance },
-        transaction: { id: existingConfirmed.id, amount: existingConfirmed.amount, createdAt: existingConfirmed.createdAt }
-      });
+        error: 'Existing payment records do not exactly match this top-up. Manual reconciliation is required.',
+        code: 'PAYMENT_RECONCILIATION_REQUIRED',
+        reason: replay.code,
+      }, { status: 409 });
+    }
+    if (replay.kind === 'EXACT') {
+      return exactWalletTopupDuplicateResponse(user.id, replay.walletTransaction)
     }
 
     const previousBalance = await getWalletBalance(user.id);
@@ -270,37 +357,35 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Delegate to the shared confirmation service. Both wallet-add and the webhook
-    // call this function so the confirmation logic is defined exactly once.
-    const confirmation = await confirmWalletTopup(
-      prisma,
-      {
-        walletId:          wallet.id,
-        paymentIntentId,
-        piAmountReceived:  paymentIntent.amount_received / 100,
-        piMeta:            paymentIntent.metadata,
-        pendingTxId,
-        piCreatedAt:       paymentIntent.created,
-        getValidityMonths: async () => {
-          const { getWalletCreditValidityMonths } = await import('@/lib/services/platform-pricing');
-          return getWalletCreditValidityMonths();
+    // Fetch policy before the write transaction. Stripe has already been verified;
+    // the transaction below contains only local wallet, fee, and ledger writes.
+    const confirmation = await withWalletTopupSerializableTransaction({
+      db: prisma,
+      operationName: 'wallet-topup-credit-fee-ledger',
+      run: (tx) => confirmWalletTopupWithLedgerInTx({
+        tx,
+        confirmation: {
+          walletId: wallet.id,
+          paymentIntentId,
+          piAmountReceived: paymentIntent.amount_received / 100,
+          piMeta: paymentIntent.metadata,
+          pendingTxId,
+          piCreatedAt: paymentIntent.created,
+          paymentSucceededAt,
+          getValidityMonths: async () => validityMonths,
         },
-      },
-    )
+        userId: user.id,
+        paymentIntentCurrency: paymentIntent.currency,
+        createdBy: session!.user!.id,
+      }),
+    })
+
+    if (confirmation.exactReplay && confirmation.replayWalletTransaction) {
+      return exactWalletTopupDuplicateResponse(user.id, confirmation.replayWalletTransaction)
+    }
 
     const { walletTxId, creditAmount } = confirmation;
 
-        // Ledger entry records creditAmount (what the student receives in their wallet),
-    // not the charge total. The platform fee is a separate revenue line.
-    // recordWalletCredit is idempotent via paymentIntentId-based idempotency key.
-    await recordWalletCredit({
-      walletTransactionId: walletTxId,
-      userId: user.id,
-      amount: creditAmount,                     // FIX: was `amount` (chargeAmount) — now creditAmount
-      stripePaymentIntentId: paymentIntentId,
-      createdBy: session!.user!.id
-    });
-    
     // Get updated balance after transaction
     const newBalance = await getWalletBalance(user.id);
 
@@ -351,16 +436,49 @@ export async function POST(req: NextRequest) {
     });
 
   } catch (error) {
-    // P0-01B: Unique constraint violation — concurrent request already credited this PaymentIntent.
-    // The database unique index on metadata->>'stripePaymentIntentId' rejected the second insert.
-    // Return 409 so the caller knows the payment was already processed, not a server fault.
-    if (
-      error instanceof Prisma.PrismaClientKnownRequestError &&
-      error.code === 'P2002'
-    ) {
-      console.warn(`[P0-01B] Concurrent duplicate wallet credit blocked by DB constraint: ${error.meta?.target}`);
+    // Unique and serialization errors are concurrency signals only. A duplicate
+    // is acknowledged only after a fresh serializable read verifies every effect.
+    const uniqueConflict = isWalletUniqueConflict(error)
+    const serializationConflict = isSerializableConflict(error)
+    if (error instanceof WalletTopupReplayMismatchError) {
+      console.error(`[wallet-add] Reconciliation required for ${duplicateReplayInput?.paymentIntentId ?? 'unknown payment'}: ${error.code}`)
+      return NextResponse.json({
+        error: 'Existing payment records do not exactly match this top-up. Manual reconciliation is required.',
+        code: 'PAYMENT_RECONCILIATION_REQUIRED',
+        reason: error.code,
+      }, { status: 409 })
+    }
+    if (uniqueConflict || serializationConflict) {
+      console.warn('[wallet-add] Financial transaction conflict; verifying persisted effects')
+      if (duplicateReplayInput) {
+        try {
+          const replay = await inspectWalletTopupReplayConsistently(duplicateReplayInput)
+          if (replay.kind === 'EXACT') {
+            return exactWalletTopupDuplicateResponse(duplicateReplayInput.userId, replay.walletTransaction)
+          }
+          if (replay.kind === 'MISMATCH' || uniqueConflict) {
+            return NextResponse.json({
+              error: 'A financial transaction conflict could not be verified as an exact replay. Manual reconciliation is required.',
+              code: 'PAYMENT_RECONCILIATION_REQUIRED',
+              reason: replay.kind === 'MISMATCH' ? replay.code : `REPLAY_${replay.kind}`,
+            }, { status: 409 })
+          }
+        } catch (verificationError) {
+          console.error('Wallet top-up conflict re-verification failed:', verificationError)
+          return NextResponse.json({
+            error: 'Unable to verify the existing financial records. Manual reconciliation is required.',
+            code: 'PAYMENT_RECONCILIATION_REQUIRED',
+          }, { status: 503 })
+        }
+      }
+      if (serializationConflict) {
+        return NextResponse.json({
+          error: 'Wallet top-up transaction could not be serialized. Retry the same request.',
+          code: 'WALLET_TOPUP_RETRYABLE_CONFLICT',
+        }, { status: 503 })
+      }
       return NextResponse.json(
-        { error: 'Payment already processed', code: 'PAYMENT_ALREADY_CREDITED' },
+        { error: 'A unique financial record conflict requires reconciliation.', code: 'PAYMENT_RECONCILIATION_REQUIRED' },
         { status: 409 }
       );
     }

@@ -4,12 +4,8 @@
  * Public reschedule endpoint for AI voice agent and client self-service.
  * No instructor auth session required.
  *
- * Security:
- *   - verificationToken (optional but recommended): short-lived token from
- *     POST /api/verifications/otp/confirm, stored as `verified:{token}` in
- *     User.resetToken. When provided, identity is verified before rescheduling.
- *   - Without a token the endpoint still works (for backward compat with
- *     simple voice flows), but the caller should ideally complete OTP first.
+ * Security: rescheduling always requires a short-lived, single-use OTP token
+ * whose purpose, contact, owner and expiry match the booking.
  *
  * Slot conflict checking:
  *   - Uses availabilityService.checkDoubleBooking (same as authenticated route)
@@ -29,6 +25,8 @@ import {
 import { getNotifChannels } from '@/lib/config/platform-settings'
 import { localDateTimeToUTC, resolveTimezone, timezoneFromState, DEFAULT_TIMEZONE } from '@/lib/utils/timezone'
 import { validateBookingSubmission } from '@/lib/booking/validateBookingSubmission'
+import { bindCustomerBookingLifecycleProof, consumeCustomerBookingLifecycleProof } from '@/lib/booking/verification'
+import { authorizeFinalReceptionistProvider } from '@/lib/voice/final-receptionist-authorization'
 
 export const dynamic = 'force-dynamic'
 
@@ -41,18 +39,11 @@ const rescheduleSchema = z.object({
   duration: z.number().int().positive().optional(),
   /** Human-readable reason for rescheduling */
   reason: z.string().max(500).optional(),
-  /**
-   * Short-lived token from POST /api/verifications/otp/confirm.
-   * When provided, the user's identity is verified before rescheduling.
-   * When omitted, the reschedule proceeds without identity verification
-   * (suitable for simple voice flows where OTP was already confirmed
-   * earlier in the call, or for low-risk rescheduling scenarios).
-   */
-  verificationToken: z.string().optional(),
-  /** Phone number of the client — required when verificationToken is provided */
-  phone: z.string().optional(),
-  /** Email of the client — alternative to phone for token lookup */
-  email: z.string().email().optional(),
+  /** Short-lived, one-use reschedule-purpose token from OTP confirmation. */
+  verificationToken: z.string().max(80).optional(),
+  /** Booking owner contact used to bind the token to the customer record. */
+  phone: z.string().max(40).optional(),
+  email: z.string().email().max(254).optional(),
 })
 
 export async function POST(
@@ -66,10 +57,13 @@ export async function POST(
     // ── 1. Load booking ──────────────────────────────────────────────────────
     const booking = await prisma.booking.findUnique({
       where: { id: params.id },
-      include: { customer: true,
-        provider: {
-          include: { user: true },
+      include: {
+        customer: {
+          include: {
+            user: { select: { id: true, email: true } },
+          },
         },
+        provider: { include: { user: true } },
       },
     }) as any
 
@@ -92,119 +86,25 @@ export async function POST(
       )
     }
 
-    // ── 2. Verify identity via token (when provided) ─────────────────────────
-    if (data.verificationToken) {
-      if (!data.phone && !data.email) {
-        return NextResponse.json(
-          { error: 'phone or email required when verificationToken is provided' },
-          { status: 400 }
-        )
-      }
-
-      // Find the user associated with this booking's client.
-      // Scope the phone lookup to the booking's providerId to avoid
-      // matching a different client who happens to share the same phone
-      // number under a different instructor.
-      let user = null
-      if (data.email) {
-        user = await prisma.user.findUnique({ where: { email: data.email } })
-      } else if (data.phone) {
-        const client = await prisma.customer.findFirst({
-          where: {
-            phone: data.phone.replace(/\s/g, ''),
-            bookings: { some: { providerId: booking.providerId } },
-          },
-          include: { user: true },
-        })
-        user = client?.user ?? null
-      }
-
-      if (!user) {
-        return NextResponse.json(
-          { error: 'Could not verify identity — user not found' },
-          { status: 403 }
-        )
-      }
-
-      // Validate token format: "verified:{token}"
-      if (
-        !user.resetToken ||
-        !user.resetToken.startsWith('verified:') ||
-        !user.resetTokenExpiry
-      ) {
-        return NextResponse.json(
-          { error: 'Verification token is invalid or has already been used' },
-          { status: 403 }
-        )
-      }
-
-      // Check expiry
-      if (new Date() > user.resetTokenExpiry) {
-        return NextResponse.json(
-          { error: 'Verification token has expired. Please request a new OTP.' },
-          { status: 403 }
-        )
-      }
-
-      const storedToken = user.resetToken.replace('verified:', '')
-      if (storedToken !== data.verificationToken) {
-        return NextResponse.json(
-          { error: 'Verification token does not match' },
-          { status: 403 }
-        )
-      }
-
-      // Confirm the booking belongs to this client
-      if (booking.customer?.userId && booking.customer.userId !== user.id) {
-        return NextResponse.json(
-          { error: 'Verification token does not match the booking owner' },
-          { status: 403 }
-        )
-      }
-
-      // Consume the token — one-time use
-      await prisma.user.update({
-        where: { id: user.id },
-        data: { resetToken: null, resetTokenExpiry: null },
-      })
-    } else {
-      // HIGH-1 FIX: When verificationToken is omitted, still verify ownership
-      // Require phone or email to prove this is the client's booking
-      if (!data.phone && !data.email) {
-        return NextResponse.json(
-          { 
-            error: 'For security, please provide phone or email (or use verificationToken for OTP-verified reschedules)',
-            code: 'OWNERSHIP_VERIFICATION_REQUIRED'
-          },
-          { status: 400 }
-        )
-      }
-
-      // Verify the provided phone/email matches the booking's client
-      const clientPhone = data.phone?.replace(/\s/g, '')
-      const customerEmail = data.email?.toLowerCase().trim()
-      const bookingClientPhone = booking.customer?.phone?.replace(/\s/g, '')
-      const bookingClientEmail = booking.customer?.userId 
-        ? (await prisma.user.findUnique({ 
-            where: { id: booking.customer.userId },
-            select: { email: true }
-          }))?.email?.toLowerCase().trim()
-        : null
-
-      const phoneMatches = clientPhone && bookingClientPhone && clientPhone === bookingClientPhone
-      const emailMatches = customerEmail && bookingClientEmail && customerEmail === bookingClientEmail
-
-      if (!phoneMatches && !emailMatches) {
-        return NextResponse.json(
-          { 
-            error: 'Phone or email does not match the booking owner',
-            code: 'OWNERSHIP_VERIFICATION_FAILED'
-          },
-          { status: 403 }
-        )
-      }
+    // Recheck receptionist context before consuming customer proof. Customer
+    // self-service remains independent of receptionist subscriptions.
+    const providerAuthorization = await authorizeFinalReceptionistProvider(req, booking, 'reschedule')
+    if (!providerAuthorization.ok) {
+      return NextResponse.json({ error: providerAuthorization.error }, { status: providerAuthorization.status })
     }
 
+    // Verify ownership and bind the proof without consuming it. Consumption is
+    // deferred until final provider authorization inside the service transaction.
+    const authorization = await bindCustomerBookingLifecycleProof({
+      booking,
+      action: 'reschedule',
+      verificationToken: data.verificationToken,
+      email: data.email,
+      phone: data.phone,
+    })
+    if (!authorization.ok) {
+      return NextResponse.json({ error: authorization.error }, { status: authorization.status })
+    }
     // ── 3. Build new start/end times ─────────────────────────────────────────
     // BV-09 fix: derive the new time using the instructor's configured timezone,
     // not the server's local timezone. The old `new Date(year, month-1, day, ...)` 
@@ -266,6 +166,31 @@ export async function POST(
       { newStartTime: newStart, newEndTime: newEnd, reason: data.reason },
       'voice_agent',
       'CLIENT',
+      async (tx: any, currentBooking: any) => {
+        if (!currentBooking?.customer?.userId || currentBooking.customer.userId !== authorization.userId) {
+          throw Object.assign(new Error('Booking ownership changed before rescheduling.'), {
+            code: 'LIFECYCLE_PROOF_DENIED', status: 403,
+          })
+        }
+        const finalProviderAuthorization = await authorizeFinalReceptionistProvider(req, currentBooking, 'reschedule', tx)
+        if (!finalProviderAuthorization.ok) {
+          throw Object.assign(new Error(finalProviderAuthorization.error), {
+            code: 'RECEPTIONIST_AUTH_DENIED',
+            status: finalProviderAuthorization.status,
+          })
+        }
+        const consumedProof = await consumeCustomerBookingLifecycleProof({
+          booking: currentBooking,
+          action: 'reschedule',
+          userId: authorization.userId,
+          proof: authorization.proof,
+        }, tx)
+        if (!consumedProof.ok) {
+          throw Object.assign(new Error(consumedProof.error), {
+            code: 'LIFECYCLE_PROOF_DENIED', status: consumedProof.status,
+          })
+        }
+      },
     )
 
     if ('requiresConfirmation' in result) {
@@ -312,6 +237,10 @@ export async function POST(
       return NextResponse.json({ error: error.errors }, { status: 400 })
     }
     const code = (error as any)?.code
+    if (code === 'LIFECYCLE_PROOF_DENIED') return NextResponse.json({ error: (error as Error).message }, { status: (error as any).status ?? 403 })
+    if (code === 'RECEPTIONIST_AUTH_DENIED') return NextResponse.json({ error: (error as Error).message }, { status: (error as any).status ?? 403 })
+    if (code === 'ALREADY_CANCELLED' || code === 'ALREADY_COMPLETED') return NextResponse.json({ error: (error as Error).message, code }, { status: 400 })
+    if (code === 'BOOKING_NOT_FOUND') return NextResponse.json({ error: (error as Error).message, code }, { status: 404 })
     if (code === 'SLOT_CONFLICT')            return NextResponse.json({ error: 'The requested time slot is not available', code }, { status: 409 })
     if (code === 'STRIPE_PAID_PRICE_CHANGE') return NextResponse.json({ error: (error as Error).message, code }, { status: 409 })
     if (code === 'PACKAGE_DURATION_LOCKED')  return NextResponse.json({ error: (error as Error).message, code }, { status: 400 })

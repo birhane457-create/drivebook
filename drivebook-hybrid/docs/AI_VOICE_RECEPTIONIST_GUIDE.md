@@ -1,12 +1,15 @@
 # AI Voice Receptionist - Complete Platform Guide
 
+> **NON-AUTHORITATIVE HISTORICAL GUIDE.** This guide contains obsolete caller-selected instructor and direct booking steps. Do not use it to configure the current assistant. The authoritative prompt is `../VAPI_SYSTEM_PROMPT.md`; runtime tools and keypad settings are specified in `../config/vapi-assistant-runtime.json`. Phone booking, cancellation and rescheduling remain unavailable until the core confirmation contract in `PHONE_CONFIRMATION_CONTRACT.md` is implemented.
+
 ## Platform Overview
 
 **DriveBook** is a comprehensive driving instructor management platform that handles bookings, payments, scheduling, and client management. The AI Voice Receptionist acts as a 24/7 virtual assistant for driving instructors, handling phone inquiries and bookings.
 
 ### AI integration notes
-- Use `docs/AI_PROMPT_TEMPLATE.md` as the primary system prompt guide for the AI.
-- Use `ai-instructions.md` for the endpoint workflow and verification rules.
+- This legacy guide is retained for historical reference only.
+- Use `../VAPI_SYSTEM_PROMPT.md` as the sole conversation prompt source.
+- Compare intended tool schemas and Vapi settings with `../config/vapi-assistant-runtime.json`.
 - Use `voice-script.md` for caller prompts, alternate phrasing, and Twilio/TwiML timing.
 - The AI should avoid asking for instructor IDs or passwords directly from callers.
 - If the caller does not know the instructor, use pickup location plus recommendations instead of forcing instructor lookup.

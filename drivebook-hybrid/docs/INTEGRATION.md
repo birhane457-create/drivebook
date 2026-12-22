@@ -2,6 +2,8 @@
 
 **Last Updated:** July 2026
 
+> **Legacy API reference, not the current Vapi tool contract.** The endpoint examples below document older direct booking and cancellation integrations. The current phone assistant must use the proposal/keypad/confirmed-execution flow in `PHONE_CONFIRMATION_CONTRACT.md`. Core confirmation endpoints are not implemented, so phone lifecycle changes remain unavailable; direct mutation tools are blocked by the hybrid server. The intended assistant schemas are in `../config/vapi-assistant-runtime.json`.
+
 ---
 
 ## Overview

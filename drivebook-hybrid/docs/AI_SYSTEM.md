@@ -9,41 +9,37 @@
 
 ## What It Does
 
-Each PRO+ instructor gets a dedicated phone number. When a student calls, VAPI answers and runs an AI conversation that can:
+The assistant loads context for the provider assigned to the trusted inbound number, answers supported business questions, checks packages and availability, and supports customer verification and read-only booking information.
 
-1. Find instructors near a suburb/postcode
-2. Check available lesson slots
-3. Get package pricing
-4. Create a booking (student account + booking record in DB)
-5. Validate the pickup address against the instructor's service area
-6. SMS the student a payment link
+`VAPI_SYSTEM_PROMPT.md` is the sole conversation prompt source. `config/vapi-assistant-runtime.json` is the checked-in proposal for Vapi keypad settings, server events, and function schemas. `server.js` dispatches calls and `utils/phone-tool-policy.js` applies per-tool policy. The checked-in manifest is not deployed, and live Vapi function schemas have not been inspected.
 
-The conversation script is in `VAPI_SYSTEM_PROMPT.md`. The tool implementations are in `routes/main-app-proxy.js`.
+## Confirmation contract status
+
+Telephone booking, cancellation and rescheduling must use proposal preparation, a direct caller keypad decision, and confirmed execution. The AI-side contract is documented in `docs/PHONE_CONFIRMATION_CONTRACT.md`. Its core API endpoints and durable proposal store are not yet implemented; until they are, the hybrid service intentionally rejects direct lifecycle mutation tools and confirmed execution fails closed. This repository change does not update Vapi or Railway configuration.
 
 ---
 
-## Tools (VAPI → DriveBook API)
+## Tool status (local dispatcher)
 
-| Tool | API endpoint | What it does |
-|------|-------------|-------------|
-| `findInstructors` | `GET /api/instructors/recommendations` | Find instructors by suburb/postcode + transmission type |
-| `getAvailableSlots` | `GET /api/availability/slots` | Get open lesson times for a specific date |
-| `getPackages` | `GET /api/packages` | Get package options (6/10/15 hrs) with prices |
-| `createBooking` | `POST /api/public/bookings/bulk` | Create user account + booking, returns payment link |
-| `validateLocation` | `POST /api/locations/validate` | Geocode the spoken address |
-| `checkServiceArea` | `POST /api/public/instructors/{id}/check-service-area` | Verify address is within instructor's radius |
-| `cancelBooking` | `POST /api/bookings/{id}/cancel` | Cancel a booking (uses `VOICE_SERVICE_API_KEY`) |
-| `getCancellationPolicy` | `GET /api/bookings/{id}/cancellation-policy` | Get refund terms for cancellation |
+| Tool group | Status | Details |
+|---|---|---|
+| `lookupInstructor`, packages, availability, location, verification and read tools | Dispatcher-supported | Parameters are defined in `config/vapi-assistant-runtime.json`; provider scope is server-resolved. |
+| `getInstructorRecommendations`, `findInstructors`, `searchInstructorsByLocation` | Compatibility | Retained for compatibility and server-scoped to the assigned provider. They must not select or switch providers. |
+| `prepareBookingProposal`, `prepareCancellationProposal`, `prepareRescheduleProposal`, `executeConfirmedProposal` | Declared; core dependency missing | These route only through the confirmation orchestrator. The required core endpoints and durable authority are not implemented, so they fail closed. |
+| `createBooking`, `cancelBooking`, `rescheduleBooking` | Blocked legacy dispatch names | The server rejects direct mutation calls. They are excluded from the intended Vapi assistant tool list. |
+| `healthCheck` | Internal | Not an assistant function tool. |
 
 ---
 
-## After createBooking
+## Legacy booking response behavior (not the current assistant flow)
 
-`createBooking` creates the booking and user account (if new). It returns:
+Older documentation describes `createBooking` responses that included payment links and triggered SMS delivery. This is not the current phone assistant contract: direct `createBooking` is blocked, and no phone lifecycle mutation is enabled until the core confirmation authority exists. Do not use this section to configure the Vapi assistant.
+
+Historical behavior was:
 - `bookingType: 'now'` → student receives SMS with DriveBook payment page link
 - `bookingType: 'later'` → student receives SMS with Stripe Checkout link
 
-`main-app-proxy.js` detects the response and sends the appropriate SMS via Twilio automatically.
+`main-app-proxy.js` previously detected the response and sent the appropriate SMS via Twilio.
 
 ---
 
@@ -55,45 +51,35 @@ If a call drops mid-booking, VAPI will start a new session. The hybrid service s
 
 ## Call Flows
 
-**Book Now:**
+**Book Now (target flow; blocked until the core confirmation API exists):**
 ```
-Student calls → VAPI greets → collects suburb + transmission →
-findInstructors → student picks instructor →
-getPackages → student picks package →
-getAvailableSlots (date) → student picks time →
-validateLocation + checkServiceArea →
-createBooking → SMS payment link sent →
-VAPI confirms booking
+Caller calls the provider's assigned line → Vapi loads that provider's context →
+getPackages and availability → prepareBookingProposal →
+assistant reads the exact proposal → caller presses 1 or 2 →
+executeConfirmedProposal → core atomically checks confirmation and current eligibility/availability →
+Vapi reports only the authoritative result
 ```
 
 **Book Later:**
 ```
-Same as Book Now but skips slot selection →
-createBooking with bookingType=later →
-SMS Stripe Checkout link sent →
-Student pays → wallet credited → books lessons later from dashboard
+Same confirmation boundary as Book Now; a changed booking type requires a fresh proposal.
 ```
 
 **Cancel:**
 ```
-Student calls → VAPI identifies booking by phone →
-getCancellationPolicy → confirms refund terms →
-cancelBooking → confirmation SMS sent
+Caller completes purpose-specific customer verification →
+getCancellationPolicy → prepareCancellationProposal →
+assistant reads exact consequence → caller presses 1 or 2 →
+executeConfirmedProposal → core atomically verifies and performs cancellation
 ```
+
+**Reschedule:** Customer verification and current availability are checked first, then `prepareRescheduleProposal` binds the existing and replacement slots. The caller presses 1 or 2 after hearing the exact proposal; only `executeConfirmedProposal` may request the mutation.
 
 ---
 
-## Updating the AI Prompt
+## Runtime source and deployment boundary
 
-The full conversation script is in `VAPI_SYSTEM_PROMPT.md`. To deploy changes:
-
-1. Edit `VAPI_SYSTEM_PROMPT.md`
-2. Run `node scripts/build-vapi-prompt.js` (replaces env var placeholders)
-3. Update the prompt in VAPI dashboard → Assistant → System Prompt
-
-The script replaces:
-- `{{SUPPORT_PHONE}}` → value from `process.env.SUPPORT_PHONE`
-- Any other `{{ENV_VAR}}` placeholders
+`VAPI_SYSTEM_PROMPT.md` is the only prompt source. `scripts/build-vapi-prompt.js` substitutes support contact values into the ignored built file. `config/vapi-assistant-runtime.json` declares the intended tool schemas, keypad plan and server-message requirements. The legacy `scripts/update-vapi-assistant.js` only patches a prompt and optional legacy server fields; it does not deploy the manifest or function schemas and must not be treated as a complete runtime updater. No Vapi configuration has been changed by this work.
 
 ---
 

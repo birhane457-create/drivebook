@@ -90,7 +90,7 @@ const inMemoryLimiter = new InMemoryRateLimiter();
 /**
  * Create rate limiter with fallback
  */
-function createRateLimiter(requests: number, window: string) {
+function createRateLimiter(requests: number, window: string, options: { timeout?: number } = {}) {
   if (!redis) {
     // CRITICAL: Never use in-memory rate limiting in production — not safe across
     // multiple serverless instances. Fail closed by returning a limiter that always
@@ -127,6 +127,7 @@ function createRateLimiter(requests: number, window: string) {
     redis,
     limiter: Ratelimit.slidingWindow(requests, window as any),
     analytics: true,
+    ...options,
   });
 }
 
@@ -188,6 +189,18 @@ export const publicBookingIpRateLimit = createRateLimiter(20, '1 h');
  * 5 generations per hour per instructor
  */
 export const bioGenerateRateLimit = createRateLimiter(5, '1 h');
+
+/**
+ * Provider browser receptionist requests are billed AI operations.
+ * Bound prompt/tool traffic per authenticated provider.
+ */
+export const browserReceptionistRateLimit = createRateLimiter(60, '1 h');
+
+/**
+ * Callback inbox writes are separate from AI chat traffic and are capped per
+ * authenticated provider to bound persistent callback creation.
+ */
+export const callbackWriteRateLimit = createRateLimiter(20, '1 h', { timeout: 5_000 });
 
 /**
  * Financial Booking Actions Rate Limit
