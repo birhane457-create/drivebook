@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>DriveBook AI Voice Guide</title>
+  <title>DriveBook AI Business Guide</title>
   <script src="https://cdn.jsdelivr.net/npm/livekit-client@2/dist/livekit-client.umd.min.js"></script>
   <style>
     :root { color-scheme: light; --ink:#172033; --blue:#155eef; --mint:#dff7ed; --line:#dce3ed; }
@@ -53,8 +53,8 @@
 <body>
 <main>
   <section class="hero">
-    <h1>DriveBook Voice Guide</h1>
-    <p>Ask how learners and instructors use the DriveBook platform. Answers come only from the guide's knowledge files.</p>
+    <h1>DriveBook AI Business Guide</h1>
+    <p>Explore how DriveBook can help your service business present its services, manage enquiries and receive bookings.</p>
   </section>
   <section class="widget">
     <div class="session-row">
@@ -64,14 +64,14 @@
     </div>
     <div class="orb-wrap"><div id="orb" class="orb" aria-hidden="true"></div></div>
     <div class="controls">
-      <button id="toggle">Start Talking to DriveBook</button>
+      <button id="toggle">Talk to the DriveBook Guide</button>
       <button id="enableAudio" type="button">Enable Audio</button>
     </div>
     <div id="captions" class="captions" aria-live="polite"></div>
   </section>
   <div class="actions">
-    <a href="https://drivebook.com.au" target="_blank" rel="noreferrer">Browse Instructors</a>
-    <a href="https://drivebook.com.au" target="_blank" rel="noreferrer">Join as an Instructor</a>
+    <a href="https://drivebook.com.au" target="_blank" rel="noreferrer">Explore Driving Instructors</a>
+    <a href="https://drivebook.au" target="_blank" rel="noreferrer">Explore DriveBook for Tradies</a>
   </div>
   <p class="notice">Microphone access is used only for this live guide session.</p>
 </main>
@@ -231,7 +231,7 @@
   async function stop(disconnect = true, message = 'Ready') {
     if (room && disconnect) await room.disconnect();
     room = null; active = false;
-    toggle.textContent = 'Start Talking to DriveBook';
+    toggle.textContent = 'Talk to the DriveBook Guide';
     toggle.classList.remove('active');
     toggle.disabled = false;
     resetTimer();
@@ -241,5 +241,3 @@
   toggle.addEventListener('click', () => active ? stop() : start());
 })();
 </script>
-</body>
-</html>

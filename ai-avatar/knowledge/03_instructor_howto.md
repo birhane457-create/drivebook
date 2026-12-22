@@ -1,76 +1,34 @@
-﻿# Driving instructor guide
+# Provider onboarding — driving instructors
 
-## Register and complete setup
+## Getting started
 
-An instructor normally needs to:
+A driving instructor can start through DriveBook's instructor registration journey. The general process is:
 
-1. Register as an instructor.
-2. Complete profile and contact information.
-3. Add location and service details.
-4. Upload the documents requested by the platform.
-5. Wait for administrator review and approval.
+1. Open the instructor registration flow.
+2. Create an account and provide the requested business and contact information.
+3. Complete the instructor profile and service details.
+4. Follow the in-product checklist to provide any required verification information or documents.
+5. Submit the application and monitor the account for review updates.
+6. Once approved and eligible, complete the provider setup needed to present services and accept bookings.
 
-The exact document checklist can vary by jurisdiction and current policy. As described by
-the platform documentation, required uploads may include identification, licence, insurance,
-police or working-with-children checks where applicable, vehicle records, and certification.
-Do not invent which document is mandatory for a particular person.
+The exact fields and document requirements shown during registration are authoritative. Requirements can depend on location and the provider's circumstances. Do not invent a universal document checklist or imply that every possible document is mandatory.
 
-## Approval
+## Approval and public bookings
 
-The instructor account is typically pending until an administrator approves it.
-While pending:
+Instructor applications may require administrator review. A pending applicant should not be told that they are already publicly bookable. Public discovery and booking depend on approval, account status, subscription status and other eligibility checks.
 
-- The instructor may be able to log in and complete profile or document setup.
-- The instructor should not appear in approved public search.
-- The instructor should not receive or create public bookings.
+Do not promise an approval timeframe. Direct the applicant to the status shown in their account or the official support channel.
 
-Approval timing is not guaranteed. Source documents refer to approximately 24–48 hours or
-2–5 business days; tell the applicant to use the current status shown in their account and
-the official support channel rather than promising an exact timeline.
+## Running the business on DriveBook
 
-## Availability
+After setup and approval, the provider dashboard is the place to manage supported business information, services, availability, bookings and customer activity. Available controls depend on the account and subscription.
 
-After approval and where enabled:
+The business benefit is that customers can find the provider's information and use the available booking journey, while the instructor can manage work from a central dashboard.
 
-1. Open the instructor availability or schedule area.
-2. Add the days and times normally taught.
-3. Block unavailable dates or periods.
-4. Save the schedule.
+## Subscription questions
 
-Keep availability accurate because public booking slots depend on it.
+Use the subscription knowledge document for the high-level plan comparison. Prices and commission settings can be changed by platform configuration. For an account-specific amount or entitlement, tell the provider to check the current dashboard or official subscription screen.
 
-## Profile and pricing
+## Important boundary
 
-An instructor can normally maintain:
-
-- Professional profile and photo.
-- Bio and teaching style.
-- Service location or radius.
-- Vehicle and lesson preferences.
-- Hourly rate or package pricing where the platform allows it.
-
-Subscription tier, commission, and platform-fee rules can change and may depend on the
-account and current platform settings. Do not quote a tier, percentage, or monthly price
-unless the current knowledge files explicitly provide it.
-
-## Bookings
-
-Approved instructors can view and manage bookings in their dashboard. Depending on the
-flow, a booking may need acceptance or may already be confirmed. Use the status shown in
-the platform instead of assuming one universal rule.
-
-Common actions include reviewing booking details, accepting or declining when that status
-is used, rescheduling when permitted, recording notes, and completing lesson records.
-
-## Payout setup
-
-Payout setup may require connecting or completing a provider such as Stripe Connect,
-confirming bank and identity information, and meeting verification requirements.
-Do not say that payouts are immediate or guaranteed. Use the payout area and current
-platform status for exact timing.
-
-## Payments and offline lessons
-
-Platform lessons may use separate payment and commission rules from manually recorded
-offline lessons. Do not state that offline lessons have no commission or that all earnings
-are transferred automatically unless confirmed in the current account and knowledge files.
+This guide explains the process. It cannot submit an application, upload documents, approve an instructor or change an account.
