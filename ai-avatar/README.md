@@ -1,110 +1,62 @@
-# DriveBook standalone AI Voice Guide
+# DriveBook AI Business Guide
 
-This is a read-only voice guide with no DriveBook backend, database, authentication, webhook,
-or state-changing integration. It answers only from Markdown in `knowledge/`.
+This is an experimental, read-only LiveKit voice assistant for prospective DriveBook providers. Its primary purpose is to explain DriveBook's supported business capabilities, practical benefits and high-level onboarding paths. It is not connected to the DriveBook application backend and cannot create accounts or change business data.
 
 ## Contents
 
-- `livekit/` Open-source LiveKit server configuration is in `livekit.yaml`
+- `livekit.yaml` LiveKit server configuration
 - `agent/` LiveKit Python voice worker
 - `token-server/` short-lived token and per-IP rate-limit endpoint
-- `frontend/` mobile web microphone client
-- `knowledge/` read-only source documents
+- `frontend/` mobile-friendly microphone client
+- `knowledge/` product and seller-assistant knowledge documents
+- `tests/` lightweight knowledge-content contract tests
 
-## Before running
+## Knowledge principles
 
-1. Copy `.env.example` to `.env`.
-2. Set `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, and at least the credentials for the selected
-   STT/LLM/TTS providers.
-3. Replace placeholders in `knowledge/*.md` with confirmed DriveBook facts. For a production
-   guide, remove `[PLACEHOLDER]` text rather than leaving it for the assistant to interpret.
-4. The default OpenAI configuration needs `OPENAI_API_KEY` for the LLM, STT, and TTS.
-5. The Docker LiveKit server and `livekit.yaml` use development key `devkey` / `devsecret`.
-   Production deployments must generate new secrets and update both places.
+- Product claims must match current implementation and approved product documentation.
+- Distinguish the driving-instructor marketplace from the separate Tradies / SaaS business model.
+- Explain capabilities and provider benefits at a high level. Do not turn the avatar into a reader of lengthy policy clauses.
+- For detailed cancellation, refund, privacy or legal questions, point to the current official policy, terms or booking details.
+- Clearly distinguish generally available, conditional and roadmap features.
+- A subscription entitlement does not mean a capability has been configured or activated.
+- Never invent requirements, prices, entitlements or operational status.
 
-## Local run
+The agent loads all Markdown files under `knowledge/` at process startup. Restart the agent worker after changing knowledge files.
 
-From PowerShell on Windows with Docker Desktop running:
+## Run knowledge contract tests
+
+From the repository root:
 
 ```powershell
-cd "E:\DOC\ai avator"
+python -m unittest discover -s ai-avatar/tests -v
+```
+
+These are content-contract checks, not a substitute for end-to-end voice, retrieval, transcription or production tests.
+
+## Run locally
+
+1. Copy `.env.example` to `.env`.
+2. Set `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` and the credentials for the selected STT/LLM/TTS providers.
+3. The default configuration uses OpenAI for STT, LLM and TTS.
+4. Replace development LiveKit credentials before any public deployment.
+
+From PowerShell with Docker Desktop:
+
+```powershell
 Copy-Item .env.example .env
-# Edit .env and set OPENAI_API_KEY (and provider keys for non-default providers).
+# Edit .env and set the required credentials.
 docker compose up --build
 ```
 
-Open `http://localhost:8080`. Browser microphone access requires localhost or HTTPS. LiveKit
-RTC uses ports 7880/tcp, 7881/tcp, and the UDP range configured in `livekit.yaml`.
-Docker Compose publishes UDP 7882 and UDP 50000-50200 for this local setup.
+Open `http://localhost:8080`. Browser microphone access requires localhost or HTTPS.
 
-The frontend asks `POST /api/token` for a LiveKit room. Tokens expire after
-`SESSION_TTL_SECONDS` (default 180 seconds). The token endpoint also applies an in-memory
-per-IP limit of `TOKEN_MAX_SESSIONS_PER_IP` within `TOKEN_RATE_WINDOW_SECONDS`.
+## Current limitations
 
-Because the limit is process-local, run one token-server instance or put a shared/distributed
-rate limiter in front of a horizontally scaled deployment.
+- Read-only informational guide.
+- No DriveBook backend, database, account authentication or provider-specific context.
+- No registration submission, profile configuration, booking, payment or subscription actions.
+- No live account entitlement lookup.
+- Knowledge is loaded at startup rather than dynamically retrieved.
+- External actions are static website links; verify their destinations before public launch.
 
-## Provider configuration
-
-The included agent supports:
-
-- STT: `openai` (default) or `deepgram`
-- TTS: `openai` (default) or `cartesia`
-- LLM: OpenAI
-
-Set `STT_PROVIDER`, `TTS_PROVIDER`, and the corresponding API key in `.env`. The modular
-provider factories are in `agent/agent.py`. Faster-Whisper, Kokoro, or Piper can be added by
-installing their LiveKit plugin packages and implementing their plugin constructors there;
-the agent logic should not need to change. Do not merely select a provider name without adding
-the matching constructor and package.
-
-For a local STT/TTS deployment, inspect the installed LiveKit plugin API versions and pin
-compatible versions in `agent/requirements.txt`.
-
-## LiveKit agent worker
-
-Docker Compose starts the worker. To run the agent directly:
-
-```sh
-cd agent
-python -m venv .venv
-# Windows:
-.venv\Scripts\activate
-# Linux/macOS:
-# source .venv/bin/activate
-pip install -r requirements.txt
-cp ../.env.example ../.env
-python agent.py start
-```
-
-## Production / Linux VPS
-
-1. Create DNS records for the frontend and LiveKit (for example `guide.example.com` and
-   `livekit.example.com`) and a reverse proxy with valid TLS certificates.
-2. Put `LIVEKIT_PUBLIC_URL=wss://livekit.example.com` in `.env`.
-3. Change `livekit.yaml` keys and set matching `LIVEKIT_API_KEY`/`LIVEKIT_API_SECRET` values.
-4. If terminating TLS in front of LiveKit, configure the server/reverse proxy according to
-   LiveKit's deployment documentation and expose required TCP/UDP RTC ports.
-5. Serve the frontend via HTTPS because browsers allow microphone access only on HTTPS (or
-   localhost). Update `frontend/nginx.conf` or place the frontend behind your TLS proxy.
-6. Restrict or firewall administrative/server ports as appropriate.
-7. Start:
-
-```sh
-docker compose up -d --build
-docker compose logs -f
-```
-
-For `drivebook.com.au`, embedding may require CORS, CSP, frame, and DNS/TLS policy decisions.
-This app has no dependency on any DriveBook backend or AI phone receptionist.
-
-## Updating knowledge
-
-Edit or add `.md` files under `knowledge/`. Restart the agent worker (or the `agent` container)
-so startup reloads the documents. Markdown files are read-only from the agent's perspective;
-the app exposes no knowledge-management or state-changing tools.
-
-## Static actions
-
-The two frontend buttons currently link to the DriveBook homepage. Replace each URL with the
-confirmed browse-instructors and instructor-join URLs before launch.
+Do not describe this experiment as an autonomous onboarding assistant or AI receptionist. Those are separate capabilities and integrations.
