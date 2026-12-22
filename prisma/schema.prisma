@@ -229,6 +229,8 @@ model Provider {
   discovery                 ProviderDiscovery?
 
   @@index([state, suburb])
+  // C3-0E Stage 6: mirrors tracked migration 20261103000001_wla_012_provider_business_fk
+  @@index([businessId])
 }
 
 /// Provider discovery answers — collected after registration as an optional
@@ -842,6 +844,11 @@ model PlatformSettings {
   // RBAC configurable limits â€” adjustable by SUPER_ADMIN via settings API
   maxAdminCreditAmount        Decimal  @default(500) @db.Decimal(12, 2)
   maxAdminDeductAmount        Decimal  @default(500) @db.Decimal(12, 2)
+  // C3-0E Stage 6: interim SaaS activation gate (mirrors tracked migration
+  // 20261212000000_add_saas_payments_flag). Flipping paymentMode to PLATFORM
+  // never enables live SaaS payments by itself; only this flag does, after the
+  // Phases B/C/E gates pass.
+  saasPaymentsEnabled         Boolean @default(false)
 }
 
 // Atomic mutex for the daily reconciliation cron.
