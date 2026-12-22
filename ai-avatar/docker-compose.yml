@@ -1,0 +1,58 @@
+services:
+  livekit:
+    image: livekit/livekit-server:latest
+    command: --config /etc/livekit.yaml --node-ip 127.0.0.1
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "7882:7882/udp"
+      - "50100-50200:50100-50200/udp"
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 2 -O /dev/null http://127.0.0.1:7880 || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+
+  agent:
+    build:
+      context: ./agent
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    env_file:
+      - .env
+    environment:
+      LIVEKIT_URL: ws://livekit:7880
+      KNOWLEDGE_DIR: /knowledge
+    volumes:
+      - ./knowledge:/knowledge:ro
+    depends_on:
+      livekit:
+        condition: service_healthy
+    restart: unless-stopped
+
+  token-server:
+    build:
+      context: ./token-server
+    env_file:
+      - .env
+    environment:
+      LIVEKIT_URL: http://livekit:7880
+    depends_on:
+      livekit:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      token-server:
+        condition: service_started
+    restart: unless-stopped

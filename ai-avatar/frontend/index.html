@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DriveBook AI Voice Guide</title>
+  <script src="https://cdn.jsdelivr.net/npm/livekit-client@2/dist/livekit-client.umd.min.js"></script>
+  <style>
+    :root { color-scheme: light; --ink:#172033; --blue:#155eef; --mint:#dff7ed; --line:#dce3ed; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:Inter,system-ui,-apple-system,sans-serif; color:var(--ink); background:#f5f7fb; }
+    main { max-width:760px; margin:auto; padding:24px 16px 48px; }
+    .hero { text-align:center; margin:12px 0 20px; }
+    .hero h1 { font-size:clamp(28px,8vw,44px); margin:8px 0; }
+    .hero p { color:#59647a; margin:0 auto; max-width:560px; line-height:1.5; }
+    .widget { background:white; border:1px solid var(--line); border-radius:24px; padding:24px; box-shadow:0 12px 40px rgba(24,39,75,.08); }
+    .session-row { display:flex; align-items:center; justify-content:center; gap:10px; min-height:28px; }
+    .status-dot { width:10px; height:10px; border-radius:50%; background:#98a2b3; flex:none; }
+    .status-dot.connecting,.status-dot.thinking { background:#f79009; animation:blink 1s infinite; }
+    .status-dot.listening { background:#12b76a; }
+    .status-dot.speaking { background:#155eef; animation:blink .7s infinite; }
+    .status { text-align:center; font-weight:700; color:#59647a; }
+    .timer { margin-left:4px; color:#59647a; font-variant-numeric:tabular-nums; font-size:13px; white-space:nowrap; }
+    @keyframes blink { 50% { opacity:.35; } }
+    .orb-wrap { height:170px; display:grid; place-items:center; }
+    .orb { width:120px; height:120px; border-radius:50%; background:linear-gradient(145deg,#65d8b2,#155eef); opacity:.8; transform:scale(.88); transition:.25s; box-shadow:0 0 0 12px rgba(21,94,239,.08); }
+    .orb.listening { animation:pulse 1.2s infinite; }
+    .orb.speaking { animation:pulse .55s infinite; }
+    @keyframes pulse { 50% { transform:scale(1); box-shadow:0 0 0 22px rgba(21,94,239,.04); } }
+    .controls { display:flex; justify-content:center; gap:10px; }
+    button { border:0; border-radius:999px; padding:14px 22px; font-weight:750; cursor:pointer; }
+    #toggle { background:var(--blue); color:white; min-width:230px; }
+    #toggle.active { background:#d92d20; }
+    #enableAudio { background:#eef4ff; color:#155eef; display:none; }
+    #enableAudio.visible { display:inline-block; }
+    button:disabled { opacity:.55; cursor:not-allowed; }
+    .captions { height:180px; overflow:auto; border-top:1px solid var(--line); margin-top:20px; padding-top:16px; line-height:1.45; }
+    .line { margin:8px 0; }
+    .line .who { font-size:12px; color:#768096; display:block; }
+    .actions { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:16px; }
+    .actions a { text-decoration:none; text-align:center; color:var(--ink); background:white; border:1px solid var(--line); border-radius:14px; padding:14px 10px; font-weight:700; }
+    .notice { font-size:12px; color:#768096; text-align:center; margin-top:14px; }
+    @media(max-width:520px){
+      body { min-height:100dvh; }
+      main{padding:8px 12px 28px}.hero{margin:6px 0 12px}.hero h1{margin:4px 0;font-size:30px}.hero p{font-size:14px}
+      .widget{padding:14px 12px;border-radius:20px}.orb-wrap{height:140px}.orb{width:104px;height:104px}
+      .captions{height:145px}.actions{grid-template-columns:1fr}.notice{margin-bottom:0}
+      #toggle{width:min(100%,320px);min-width:0}
+    }
+    @media(max-height:700px){ .orb-wrap{height:118px}.orb{width:92px;height:92px}.captions{height:120px}.hero p{line-height:1.35} }
+  </style>
+</head>
+<body>
+<main>
+  <section class="hero">
+    <h1>DriveBook Voice Guide</h1>
+    <p>Ask how learners and instructors use the DriveBook platform. Answers come only from the guide's knowledge files.</p>
+  </section>
+  <section class="widget">
+    <div class="session-row">
+      <span id="statusDot" class="status-dot" aria-hidden="true"></span>
+      <div id="status" class="status" role="status" aria-live="polite">Ready</div>
+      <span id="timer" class="timer">180s</span>
+    </div>
+    <div class="orb-wrap"><div id="orb" class="orb" aria-hidden="true"></div></div>
+    <div class="controls">
+      <button id="toggle">Start Talking to DriveBook</button>
+      <button id="enableAudio" type="button">Enable Audio</button>
+    </div>
+    <div id="captions" class="captions" aria-live="polite"></div>
+  </section>
+  <div class="actions">
+    <a href="https://drivebook.com.au" target="_blank" rel="noreferrer">Browse Instructors</a>
+    <a href="https://drivebook.com.au" target="_blank" rel="noreferrer">Join as an Instructor</a>
+  </div>
+  <p class="notice">Microphone access is used only for this live guide session.</p>
+</main>
+<script>
+(() => {
+  const LK = window.LivekitClient;
+  const toggle = document.getElementById('toggle');
+  const status = document.getElementById('status');
+  const statusDot = document.getElementById('statusDot');
+  const timer = document.getElementById('timer');
+  const orb = document.getElementById('orb');
+  const captions = document.getElementById('captions');
+  const enableAudio = document.getElementById('enableAudio');
+  let room, active = false, timerInterval, secondsRemaining = 180;
+  const attachedAudio = new Map();
+  const transcriptSegments = new Map();
+
+  function showAudioEnable() {
+    enableAudio.classList.add('visible');
+  }
+  enableAudio.addEventListener('click', async () => {
+    if (!room || typeof room.startAudio !== 'function') return;
+    try {
+      await room.startAudio();
+      enableAudio.classList.remove('visible');
+      setStatus('Listening', 'listening');
+    } catch (_) {}
+  });
+
+  function setStatus(text, state='') {
+    status.textContent = text;
+    orb.className = 'orb' + (state ? ' ' + state : '');
+    statusDot.className = 'status-dot' + (state ? ' ' + state : '');
+  }
+  function startTimer(ttl) {
+    clearInterval(timerInterval);
+    secondsRemaining = ttl;
+    timer.textContent = `${secondsRemaining}s`;
+    timerInterval = setInterval(() => {
+      secondsRemaining -= 1;
+      timer.textContent = `${Math.max(0, secondsRemaining)}s`;
+      if (secondsRemaining <= 0) {
+        clearInterval(timerInterval);
+        setStatus('Session ended — 180-second limit reached');
+        if (room) room.disconnect();
+      }
+    }, 1000);
+  }
+  function resetTimer() {
+    clearInterval(timerInterval);
+    timer.textContent = '180s';
+  }
+  function addLine(who, text, segmentId) {
+    if (!text) return;
+    if (segmentId) {
+      const existing = transcriptSegments.get(segmentId) ||
+        document.querySelector(`[data-segment-id="${CSS.escape(segmentId)}"]`);
+      if (existing) {
+        const textElement = existing.querySelector('.text') || existing;
+        textElement.textContent = text;
+        captions.scrollTop = captions.scrollHeight;
+        return existing;
+      }
+    }
+    const node = document.createElement('div');
+    node.className = 'line';
+    if (segmentId) node.dataset.segmentId = segmentId;
+    node.innerHTML = `<span class="who">${escapeHtml(who)}</span><span class="text"></span>`;
+    node.querySelector('.text').textContent = text;
+    if (segmentId) transcriptSegments.set(segmentId, node);
+    captions.appendChild(node);
+    captions.scrollTop = captions.scrollHeight;
+    return node;
+  }
+  function escapeHtml(s) {
+    const el = document.createElement('div');
+    el.textContent = s;
+    return el.innerHTML;
+  }
+
+  async function start() {
+    toggle.disabled = true;
+    setStatus('Connecting...', 'connecting');
+    try {
+      const response = await fetch('/api/token', { method: 'POST' });
+      if (!response.ok) throw new Error((await response.json()).error || 'Could not start session');
+      const { token, url, ttl } = await response.json();
+      room = new LK.Room({ adaptiveStream:true, dynacast:true });
+      room.on(LK.RoomEvent.TrackSubscribed, (track) => {
+        if (track.kind !== LK.Track.Kind.Audio) return;
+        const audio = document.createElement('audio');
+        audio.autoplay = true;
+        audio.playsInline = true;
+        audio.style.display = 'none';
+        document.body.appendChild(audio);
+        track.attach(audio);
+        audio.play().catch(() => {
+          setStatus('Tap Enable Audio');
+          showAudioEnable();
+        });
+        attachedAudio.set(track.sid, [audio]);
+      });
+      room.on(LK.RoomEvent.TrackUnsubscribed, (track) => {
+        (attachedAudio.get(track.sid) || []).forEach(element => element.remove());
+        track.detach();
+        attachedAudio.delete(track.sid);
+      });
+      room.on(LK.RoomEvent.AudioPlaybackStatusChanged, (canPlayback) => {
+        if (canPlayback && status.textContent === 'Tap speaker to enable audio') {
+          setStatus('Listening', 'listening');
+        }
+      });
+      room.on(LK.RoomEvent.Connected, async () => {
+        setStatus('Listening', 'listening');
+        startTimer(Number(ttl) || 180);
+      });
+      room.on(LK.RoomEvent.Disconnected, () => {
+        if (active) stop(false, secondsRemaining <= 0 ? 'Session ended — 180-second limit reached' : 'Session ended');
+      });
+      room.on(LK.RoomEvent.ActiveSpeakersChanged, speakers => {
+        if (!speakers.length) return;
+        const local = speakers.some(p => p.isLocal);
+        setStatus(local ? 'Listening' : 'Speaking', local ? 'listening' : 'speaking');
+      });
+      room.on(LK.RoomEvent.TranscriptionReceived, (segments, participant) => {
+        for (const segment of segments) {
+          addLine(participant?.isLocal ? 'You' : 'DriveBook', segment.text, segment.id || '');
+          if (participant?.isLocal && segment.final) setStatus('Thinking...', 'thinking');
+          if (!participant?.isLocal && segment.final) setStatus('Speaking', 'speaking');
+        }
+      });
+      room.on(LK.RoomEvent.DataReceived, (payload, participant) => {
+        try {
+          const msg = JSON.parse(new TextDecoder().decode(payload));
+          if (msg.text) addLine(participant?.isLocal ? 'You' : 'DriveBook', msg.text);
+        } catch (_) {}
+      });
+      await room.connect(url, token);
+      await room.localParticipant.setMicrophoneEnabled(true);
+      if (typeof room.startAudio === 'function') {
+        try { await room.startAudio(); } catch (_) {
+          showAudioEnable();
+          setStatus('Tap Enable Audio');
+        }
+      }
+      active = true;
+      toggle.disabled = false;
+      toggle.textContent = 'End Call';
+      toggle.classList.add('active');
+    } catch (error) {
+      setStatus(error.message || 'Unable to connect');
+      toggle.disabled = false;
+      resetTimer();
+    }
+  }
+
+  async function stop(disconnect = true, message = 'Ready') {
+    if (room && disconnect) await room.disconnect();
+    room = null; active = false;
+    toggle.textContent = 'Start Talking to DriveBook';
+    toggle.classList.remove('active');
+    toggle.disabled = false;
+    resetTimer();
+    setStatus(message);
+  }
+
+  toggle.addEventListener('click', () => active ? stop() : start());
+})();
+</script>
+</body>
+</html>
