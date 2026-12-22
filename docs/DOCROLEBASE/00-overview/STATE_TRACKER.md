@@ -10,9 +10,7 @@ artefact that supports the claim.
 
 ## Baseline
 
-- Canonical baseline: `main` @ `ec543a87e` — verified TS 0 errors, production
-  build 549/549, unit suite 598 passed / 0 failing assertions (33 WLA-012
-  pending on suite-level DB setup), local dual-domain route/content checks pass.
+- Canonical baseline: `main` @ `8ef156b8e` — verified TS 0 errors, build 549/549, Stage 6 regression suite 14/14, unit suite 598/0 (33 WLA-012 pending on suite-level DB setup), Database B 8/8 clean-bootstrap.
 - Deployed production commit: unknown (Vercel account blocked).
 
 ## Tracker
@@ -27,8 +25,8 @@ artefact that supports the claim.
 | Codex AI-receptionist donor snapshot | Done (frozen) | Source/mocked level only | Rejected as baseline; preserved read-only donor | branch `wip/codex-ai-receptionist-review` @ `3e49243c2` |
 | Voice-line ownership architecture | Partial (main: ProviderVoiceLine model, inventory, service, assistant-request) | Partial (voice-line integration tests on main) | Partial — merged model/service; assignment cutover unimplemented | main schema/service |
 | December 8 voice_callback_inbox migration | Candidate SQL recovered, hash-verified | None (no DB checksum comparison; provenance unconfirmed) | Parked — excluded from executable chain by Stage 6 tests | candidate SHA-256 BBE0834F…FE76FE20; Stage 6 exclusion test |
-| Stage 6 schema reconciliation (saas flag, businessId index, minAdvance 2, Customer converge) | Done — branch `fix/stage6-schema-reconciliation` @ `69ff08400` | Done (14 targeted tests; TS 0; build 549/549; Database B 8/8; V3 case-sensitive `-cnotcontains`) | Pending integration review — do not merge automatically | stage6-schema-reconciliation.test.ts (14/14); database-b-bootstrap.ps1 (8/8) |
-| Clean-bootstrap database validation (C3-0E Database B) | Done — `scripts/database-b-bootstrap.ps1` stub-and-swap procedure | Done — PostgreSQL 14.25, 8/8 checks passed; exact-column-set assertion on Customer; 62/62 migrations; V3 uses `-notcontains` exact match | Pending integration review (same branch as Stage 6) | Database B run: all 8 points PASS; Customer columns exact set: businessId, createdAt, defaultPickupAddress, defaultPickupLat, defaultPickupLng, deletedAt, deletedBy, email, id, name, notes, phone, preferredProviderId, status, updatedAt, userId |
+| Stage 6 schema reconciliation (saas flag, businessId index, minAdvance 2, Customer converge) | Done | Done (14 targeted tests; TS 0; build 549/549; Database B 8/8; V3 case-sensitive `-cnotcontains`) | Done — merged `8ef156b8e` | stage6-schema-reconciliation.test.ts (14/14); database-b-bootstrap.ps1 (8/8) |
+| Clean-bootstrap database validation (C3-0E Database B) | Done — `scripts/database-b-bootstrap.ps1` stub-and-swap procedure | Done — PostgreSQL 14.25, 8/8 checks passed; exact-column-set assertion on Customer (case-sensitive); 62/62 migrations | Done — merged with Stage 6 `8ef156b8e` | Database B: all 8 points PASS |
 | C3-0E closure | Partial (plan complete) | Partial | Open | Stage 6 report |
 | OTP challenge security port | None (donor has source) | None | Not started — donor extraction planned | donor snapshot |
 | Booking lifecycle-proof port | None (donor has source+migration) | None | Not started — gated on WP12 policy | donor snapshot |
