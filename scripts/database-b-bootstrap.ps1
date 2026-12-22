@@ -222,8 +222,8 @@ $actualCols = $customerColsRaw -split ',' | ForEach-Object { $_.Trim() } | Where
 $expected = @("businessId","createdAt","defaultPickupAddress","defaultPickupLat","defaultPickupLng",
               "deletedAt","deletedBy","email","id","name","notes","phone",
               "preferredProviderId","status","updatedAt","userId") | Sort-Object
-$missing  = $expected | Where-Object { $actualCols -notcontains $_ }
-$extra    = $actualCols | Where-Object { $expected -notcontains $_ }
+$missing  = $expected | Where-Object { $actualCols -cnotcontains $_ }
+$extra    = $actualCols | Where-Object { $expected -cnotcontains $_ }
 if ($missing.Count -eq 0 -and $extra.Count -eq 0) {
     Write-Pass "V3: Customer has exactly $($expected.Count) expected columns (exact set match)"
     Write-Info "Columns: $($actualCols -join ', ')"
