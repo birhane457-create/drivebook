@@ -32,8 +32,8 @@ class KnowledgeContractTests(unittest.TestCase):
         self.assertNotIn("included in PRO, STUDIO, and PREMIUM", self.subscriptions)
 
     def test_tradies_and_marketplace_are_distinguished(self):
-        self.assertIn("separate SaaS pathway", self.overview)
-        self.assertIn("Do not describe them as being listed in the driving-instructor marketplace", self.overview)
+        self.assertIn("separate DriveBook for Tradies / SaaS pathway", self.overview)
+        self.assertIn("do not describe them as being listed in the driving-instructor marketplace", self.overview.lower())
 
     def test_policy_answers_are_brief_and_refer_to_official_terms(self):
         self.assertIn("Do not recite long policy clauses", self.policies)

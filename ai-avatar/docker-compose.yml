@@ -1,6 +1,7 @@
 services:
   livekit:
-    image: livekit/livekit-server:latest
+    profiles: ["local-livekit"]
+    image: livekit/livekit-server:v1.14.1
     command: --config /etc/livekit.yaml --node-ip 127.0.0.1
     ports:
       - "7880:7880"
@@ -20,31 +21,29 @@ services:
   agent:
     build:
       context: ./agent
-    dns:
-      - 1.1.1.1
-      - 8.8.8.8
+    init: true
     env_file:
       - .env
     environment:
-      LIVEKIT_URL: ws://livekit:7880
+      LIVEKIT_URL: ${LIVEKIT_WS_URL:-ws://livekit:7880}
       KNOWLEDGE_DIR: /knowledge
       QUALITY_DB_PATH: /data/drivebook-ai-quality.sqlite3
+      PYTHONUNBUFFERED: "1"
     volumes:
       - ./knowledge:/knowledge:ro
       - drivebook-ai-quality:/data
-    depends_on:
-      livekit:
-        condition: service_healthy
     restart: unless-stopped
 
   quality-evaluator:
     build:
       context: ./agent
     command: ["python", "quality_scheduler.py"]
+    init: true
     env_file:
       - .env
     environment:
       QUALITY_DB_PATH: /data/drivebook-ai-quality.sqlite3
+      PYTHONUNBUFFERED: "1"
     volumes:
       - drivebook-ai-quality:/data
     restart: unless-stopped
@@ -52,13 +51,17 @@ services:
   token-server:
     build:
       context: ./token-server
+    init: true
     env_file:
       - .env
     environment:
-      LIVEKIT_URL: http://livekit:7880
-    depends_on:
-      livekit:
-        condition: service_healthy
+      PYTHONUNBUFFERED: "1"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/healthz', timeout=2).read()"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
     restart: unless-stopped
 
   frontend:
@@ -68,7 +71,7 @@ services:
       - "8080:80"
     depends_on:
       token-server:
-        condition: service_started
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:

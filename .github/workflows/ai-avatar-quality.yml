@@ -18,7 +18,7 @@ permissions:
 jobs:
   python-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -26,5 +26,14 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Install token-server test dependencies
+        run: python -m pip install -r ai-avatar/token-server/requirements.txt
       - name: Run AI avatar tests
         run: python -m unittest discover -s ai-avatar/tests -v
+      - name: Prepare local Compose environment
+        shell: bash
+        run: cp ai-avatar/.env.example ai-avatar/.env
+      - name: Validate Docker Compose configuration
+        run: docker compose --env-file ai-avatar/.env -f ai-avatar/docker-compose.yml --profile local-livekit config --quiet
+      - name: Build AI avatar containers
+        run: docker compose --env-file ai-avatar/.env -f ai-avatar/docker-compose.yml build agent quality-evaluator token-server frontend

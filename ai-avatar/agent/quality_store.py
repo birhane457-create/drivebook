@@ -72,6 +72,8 @@ class QualityStore:
                     model_name TEXT,
                     prompt_version TEXT NOT NULL,
                     knowledge_version TEXT NOT NULL,
+                    consent_notice_version TEXT NOT NULL DEFAULT '',
+                    consented_at TEXT,
                     evaluated_at TEXT,
                     transcript_purged_at TEXT
                 );
@@ -128,6 +130,17 @@ class QualityStore:
                 );
                 """
             )
+            # Upgrade databases created by an earlier version without discarding history.
+            columns = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(sessions)").fetchall()
+            }
+            if "consent_notice_version" not in columns:
+                conn.execute(
+                    "ALTER TABLE sessions ADD COLUMN consent_notice_version TEXT NOT NULL DEFAULT ''"
+                )
+            if "consented_at" not in columns:
+                conn.execute("ALTER TABLE sessions ADD COLUMN consented_at TEXT")
 
     def start_session(
         self,
@@ -136,13 +149,16 @@ class QualityStore:
         model_name: str,
         prompt_version: str,
         knowledge_version: str,
+        consent_notice_version: str = "",
+        consented_at: str = "",
     ) -> None:
         with self.connection() as conn:
             conn.execute(
                 """
                 INSERT INTO sessions
-                    (id, room_name, started_at, model_name, prompt_version, knowledge_version)
-                VALUES (?, ?, ?, ?, ?, ?)
+                    (id, room_name, started_at, model_name, prompt_version, knowledge_version,
+                     consent_notice_version, consented_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -151,6 +167,8 @@ class QualityStore:
                     model_name[:128],
                     prompt_version,
                     knowledge_version,
+                    consent_notice_version[:128],
+                    consented_at[:64],
                 ),
             )
 
@@ -187,6 +205,22 @@ class QualityStore:
                 """,
                 (utc_now(), str(reason)[:100], str(error_type)[:160], session_id),
             )
+
+    def recover_stale_sessions(self, max_age_hours: int = 6) -> int:
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(hours=max(1, max_age_hours))
+        ).isoformat(timespec="seconds")
+        with self.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE sessions
+                SET ended_at = ?, close_reason = 'worker_timeout',
+                    error_type = COALESCE(error_type, 'Worker session did not close cleanly')
+                WHERE ended_at IS NULL AND started_at < ?
+                """,
+                (utc_now(), cutoff),
+            )
+            return cursor.rowcount
 
     def pending_sessions(self) -> list[sqlite3.Row]:
         with self.connection() as conn:
@@ -332,6 +366,20 @@ class QualityStore:
                     "SELECT * FROM improvement_proposals ORDER BY updated_at DESC"
                 ).fetchall()
         return [dict(row) for row in rows]
+
+    def backup_to(self, destination: str | Path) -> str:
+        target_path = Path(destination)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        if target_path.resolve() == self.path.resolve():
+            raise ValueError("Backup destination must differ from the live SQLite database")
+        source = sqlite3.connect(str(self.path), timeout=10)
+        target = sqlite3.connect(str(target_path), timeout=10)
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+            source.close()
+        return str(target_path)
 
     def purge_expired_transcripts(self, retention_days: int = 30) -> int:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, retention_days))).isoformat(

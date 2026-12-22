@@ -110,19 +110,24 @@ KNOWLEDGE DOCUMENTS:
 """
 
 
-def _participant_consented_to_quality_logging(room) -> bool:
-    """Fail closed: only an explicit signed participant metadata value enables logging."""
+def _participant_quality_consent(room) -> dict | None:
+    """Return server-signed consent evidence; fail closed on missing notice metadata."""
     if os.getenv("QUALITY_LOGGING_ENABLED", "false").lower() != "true":
-        return False
+        return None
 
     for participant in room.remote_participants.values():
         try:
             metadata = json.loads(getattr(participant, "metadata", "") or "{}")
         except (TypeError, json.JSONDecodeError):
             continue
-        if isinstance(metadata, dict) and metadata.get("quality_logging_consent") is True:
-            return True
-    return False
+        if not isinstance(metadata, dict) or metadata.get("quality_logging_consent") is not True:
+            continue
+
+        notice_version = str(metadata.get("quality_consent_notice_version") or "").strip()
+        consented_at = str(metadata.get("quality_consented_at") or "").strip()
+        if notice_version and consented_at:
+            return {"notice_version": notice_version, "consented_at": consented_at}
+    return None
 
 
 def _message_role(message) -> str | None:
@@ -157,7 +162,8 @@ async def entrypoint(ctx: JobContext):
 
     quality_store = None
     quality_session_id = None
-    if _participant_consented_to_quality_logging(ctx.room):
+    consent_evidence = _participant_quality_consent(ctx.room)
+    if consent_evidence:
         try:
             quality_store = QualityStore(
                 os.getenv("QUALITY_DB_PATH", "/data/drivebook-ai-quality.sqlite3")
@@ -169,6 +175,8 @@ async def entrypoint(ctx: JobContext):
                 model_name=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
                 prompt_version=hashlib.sha256(GUIDE_INSTRUCTIONS.encode("utf-8")).hexdigest(),
                 knowledge_version=hashlib.sha256(KNOWLEDGE.encode("utf-8")).hexdigest(),
+                consent_notice_version=consent_evidence["notice_version"],
+                consented_at=consent_evidence["consented_at"],
             )
         except Exception:
             logger.exception("Quality logging could not be started; continuing without transcript storage")
@@ -222,12 +230,36 @@ async def entrypoint(ctx: JobContext):
         raise
 
 
+def validate_runtime_config() -> None:
+    """Fail fast with actionable errors before starting a worker process."""
+    required = ("LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "OPENAI_API_KEY")
+    missing = [name for name in required if not os.getenv(name)]
+    if missing:
+        raise RuntimeError("Missing required environment variables: " + ", ".join(missing))
+
+    knowledge_dir = Path(os.getenv("KNOWLEDGE_DIR", "/knowledge"))
+    if not any(knowledge_dir.glob("*.md")):
+        raise RuntimeError(f"No approved knowledge Markdown files found in {knowledge_dir}")
+
+    stt_provider = os.getenv("STT_PROVIDER", "openai").lower()
+    tts_provider = os.getenv("TTS_PROVIDER", "openai").lower()
+    if stt_provider not in {"openai", "deepgram"}:
+        raise RuntimeError(f"Unsupported STT_PROVIDER={stt_provider}")
+    if tts_provider not in {"openai", "cartesia"}:
+        raise RuntimeError(f"Unsupported TTS_PROVIDER={tts_provider}")
+    if stt_provider == "deepgram" and not os.getenv("DEEPGRAM_API_KEY"):
+        raise RuntimeError("DEEPGRAM_API_KEY is required for STT_PROVIDER=deepgram")
+    if tts_provider == "cartesia" and not os.getenv("CARTESIA_API_KEY"):
+        raise RuntimeError("CARTESIA_API_KEY is required for TTS_PROVIDER=cartesia")
+
+
 if __name__ == "__main__":
+    validate_runtime_config()
     cli.run_app(
         WorkerOptions(
             entrypoint_fnc=entrypoint,
             api_key=os.getenv("LIVEKIT_API_KEY"),
             api_secret=os.getenv("LIVEKIT_API_SECRET"),
-            ws_url=os.getenv("LIVEKIT_URL"),
+            ws_url=os.getenv("LIVEKIT_URL") or os.getenv("LIVEKIT_WS_URL"),
         )
     )

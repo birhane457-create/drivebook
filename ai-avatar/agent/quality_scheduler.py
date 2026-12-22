@@ -34,6 +34,7 @@ def run_cycle(store: QualityStore) -> dict[str, int]:
     retention_days = max(1, int(os.getenv("QUALITY_TRANSCRIPT_RETENTION_DAYS", "30")))
     min_sessions = max(2, int(os.getenv("QUALITY_MIN_SESSIONS_PER_PROPOSAL", "3")))
 
+    recovered = store.recover_stale_sessions(max_age_hours=6)
     evaluated = 0
     proposals = 0
 
@@ -61,6 +62,7 @@ def run_cycle(store: QualityStore) -> dict[str, int]:
         logger.info("Transcript retention cleanup completed; sessions_purged=%s", purged)
 
     return {
+        "sessions_recovered": recovered,
         "sessions_evaluated": evaluated,
         "proposals_created_or_updated": proposals,
         "sessions_purged": purged,

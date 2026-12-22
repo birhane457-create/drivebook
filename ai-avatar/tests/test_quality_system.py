@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import sqlite3
 
 AGENT_DIR = Path(__file__).resolve().parents[1] / "agent"
 sys.path.insert(0, str(AGENT_DIR))
@@ -59,6 +60,69 @@ class QualityStorageTests(unittest.TestCase):
         self.assertIn("possible_knowledge_gap:cancellation_and_refunds", flags)
         self.assertIn("policy_reference_missing:cancellation_and_refunds", flags)
         self.assertIn("spoken_answer_too_long:cancellation_and_refunds", flags)
+
+
+    def test_consent_notice_metadata_and_online_backup_are_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source_path = Path(directory) / "quality.sqlite3"
+            backup_path = Path(directory) / "backups" / "quality-copy.sqlite3"
+            store = QualityStore(source_path)
+            store.start_session(
+                "consented-session",
+                "opaque-room",
+                "test-model",
+                "prompt-hash",
+                "knowledge-hash",
+                consent_notice_version="2026-12-22-v1",
+                consented_at="2026-12-22T10:00:00+00:00",
+            )
+            store.close_session("consented-session")
+            store.backup_to(backup_path)
+
+            with sqlite3.connect(backup_path) as conn:
+                row = conn.execute(
+                    "SELECT consent_notice_version, consented_at FROM sessions WHERE id = ?",
+                    ("consented-session",),
+                ).fetchone()
+            self.assertEqual(row, ("2026-12-22-v1", "2026-12-22T10:00:00+00:00"))
+
+    def test_old_quality_database_is_migrated_in_place(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "old.sqlite3"
+            with sqlite3.connect(database) as conn:
+                conn.executescript(
+                    """
+                    CREATE TABLE sessions (
+                        id TEXT PRIMARY KEY,
+                        room_name TEXT NOT NULL,
+                        started_at TEXT NOT NULL,
+                        ended_at TEXT,
+                        close_reason TEXT,
+                        error_type TEXT,
+                        model_name TEXT,
+                        prompt_version TEXT NOT NULL,
+                        knowledge_version TEXT NOT NULL,
+                        evaluated_at TEXT,
+                        transcript_purged_at TEXT
+                    );
+                    """
+                )
+            QualityStore(database)
+            with sqlite3.connect(database) as conn:
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+            self.assertIn("consent_notice_version", columns)
+            self.assertIn("consented_at", columns)
+
+    def test_stale_sessions_are_recovered_for_evaluation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = QualityStore(Path(directory) / "quality.sqlite3")
+            store.start_session("stale", "opaque-room", "model", "p", "k")
+            stale = (datetime.now(timezone.utc) - timedelta(hours=7)).isoformat()
+            with store.connection() as conn:
+                conn.execute("UPDATE sessions SET started_at = ? WHERE id = ?", (stale, "stale"))
+
+            self.assertEqual(store.recover_stale_sessions(max_age_hours=6), 1)
+            self.assertEqual([row["id"] for row in store.pending_sessions()], ["stale"])
 
     def test_recurring_proposal_requires_distinct_sessions(self):
         with tempfile.TemporaryDirectory() as directory:

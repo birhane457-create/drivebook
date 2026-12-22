@@ -39,7 +39,7 @@ The quality system is separate from the DriveBook application database. It uses 
 - The database is not exposed through a public API or the visitor frontend. Do not commit, publish or place the database file in a public/static directory.
 - SQLite uses WAL mode and a busy timeout. The Compose volume is appropriate for a single-host deployment. Do not share the file across hosts or network filesystems, and do not run multiple scheduler replicas against it. Move to managed PostgreSQL before scaling to multiple hosts or concurrent worker fleets.
 
-The current consent text is an implementation starting point, not a substitute for review of DriveBook's published privacy notice and applicable legal requirements.
+The consent notice version returned by the token service is signed into the participant metadata and recorded with each opted-in session. Increment QUALITY_CONSENT_NOTICE_VERSION whenever the visible consent wording or data-handling statement changes. This audit aid is not a substitute for review of DriveBook's published privacy notice and applicable legal requirements.
 
 ### Evaluation and proposal schedule
 
@@ -67,7 +67,16 @@ The evaluator retains no raw visitor excerpts in proposals. Each proposal contai
 
 ### Database operations
 
-The SQLite file is stored in the named Docker volume, not the repository. Preserve that volume when redeploying. Removing it with `docker compose down -v` deletes the quality database. Expired transcript rows are deleted with SQLite secure-delete enabled and the WAL is checkpointed after cleanup; this is not a guarantee that copies in old backups or storage snapshots are erased. Back up the database using SQLite's backup API or a consistent volume snapshot; do not copy only the main database file while WAL writes may be active.
+The SQLite file is stored in the named Docker volume, not the repository. Preserve that volume when redeploying. Removing it with `docker compose down -v` deletes the quality database. Expired transcript rows are deleted with SQLite secure-delete enabled and the WAL is checkpointed after cleanup; this is not a guarantee that copies in old backups or storage snapshots are erased.
+
+Create a consistent online backup through SQLite's backup API:
+
+```powershell
+docker compose -f ai-avatar/docker-compose.yml exec quality-evaluator python quality_evaluator.py backup --to /tmp/drivebook-ai-quality-backup.sqlite3
+docker compose -f ai-avatar/docker-compose.yml cp quality-evaluator:/tmp/drivebook-ai-quality-backup.sqlite3 ./drivebook-ai-quality-backup.sqlite3
+```
+
+Copy backups off the host and protect them with access controls and a separate retention policy. Do not copy only the live database file while WAL writes may be active.
 
 The quality database stores hashes of the prompt and knowledge loaded for each session. Those hashes identify which configuration was active; they are not copies of the prompt or knowledge source files.
 
@@ -83,21 +92,49 @@ These tests cover content contracts, transcript redaction/retention and first-pa
 
 ## Run locally
 
-1. Copy `.env.example` to `.env`.
-2. Set `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` and the credentials for the selected STT/LLM/TTS providers.
-3. The default configuration uses OpenAI for STT, LLM and TTS.
-4. Keep quality logging disabled until the privacy notice is approved. Then set `QUALITY_LOGGING_ENABLED=true` to show the optional visitor consent control.
-5. Replace development LiveKit credentials before any public deployment.
-
-From PowerShell with Docker Desktop:
+Run these commands from the repository root in PowerShell:
 
 ```powershell
-Copy-Item .env.example .env
-# Edit .env and set the required credentials.
-docker compose up --build
+Copy-Item ai-avatar/.env.example ai-avatar/.env
+# Edit ai-avatar/.env and set OPENAI_API_KEY.
+python -m unittest discover -s ai-avatar/tests -v
+docker compose --env-file ai-avatar/.env -f ai-avatar/docker-compose.yml --profile local-livekit config --quiet
+docker compose --env-file ai-avatar/.env -f ai-avatar/docker-compose.yml --profile local-livekit up --build -d
+docker compose --env-file ai-avatar/.env -f ai-avatar/docker-compose.yml --profile local-livekit ps
 ```
 
-Open `http://localhost:8080`. Browser microphone access requires localhost or HTTPS. The Compose startup includes the separate quality-evaluator service.
+Open `http://localhost:8080`. Browser microphone access requires localhost or HTTPS. Check `agent`, `token-server` and `livekit` logs if the voice session does not connect:
+
+```powershell
+docker compose --env-file ai-avatar/.env -f ai-avatar/docker-compose.yml --profile local-livekit logs --tail=100 agent token-server livekit
+```
+
+The local LiveKit server uses the credentials in `ai-avatar/livekit.yaml`; the default `.env.example` values match it. If you change the local API key or secret, update both files. Quality logging remains disabled by default. Do not use real customer conversations during local verification.
+
+To stop services without deleting the local SQLite volume:
+
+```powershell
+docker compose --env-file ai-avatar/.env -f ai-avatar/docker-compose.yml --profile local-livekit down
+```
+
+Do not add `-v` unless you intentionally want to delete the local quality database.
+
+## Hosted deployment preparation
+
+The Compose stack can connect to a managed or externally hosted LiveKit server. For that deployment, do not activate the `local-livekit` profile. Set these values in the host's private environment:
+
+- `APP_ENV=production`
+- `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` to the actual LiveKit project credentials (the service refuses the local development pair in production)
+- `LIVEKIT_WS_URL=wss://...` for the worker connection
+- `LIVEKIT_PUBLIC_URL=wss://...` for browsers
+- `OPENAI_API_KEY` and any selected provider keys
+- `QUALITY_LOGGING_ENABLED=false` until DriveBook has approved the visitor notice, retention policy and operational access controls
+
+The public frontend must be served over HTTPS, and both browser-facing and worker-facing LiveKit endpoints must use WSS. Keep the SQLite volume on one persistent host and run exactly one quality-evaluator replica; the token-server's in-memory rate limiter also requires a single replica. Do not mount the same SQLite file across hosts or network filesystems.
+
+The Nginx configuration uses the TCP peer address for rate limiting and deliberately does not trust arbitrary browser-supplied forwarded headers. When deploying behind a load balancer or reverse proxy, configure Nginx to trust only that proxy's known IP ranges before deriving the real client IP. Otherwise, all visitors may be rate-limited as the proxy's IP.
+
+This repository does not deploy itself or provision TLS, managed LiveKit, DNS, independent backups or monitoring. The local self-hosted LiveKit profile is for development only. Public self-hosted LiveKit requires separate production networking, TLS, public media routing and deployment configuration; the local `livekit.yaml` is not a production server configuration.
 
 ## Current limitations
 

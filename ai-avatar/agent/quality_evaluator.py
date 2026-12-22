@@ -229,16 +229,21 @@ def generate_recurring_proposals(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Inspect or run DriveBook guide quality evaluation.")
     parser.add_argument(
-        "command", choices=("report", "evaluate", "propose"), nargs="?", default="report"
+        "command", choices=("report", "evaluate", "propose", "backup"), nargs="?", default="report"
     )
     parser.add_argument(
         "--db",
         default=os.getenv("QUALITY_DB_PATH", "/data/drivebook-ai-quality.sqlite3"),
     )
+    parser.add_argument("--to", help="Destination path for a consistent SQLite backup")
     args = parser.parse_args()
     store = QualityStore(args.db)
 
-    if args.command == "evaluate":
+    if args.command == "backup":
+        if not args.to:
+            parser.error("backup requires --to DESTINATION")
+        print(json.dumps({"backup_path": store.backup_to(args.to)}))
+    elif args.command == "evaluate":
         print(json.dumps({"sessions_evaluated": evaluate_pending_sessions(store)}))
     elif args.command == "propose":
         count = generate_recurring_proposals(
