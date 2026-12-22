@@ -21,7 +21,7 @@
  */
 
 import { describe, it, expect, afterEach } from 'vitest'
-import { render, screen, fireEvent, cleanup, within } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, within, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import React from 'react'
 import DesktopDropdown from '@/components/marketing/DesktopDropdown'
@@ -354,7 +354,13 @@ describe('DesktopDropdown — focus-leave blur handler', () => {
     const btn = screen.getByRole('button', { name: /Features/i })
     fireEvent.click(btn)
     fireEvent.blur(btn, { relatedTarget: null })
-    await new Promise(r => setTimeout(r, 10))
+    // Flush the component's deferred (0 ms) focus-leave close inside act so
+    // the resulting setOpen(false) state update is tracked by React's test
+    // environment instead of emitting an act() warning. The assertion still
+    // verifies the deferred close actually lands on the DOM.
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 10))
+    })
     expect(document.getElementById('features-dropdown-panel')).toBeNull()
   })
 })
