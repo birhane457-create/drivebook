@@ -1,0 +1,30 @@
+name: AI Avatar Quality Checks
+
+on:
+  push:
+    branches:
+      - feat/avatar-guide-knowledge
+    paths:
+      - "ai-avatar/**"
+      - ".github/workflows/ai-avatar-quality.yml"
+  pull_request:
+    paths:
+      - "ai-avatar/**"
+      - ".github/workflows/ai-avatar-quality.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  python-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run AI avatar tests
+        run: python -m unittest discover -s ai-avatar/tests -v

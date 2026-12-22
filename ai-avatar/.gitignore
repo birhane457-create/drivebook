@@ -1,3 +1,10 @@
 .env
 .env.*
 !.env.example
+
+# Private local quality database and SQLite WAL/SHM files
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.db
+/data/

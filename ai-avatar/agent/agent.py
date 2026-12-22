@@ -1,12 +1,19 @@
+import hashlib
+import json
+import logging
 import os
 from pathlib import Path
+from uuid import uuid4
 
 from dotenv import load_dotenv
 from livekit.agents import Agent, AgentSession, JobContext, WorkerOptions, cli
 from livekit.plugins import openai, silero
 
+from quality_store import QualityStore
+
 
 load_dotenv()
+logger = logging.getLogger("drivebook.guide")
 
 
 def load_knowledge() -> str:
@@ -103,6 +110,37 @@ KNOWLEDGE DOCUMENTS:
 """
 
 
+def _participant_consented_to_quality_logging(room) -> bool:
+    """Fail closed: only an explicit signed participant metadata value enables logging."""
+    if os.getenv("QUALITY_LOGGING_ENABLED", "false").lower() != "true":
+        return False
+
+    for participant in room.remote_participants.values():
+        try:
+            metadata = json.loads(getattr(participant, "metadata", "") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if isinstance(metadata, dict) and metadata.get("quality_logging_consent") is True:
+            return True
+    return False
+
+
+def _message_role(message) -> str | None:
+    role = getattr(message, "role", None)
+    role = getattr(role, "value", getattr(role, "name", role))
+    value = str(role or "").lower().rsplit(".", 1)[-1]
+    if value in {"user", "assistant"}:
+        return value
+    return None
+
+
+def _message_text(message) -> str:
+    value = getattr(message, "text_content", None)
+    if not isinstance(value, str):
+        value = getattr(message, "raw_text_content", "")
+    return value if isinstance(value, str) else ""
+
+
 class DriveBookGuide(Agent):
     def __init__(self):
         super().__init__(instructions=GUIDE_INSTRUCTIONS)
@@ -116,8 +154,72 @@ async def entrypoint(ctx: JobContext):
         llm=openai.LLM(model=os.getenv("OPENAI_MODEL", "gpt-4o-mini")),
         tts=build_tts(),
     )
-    await session.start(room=ctx.room, agent=DriveBookGuide())
-    await session.say(GREETING)
+
+    quality_store = None
+    quality_session_id = None
+    if _participant_consented_to_quality_logging(ctx.room):
+        try:
+            quality_store = QualityStore(
+                os.getenv("QUALITY_DB_PATH", "/data/drivebook-ai-quality.sqlite3")
+            )
+            quality_session_id = uuid4().hex
+            quality_store.start_session(
+                session_id=quality_session_id,
+                room_name=getattr(ctx.room, "name", "unknown"),
+                model_name=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+                prompt_version=hashlib.sha256(GUIDE_INSTRUCTIONS.encode("utf-8")).hexdigest(),
+                knowledge_version=hashlib.sha256(KNOWLEDGE.encode("utf-8")).hexdigest(),
+            )
+        except Exception:
+            logger.exception("Quality logging could not be started; continuing without transcript storage")
+            quality_store = None
+            quality_session_id = None
+
+    if quality_store and quality_session_id:
+        @session.on("conversation_item_added")
+        def on_conversation_item_added(event):
+            try:
+                message = event.item
+                role = _message_role(message)
+                content = _message_text(message)
+                if role and content:
+                    quality_store.add_message(
+                        quality_session_id,
+                        role,
+                        content,
+                        interrupted=bool(getattr(message, "interrupted", False)),
+                    )
+            except Exception:
+                # Observability failures must never interrupt the live conversation.
+                logger.exception("Could not persist a committed conversation item")
+
+        @session.on("close")
+        def on_session_close(event):
+            try:
+                reason = getattr(event, "reason", "")
+                error = getattr(event, "error", None)
+                quality_store.close_session(
+                    quality_session_id,
+                    reason=str(getattr(reason, "value", reason)),
+                    error_type=type(error).__name__ if error else "",
+                )
+            except Exception:
+                logger.exception("Could not close the quality session record")
+
+    try:
+        await session.start(room=ctx.room, agent=DriveBookGuide())
+        await session.say(GREETING)
+    except Exception as exc:
+        if quality_store and quality_session_id:
+            try:
+                quality_store.close_session(
+                    quality_session_id,
+                    reason="startup_error",
+                    error_type=type(exc).__name__,
+                )
+            except Exception:
+                logger.exception("Could not close failed quality session record")
+        raise
 
 
 if __name__ == "__main__":

@@ -28,11 +28,25 @@ services:
     environment:
       LIVEKIT_URL: ws://livekit:7880
       KNOWLEDGE_DIR: /knowledge
+      QUALITY_DB_PATH: /data/drivebook-ai-quality.sqlite3
     volumes:
       - ./knowledge:/knowledge:ro
+      - drivebook-ai-quality:/data
     depends_on:
       livekit:
         condition: service_healthy
+    restart: unless-stopped
+
+  quality-evaluator:
+    build:
+      context: ./agent
+    command: ["python", "quality_scheduler.py"]
+    env_file:
+      - .env
+    environment:
+      QUALITY_DB_PATH: /data/drivebook-ai-quality.sqlite3
+    volumes:
+      - drivebook-ai-quality:/data
     restart: unless-stopped
 
   token-server:
@@ -56,3 +70,6 @@ services:
       token-server:
         condition: service_started
     restart: unless-stopped
+
+volumes:
+  drivebook-ai-quality:

@@ -40,6 +40,10 @@
     .actions { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:16px; }
     .actions a { text-decoration:none; text-align:center; color:var(--ink); background:white; border:1px solid var(--line); border-radius:14px; padding:14px 10px; font-weight:700; }
     .notice { font-size:12px; color:#768096; text-align:center; margin-top:14px; }
+    .consent-panel { margin:16px auto 0; max-width:620px; padding:12px 14px; border:1px solid var(--line); border-radius:12px; background:#f8fafc; color:#59647a; font-size:12px; line-height:1.5; }
+    .consent-panel[hidden] { display:none; }
+    .consent-label { display:flex; align-items:flex-start; gap:9px; cursor:pointer; }
+    .consent-label input { margin-top:2px; flex:none; }
     @media(max-width:520px){
       body { min-height:100dvh; }
       main{padding:8px 12px 28px}.hero{margin:6px 0 12px}.hero h1{margin:4px 0;font-size:30px}.hero p{font-size:14px}
@@ -67,13 +71,19 @@
       <button id="toggle">Talk to the DriveBook Guide</button>
       <button id="enableAudio" type="button">Enable Audio</button>
     </div>
+    <div id="qualityConsentPanel" class="consent-panel" hidden>
+      <label class="consent-label" for="qualityConsent">
+        <input id="qualityConsent" type="checkbox">
+        <span>Optional quality improvement: I agree that the text of this conversation may be stored for up to 30 days and reviewed to improve the DriveBook guide. Common email, phone and payment-card number patterns are redacted before storage, but redaction is not guaranteed. Audio is not stored. Please do not share passwords, payment details or sensitive personal information.</span>
+      </label>
+    </div>
     <div id="captions" class="captions" aria-live="polite"></div>
   </section>
   <div class="actions">
     <a href="https://drivebook.com.au" target="_blank" rel="noreferrer">Explore Driving Instructors</a>
     <a href="https://drivebook.au" target="_blank" rel="noreferrer">Explore DriveBook for Tradies</a>
   </div>
-  <p class="notice">Microphone access is used only for this live guide session.</p>
+  <p class="notice">Microphone audio is processed to provide the live guide. DriveBook does not save audio recordings. Transcript storage is optional and requires your consent.</p>
 </main>
 <script>
 (() => {
@@ -85,7 +95,22 @@
   const orb = document.getElementById('orb');
   const captions = document.getElementById('captions');
   const enableAudio = document.getElementById('enableAudio');
+  const qualityConsentPanel = document.getElementById('qualityConsentPanel');
+  const qualityConsent = document.getElementById('qualityConsent');
+  let qualityLoggingEnabled = false;
   let room, active = false, timerInterval, secondsRemaining = 180;
+
+  fetch('/api/config')
+    .then(response => response.ok ? response.json() : Promise.reject(new Error('config unavailable')))
+    .then(config => {
+      qualityLoggingEnabled = config.quality_logging_enabled === true;
+      qualityConsentPanel.hidden = !qualityLoggingEnabled;
+    })
+    .catch(() => {
+      // Fail closed: without server configuration, the session is not opted in.
+      qualityLoggingEnabled = false;
+      qualityConsentPanel.hidden = true;
+    });
   const attachedAudio = new Map();
   const transcriptSegments = new Map();
 
@@ -156,7 +181,13 @@
     toggle.disabled = true;
     setStatus('Connecting...', 'connecting');
     try {
-      const response = await fetch('/api/token', { method: 'POST' });
+      const response = await fetch('/api/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          quality_logging_consent: qualityLoggingEnabled && qualityConsent.checked
+        })
+      });
       if (!response.ok) throw new Error((await response.json()).error || 'Could not start session');
       const { token, url, ttl } = await response.json();
       room = new LK.Room({ adaptiveStream:true, dynacast:true });
