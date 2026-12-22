@@ -212,21 +212,27 @@ if ($statusExit -eq 0 -and $statusText -notmatch "not yet applied") {
 }
 
 # V3: Customer has the complete expected final structure
-$customerCols = RunSQLText @"
+# Split on comma to get exact column names; compare sets, not substrings.
+$customerColsRaw = RunSQLText @"
 SELECT string_agg(column_name, ',' ORDER BY column_name)
 FROM information_schema.columns
 WHERE table_schema='public' AND table_name='Customer'
 "@
+$actualCols = $customerColsRaw -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' } | Sort-Object
 $expected = @("businessId","createdAt","defaultPickupAddress","defaultPickupLat","defaultPickupLng",
               "deletedAt","deletedBy","email","id","name","notes","phone",
-              "preferredProviderId","status","updatedAt","userId")
-$missing = $expected | Where-Object { "$customerCols" -notmatch $_ }
-if ($missing.Count -eq 0) {
-    Write-Pass "V3: Customer has all $($expected.Count) expected columns"
-    Write-Info "Columns: $customerCols"
+              "preferredProviderId","status","updatedAt","userId") | Sort-Object
+$missing  = $expected | Where-Object { $actualCols -notcontains $_ }
+$extra    = $actualCols | Where-Object { $expected -notcontains $_ }
+if ($missing.Count -eq 0 -and $extra.Count -eq 0) {
+    Write-Pass "V3: Customer has exactly $($expected.Count) expected columns (exact set match)"
+    Write-Info "Columns: $($actualCols -join ', ')"
+} elseif ($missing.Count -gt 0) {
+    Write-Fail "V3: Customer missing columns: $($missing -join ', ')"
+    Write-Info "Present: $($actualCols -join ', ')"
 } else {
-    Write-Fail "V3: Customer missing: $($missing -join ', ')"
-    Write-Info "Present: $customerCols"
+    Write-Fail "V3: Customer has unexpected extra columns: $($extra -join ', ')"
+    Write-Info "Present: $($actualCols -join ', ')"
 }
 
 # V4: Provider.minAdvanceHours column default is 2
