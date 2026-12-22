@@ -1,0 +1,49 @@
+# DriveBook State Tracker
+
+Single authoritative record. Every workstream is tracked on three dimensions:
+implementation (code written), verification (behaviour passed), integration
+(accepted into canonical main). No item is complete until Integration says so,
+regardless of which agent implemented it.
+
+Legend: Done / Partial / None for each dimension; Evidence names the gate or
+artefact that supports the claim.
+
+## Baseline
+
+- Canonical baseline: `main` @ `ec543a87e` — verified TS 0 errors, production
+  build 549/549, unit suite 598 passed / 0 failing assertions (33 WLA-012
+  pending on suite-level DB setup), local dual-domain route/content checks pass.
+- Deployed production commit: unknown (Vercel account blocked).
+
+## Tracker
+
+| Item | Implementation | Verification | Integration | Evidence |
+|---|---|---|---|---|
+| Dual-domain marketplace + tradie platform | Done | Done (local route/content, 612-test suite, build 549/549) | Done — merged `3879d13fe` | main history; LOCAL_PREVERIFICATION_NOTES.md |
+| Tradie sitemap all-eight capability listing | Done | Done (19 source-level tests) | Done — `ec543a87e` | sitemap-host-separation.test.ts |
+| WLA-013 / WLA-014 / INT-M-PKG-01 test alignments | Done | Done (suite 598/0 after fix) | Done — `ae3dc33f7`, `578163995` | baseline diffs |
+| act() dropdown test hygiene | Done | Done (78/78, warnings 1→0, TS 0, suite clean) | Pending — PR #19 open, merge blocked pending Vercel status explanation | PR #19 @ `652f5938b` |
+| AI avatar voice-guide knowledge (tiers) | Done | Partial (manual transcript evidence; no automated guide tests) | Pending — branch `feat/avatar-guide-knowledge` pushed | avatar repo branch `36a5482` |
+| Codex AI-receptionist donor snapshot | Done (frozen) | Source/mocked level only | Rejected as baseline; preserved read-only donor | branch `wip/codex-ai-receptionist-review` @ `3e49243c2` |
+| Voice-line ownership architecture | Partial (main: ProviderVoiceLine model, inventory, service, assistant-request) | Partial (voice-line integration tests on main) | Partial — merged model/service; assignment cutover unimplemented | main schema/service |
+| December 8 voice_callback_inbox migration | Candidate SQL recovered, hash-verified | None (no DB checksum comparison; provenance unconfirmed) | Parked — excluded from executable chain by Stage 6 tests | candidate SHA-256 BBE0834F…FE76FE20; Stage 6 exclusion test |
+| Stage 6 schema reconciliation (saas flag, businessId index, minAdvance 2, Customer converge) | Done — branch `fix/stage6-schema-reconciliation` | Done (12 targeted tests; TS 0; build 549/549; suite 643 JSON / 610 std) | Pending review/merge | stage6-schema-reconciliation.test.ts |
+| Clean-bootstrap database validation | None | None | Blocked — awaiting disposable PostgreSQL provisioning | Stage 6 bootstrap strategy |
+| C3-0E closure | Partial (plan complete) | Partial | Open | Stage 6 report |
+| OTP challenge security port | None (donor has source) | None | Not started — donor extraction planned | donor snapshot |
+| Booking lifecycle-proof port | None (donor has source+migration) | None | Not started — gated on WP12 policy | donor snapshot |
+| Wallet reconciliation port | None (donor has source+migrations) | None | Not started — financial gates pending | donor snapshot |
+| Core phone-flow endpoints (proposals/keypad/execute/callbacks) | None | None | Not started — to be built on main contracts | Stage 6/next-step plan |
+| Live Vapi verification | None | None | Blocked — deployment + runtime checks required | — |
+| Phone mutations enablement | None | None | Disabled by policy until WP12 + Vapi gates pass | — |
+| Callback persistence | None | None | Blocked on privacy/retention decision | — |
+| Phase 1 staging evidence (A preview build / B DB isolation / C marketplace baseline) | None | None | Blocked on Vercel availability | STAGING_PHASE1_READINESS.md |
+| WLA-012 suite (33 pending) | Existing tests | Blocked by fixture duplicate-email isolation | Open — separate workstream | suite pending status |
+| Production deployment | N/A | N/A | Blocked — Vercel account restoration required | — |
+
+## Ownership split
+
+- Codex: Core architecture, database/migrations, AI receptionist, Vapi.
+- Kiro: tradie surfaces, marketplace UI/frontend, extraction branches,
+  independent evidence review.
+- Integration review: evidence-based acceptance before any adoption into main.
