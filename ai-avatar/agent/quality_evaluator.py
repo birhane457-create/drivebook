@@ -42,6 +42,26 @@ INSTRUCTOR_RE = re.compile(
     re.IGNORECASE,
 )
 
+TOPIC_PATTERNS = [
+    ("privacy_and_data", re.compile(r"\b(privacy|personal data|transcript|microphone|stored)\b", re.I)),
+    ("cancellation_and_refunds", re.compile(r"\b(cancel(?:lation)?|refund|dispute|wallet expiry|terms and conditions)\b", re.I)),
+    ("ai_receptionist", re.compile(r"\b(ai receptionist|voice line|answer calls|phone assistant|phone calls)\b", re.I)),
+    ("website_and_branding", re.compile(r"\b(website|web site|custom domain|domain|branding|brand|logo|slug|booking page)\b", re.I)),
+    ("pricing_and_subscriptions", re.compile(r"\b(price|pricing|cost|plan|subscription|monthly|annual|yearly)\b", re.I)),
+    ("payments_and_payouts", re.compile(r"\b(payment|payout|commission|fee|stripe|transfer)\b", re.I)),
+    ("onboarding_and_registration", re.compile(r"\b(register|registration|sign up|signup|apply|application|onboarding|get started)\b", re.I)),
+    ("bookings_and_availability", re.compile(r"\b(booking|bookings|calendar|availability|schedule|appointment|time slot)\b", re.I)),
+    ("business_model", re.compile(r"\b(tradie|instructor|marketplace|saas|service business)\b", re.I)),
+]
+
+
+def topic_for_question(question: str) -> str:
+    for topic, pattern in TOPIC_PATTERNS:
+        if pattern.search(question):
+            return topic
+    return "general"
+
+
 PROPOSAL_TEMPLATES = {
     "possible_knowledge_gap": (
         "Review a recurring product-knowledge gap",
@@ -79,7 +99,7 @@ PROPOSAL_TEMPLATES = {
 
 
 def analyse_messages(messages: list[dict]) -> list[str]:
-    """Return conservative review signals for adjacent user/assistant turns."""
+    """Return conservative review signals, grouped by issue type and question theme."""
     flags: set[str] = set()
     pending_user: str | None = None
 
@@ -88,28 +108,29 @@ def analyse_messages(messages: list[dict]) -> list[str]:
         text = str(message.get("content") or "")
         if role == "user":
             if pending_user:
-                flags.add("question_without_answer")
+                flags.add(f"question_without_answer:{topic_for_question(pending_user)}")
             pending_user = text
             continue
 
         if role != "assistant" or pending_user is None:
             continue
 
+        topic = topic_for_question(pending_user)
         if UNCERTAINTY_RE.search(text):
-            flags.add("possible_knowledge_gap")
+            flags.add(f"possible_knowledge_gap:{topic}")
         if POLICY_RE.search(pending_user) and not POLICY_REFERENCE_RE.search(text):
-            flags.add("policy_reference_missing")
+            flags.add(f"policy_reference_missing:{topic}")
         sentence_count = len(re.findall(r"[.!?]+", text))
         if len(text) > 650 or sentence_count > 5:
-            flags.add("spoken_answer_too_long")
+            flags.add(f"spoken_answer_too_long:{topic}")
         if TRADIE_RE.search(pending_user) and INSTRUCTOR_RE.search(text):
-            flags.add("business_model_mismatch")
+            flags.add("business_model_mismatch:business_model")
         elif INSTRUCTOR_RE.search(pending_user) and TRADIE_RE.search(text):
-            flags.add("business_model_mismatch")
+            flags.add("business_model_mismatch:business_model")
         pending_user = None
 
     if pending_user:
-        flags.add("question_without_answer")
+        flags.add(f"question_without_answer:{topic_for_question(pending_user)}")
     return sorted(flags)
 
 
@@ -176,18 +197,23 @@ def generate_recurring_proposals(
             evidence[flag]["times"].append(evaluation["evaluated_at"])
 
     updated = 0
-    for category, details in evidence.items():
+    for issue_key, details in evidence.items():
+        category, separator, topic = issue_key.partition(":")
+        if not separator:
+            topic = "general"
         count = len(details["sessions"])
         if count < max(2, min_sessions) or category not in PROPOSAL_TEMPLATES:
             continue
-        title, guidance, priority = PROPOSAL_TEMPLATES[category]
+        base_title, guidance, priority = PROPOSAL_TEMPLATES[category]
+        topic_label = topic.replace("_", " ")
+        title = f"{base_title}: {topic_label.title()}"
         summary = (
-            f"{count} distinct opted-in sessions triggered this heuristic in the last "
-            f"{period_days} days. This is a review signal, not proof that the answer was "
-            f"incorrect. {guidance}"
+            f"{count} distinct opted-in sessions raised this signal about {topic_label} "
+            f"in the last {period_days} days. This is a review signal, not proof that an "
+            f"answer was incorrect. {guidance}"
         )
         if store.upsert_proposal(
-            proposal_key=category,
+            proposal_key=issue_key,
             category=category,
             title=title,
             summary=summary,

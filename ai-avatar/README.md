@@ -45,7 +45,7 @@ The current consent text is an implementation starting point, not a substitute f
 
 - A separate `quality-evaluator` service checks completed opted-in sessions every 24 hours.
 - The first proposal window begins when the scheduler starts. Thereafter, proposal batches run every three days.
-- A proposal is created only when the same heuristic signal appears in at least three distinct sessions in the preceding 30 days. Related sessions are grouped by issue category rather than generating one proposal per visitor question.
+- A proposal is created only when the same heuristic signal appears in at least three distinct sessions in the preceding 30 days. Related sessions are grouped by issue category and broad question theme (for example, website/branding, pricing/subscriptions or cancellation/refunds) rather than generating one proposal per visitor question.
 - The initial evaluator is deliberately deterministic. It flags possible knowledge gaps, missing policy signposting, overly long spoken answers, possible marketplace/SaaS routing mismatches and user questions without a following assistant answer.
 - These are review signals, not factual-correctness scores. A flagged answer may be correct; an unflagged answer may still be wrong. The system does not automatically edit or publish prompts or knowledge.
 - Every generated proposal starts in `DRAFT`. Human review, source-of-truth verification and regression testing are required before any change is made to the live guide.

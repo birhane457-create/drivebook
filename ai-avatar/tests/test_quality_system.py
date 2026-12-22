@@ -56,9 +56,9 @@ class QualityStorageTests(unittest.TestCase):
             },
         ]
         flags = analyse_messages(messages)
-        self.assertIn("possible_knowledge_gap", flags)
-        self.assertIn("policy_reference_missing", flags)
-        self.assertIn("spoken_answer_too_long", flags)
+        self.assertIn("possible_knowledge_gap:cancellation_and_refunds", flags)
+        self.assertIn("policy_reference_missing:cancellation_and_refunds", flags)
+        self.assertIn("spoken_answer_too_long:cancellation_and_refunds", flags)
 
     def test_recurring_proposal_requires_distinct_sessions(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -67,12 +67,12 @@ class QualityStorageTests(unittest.TestCase):
                 session_id = f"session-{index}"
                 store.start_session(session_id, f"room-{index}", "model", "p", "k")
                 store.close_session(session_id)
-                store.save_evaluation(session_id, ["possible_knowledge_gap"], "test-rubric")
+                store.save_evaluation(session_id, ["possible_knowledge_gap:pricing_and_subscriptions"], "test-rubric")
             self.assertEqual(generate_recurring_proposals(store, min_sessions=3), 0)
             session_id = "session-3"
             store.start_session(session_id, "room-3", "model", "p", "k")
             store.close_session(session_id)
-            store.save_evaluation(session_id, ["possible_knowledge_gap"], "test-rubric")
+            store.save_evaluation(session_id, ["possible_knowledge_gap:pricing_and_subscriptions"], "test-rubric")
 
             self.assertEqual(generate_recurring_proposals(store, min_sessions=3), 1)
             proposals = store.list_proposals()
