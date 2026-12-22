@@ -84,21 +84,37 @@ describe('Stage 6 — Provider.businessId index', () => {
 // ─── 3. minAdvanceHours default authority ─────────────────────────────────────
 
 describe('Stage 6 — minAdvanceHours default 2', () => {
-  it('schema declares default(2) on every owning model', () => {
-    expect(schema).toMatch(/minAdvanceHours\s+Int\s+@default\(2\)/)
+  it('schema declares default(2) on the Provider model', () => {
+    const block = modelBlock(schema, 'Provider')
+    expect(block).not.toBe('')
+    expect(block).toMatch(/minAdvanceHours\s+Int\s+@default\(2\)/)
   })
 
-  it('drift script no longer defaults to 24', () => {
+  it('schema declares default(2) on the BusinessSettings model', () => {
+    const block = modelBlock(schema, 'BusinessSettings')
+    expect(block).not.toBe('')
+    expect(block).toMatch(/minAdvanceHours\s+Int\s+@default\(2\)/)
+  })
+
+  it('schema declares default(2) on the BusinessService model', () => {
+    const block = modelBlock(schema, 'BusinessService')
+    expect(block).not.toBe('')
+    expect(block).toMatch(/minAdvanceHours\s+Int\s+@default\(2\)/)
+  })
+
+  it('drift script no longer defaults to 24 and normalises the column default', () => {
     expect(drift).toContain('minAdvanceHours')
     expect(drift).not.toContain('DEFAULT 24')
     expect(drift).toContain('DEFAULT 2')
+    expect(drift).toContain('SET DEFAULT 2')
   })
 
-  it('tracked guarded migration owns the Provider column with default 2', () => {
+  it('tracked guarded migration owns the Provider column and normalises the default', () => {
     const sql = readMigration('20261221000000_stage6_provider_min_advance_hours')
     expect(sql).not.toBe('')
     expect(sql).toContain('ADD COLUMN IF NOT EXISTS "minAdvanceHours"')
     expect(sql).toContain('DEFAULT 2')
+    expect(sql).toContain('SET DEFAULT 2')
   })
 })
 
