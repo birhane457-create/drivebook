@@ -8,7 +8,7 @@ The Tradies registration flow currently supports these industries:
 - Beauty and personal care.
 - Tax and accounting.
 
-Building, handyman and cleaning are shown as coming soon on the registration form. Do not tell those businesses they can complete the current Tradies registration; the form directs them to the contact/waitlist route.
+Builders (building), handyman and cleaning are shown as coming soon on the registration form. Do not tell those businesses they can complete the current Tradies registration; the form directs them to the contact/waitlist route.
 
 ## Where to start
 
