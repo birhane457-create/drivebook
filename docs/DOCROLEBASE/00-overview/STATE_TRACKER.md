@@ -28,11 +28,12 @@ artefact that supports the claim.
 | Stage 6 schema reconciliation (saas flag, businessId index, minAdvance 2, Customer converge) | Done | Done (14 targeted tests; TS 0; build 549/549; Database B 8/8; V3 case-sensitive `-cnotcontains`) | Done — merged `8ef156b8e` | stage6-schema-reconciliation.test.ts (14/14); database-b-bootstrap.ps1 (8/8) |
 | Clean-bootstrap database validation (C3-0E Database B) | Done — `scripts/database-b-bootstrap.ps1` stub-and-swap procedure | Done — PostgreSQL 14.25, 8/8 checks passed; exact-column-set assertion on Customer (case-sensitive); 62/62 migrations | Done — merged with Stage 6 `8ef156b8e` | Database B: all 8 points PASS |
 | C3-0E closure | Partial (plan complete) | Partial | Open | Stage 6 report |
-| AI receptionist schema reconstruction | Done — `feat/ai-receptionist-integration` @ `1a49f765e` | Done (prisma validate PASS, prisma generate PASS, all 6 model delegates confirmed; Scenario B: 13/13 checks passed on PG 14.25) | Pending review — do not deploy migrations | Integration workspace `e:\DOC\flowstate-wms\drivebook-ai-integration`; schema: BookingLifecycleProof, WalletPaymentReconciliationHold, WalletPaymentHoldReview added; ProviderVoiceLine, TwilioPhoneNumber fields, Stage 6 additions retained |
-| Migration Scenario B verification | Done | Done — PostgreSQL 14.25; Stage 6 applied first (62 migrations); lifecycle migration applied as sole pending (63 total); Stage 6 not re-applied; BookingLifecycleProof created with correct structure | Closed | scripts/scenario-b-migration-test.ps1 |
-| OTP challenge security port | None (donor has source) | None | Not started — donor extraction planned | donor snapshot |
-| Booking lifecycle-proof port | None (donor has source+migration) | None | Not started — gated on WP12 policy | donor snapshot |
-| Wallet reconciliation port | None (donor has source+migrations) | None | Not started — financial gates pending | donor snapshot |
+| AI receptionist schema reconstruction | Done — `feat/ai-receptionist-integration` @ `efe782e4e` | Done (prisma validate PASS, prisma generate PASS, all 6 model delegates confirmed; Scenario B 13/13 PASS) | Pending review — do not deploy migrations | Integration workspace `e:\DOC\flowstate-wms\drivebook-ai-integration` |
+| Migration Scenario B verification | Done | Done — PostgreSQL 14.25; Stage 6 applied (62); lifecycle applied as sole pending (63); Stage 6 not re-applied | Closed | scripts/scenario-b-migration-test.ps1 |
+| AI implementation extraction (Priority 2) | Done — 32 files, 0 TSC errors | Done (tsc --noEmit 0 errors) | Pending component tests and review | docs/AI_INTEGRATION_EXTRACTION_TRACKER.md |
+| OTP challenge security port | Done — `lib/otp/challenges.ts`, `lib/otp/rate-limit.ts` | Extracted, 0 TSC errors | Pending tests | feat/ai-receptionist-integration |
+| Booking lifecycle-proof port | Done — `lib/booking/lifecycle-proofs.ts` + 2 files | Extracted, 0 TSC errors | Pending tests | feat/ai-receptionist-integration |
+| Wallet reconciliation port | Done — 7 wallet service files | Extracted, 0 TSC errors | Pending tests + wallet uniqueness migration approval | feat/ai-receptionist-integration |
 | Core phone-flow endpoints (proposals/keypad/execute/callbacks) | None | None | Not started — to be built on main contracts | Stage 6/next-step plan |
 | Live Vapi verification | None | None | Blocked — deployment + runtime checks required | — |
 | Phone mutations enablement | None | None | Disabled by policy until WP12 + Vapi gates pass | — |
