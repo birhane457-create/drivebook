@@ -1,15 +1,13 @@
-/**
+﻿/**
  * POST /api/public/bookings/{id}/cancel
  *
  * Public cancel endpoint for AI voice agent and client self-service.
  * No instructor auth session required.
  *
  * Security:
- *   - verificationToken (optional but recommended): short-lived token from
- *     POST /api/verifications/otp/confirm, stored as `verified:{token}` in
- *     User.resetToken. When provided, identity is verified before cancelling.
- *   - Without a token the endpoint still works (backward compat with simple
- *     voice flows), but callers should complete OTP first.
+ *   - A purpose-specific OTP token is bound to the booking owner, booking and
+ *     cancel action. Its durable proof is consumed in the same transaction as
+ *     the cancellation. Contact details and User.resetToken are not authority.
  *
  * Refund policy:
  *   - 48+ hours before lesson: 100% refund
@@ -21,6 +19,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { z } from 'zod'
 import Stripe from 'stripe'
+import {
+  bindCustomerBookingLifecycleProof,
+  consumeCustomerBookingLifecycleProof,
+} from '@/lib/booking/verification'
+import { authorizeFinalReceptionistProvider } from '@/lib/voice/final-receptionist-authorization'
 
 export const dynamic = 'force-dynamic'
 
@@ -32,9 +35,9 @@ const cancelSchema = z.object({
   reason: z.string().max(500).optional(),
   /** Short-lived token from POST /api/verifications/otp/confirm */
   verificationToken: z.string().optional(),
-  /** Phone number of the client — required when verificationToken is provided */
+  /** Optional contact claim; when provided it must match the booking owner. */
   phone: z.string().optional(),
-  /** Email of the client — alternative to phone for token lookup */
+  /** Optional contact claim; when provided it must match the booking owner. */
   email: z.string().email().optional(),
 })
 
@@ -53,7 +56,7 @@ export async function POST(
     // ── 1. Load booking ──────────────────────────────────────────────────────
     const booking = await prisma.booking.findUnique({
       where: { id: params.id },
-      include: { customer: true,
+      include: { customer: { include: { user: { select: { id: true, email: true } } } },
         provider: {
           include: { user: true },
         },
@@ -72,110 +75,17 @@ export async function POST(
       return NextResponse.json({ error: 'Cannot cancel a completed booking' }, { status: 400 })
     }
 
-    // ── 2. Verify identity via token (when provided) ─────────────────────────
-    if (verificationToken) {
-      if (!data.phone && !data.email) {
-        return NextResponse.json(
-          { error: 'phone or email required when verificationToken is provided' },
-          { status: 400 }
-        )
-      }
-
-      let user = null
-      if (data.email) {
-        user = await prisma.user.findUnique({ where: { email: data.email } })
-      } else if (data.phone) {
-        const client = await prisma.customer.findFirst({
-          where: {
-            phone: data.phone.replace(/\s/g, ''),
-            bookings: { some: { providerId: booking.providerId } },
-          },
-          include: { user: true },
-        })
-        user = client?.user ?? null
-      }
-
-      if (!user) {
-        return NextResponse.json(
-          { error: 'Could not verify identity — user not found' },
-          { status: 403 }
-        )
-      }
-
-      // Validate token format: "verified:{token}"
-      if (
-        !user.resetToken ||
-        !user.resetToken.startsWith('verified:') ||
-        !user.resetTokenExpiry
-      ) {
-        return NextResponse.json(
-          { error: 'Verification token is invalid or has already been used' },
-          { status: 403 }
-        )
-      }
-
-      if (new Date() > user.resetTokenExpiry) {
-        return NextResponse.json(
-          { error: 'Verification token has expired. Please request a new OTP.' },
-          { status: 403 }
-        )
-      }
-
-      const storedToken = user.resetToken.replace('verified:', '')
-      if (storedToken !== verificationToken) {
-        return NextResponse.json(
-          { error: 'Verification token does not match' },
-          { status: 403 }
-        )
-      }
-
-      // Confirm the booking belongs to this client
-      if (booking.customer?.userId && booking.customer.userId !== user.id) {
-        return NextResponse.json(
-          { error: 'Verification token does not match the booking owner' },
-          { status: 403 }
-        )
-      }
-
-      // Consume the token — one-time use
-      await prisma.user.update({
-        where: { id: user.id },
-        data: { resetToken: null, resetTokenExpiry: null },
-      })
-    } else {
-      // HIGH-1 fix: require ownership verification when no OTP token is provided.
-      if (!data.phone && !data.email) {
-        return NextResponse.json(
-          {
-            error: 'For security, please provide phone or email to verify ownership before cancelling.',
-            code: 'OWNERSHIP_VERIFICATION_REQUIRED'
-          },
-          { status: 400 }
-        )
-      }
-
-      const clientPhone = data.phone?.replace(/\s/g, '')
-      const customerEmail = data.email?.toLowerCase().trim()
-      const bookingClientPhone = booking.customer?.phone?.replace(/\s/g, '')
-      const bookingClientEmail = booking.customer?.userId
-        ? (await prisma.user.findUnique({
-            where: { id: booking.customer.userId },
-            select: { email: true },
-          }))?.email?.toLowerCase().trim()
-        : null
-
-      const phoneMatches = clientPhone && bookingClientPhone && clientPhone === bookingClientPhone
-      const emailMatches = customerEmail && bookingClientEmail && customerEmail === bookingClientEmail
-
-      if (!phoneMatches && !emailMatches) {
-        return NextResponse.json(
-          {
-            error: 'Phone or email does not match the booking owner',
-            code: 'OWNERSHIP_VERIFICATION_FAILED'
-          },
-          { status: 403 }
-        )
-      }
+    // Identity claims alone and legacy reset-password tokens do not authorize
+    // booking changes. Bind the OTP purpose token to this owner/booking/action.
+    const boundProof = await bindCustomerBookingLifecycleProof({
+      booking,
+      action: 'cancel',
+      verificationToken,
+      email: data.email,
+      phone: data.phone,
+    })
+    if (!boundProof.ok) {
+      return NextResponse.json({ error: boundProof.error }, { status: boundProof.status })
     }
 
     // ── 3. Calculate refund ──────────────────────────────────────────────────
@@ -210,6 +120,29 @@ export async function POST(
     let updated: any
     try {
       updated = await prisma.$transaction(async (tx) => {
+        const currentBooking = await tx.booking.findUnique({
+          where: { id: params.id },
+          select: { id: true, providerId: true, customer: { select: { userId: true } } },
+        })
+        if (!currentBooking) {
+          throw Object.assign(new Error('Booking not found'), { code: 'BOOKING_NOT_FOUND', status: 404 })
+        }
+
+        const authorization = await authorizeFinalReceptionistProvider(req, currentBooking, 'cancel', tx)
+        if (!authorization.ok) {
+          throw Object.assign(new Error(authorization.error), { code: 'LIFECYCLE_AUTHORIZATION_FAILED', status: authorization.status })
+        }
+
+        const consumed = await consumeCustomerBookingLifecycleProof({
+          booking: currentBooking,
+          action: 'cancel',
+          userId: boundProof.userId,
+          proof: boundProof.proof,
+        }, tx)
+        if (!consumed.ok) {
+          throw Object.assign(new Error(consumed.error), { code: 'LIFECYCLE_PROOF_REJECTED', status: consumed.status })
+        }
+
         const guard = await tx.booking.updateMany({
           where: {
             id: params.id,
@@ -231,6 +164,9 @@ export async function POST(
     } catch (err: any) {
       if (err?.code === 'ALREADY_CANCELLED') {
         return NextResponse.json({ error: 'Booking has already been cancelled' }, { status: 400 })
+      }
+      if (err?.code === 'LIFECYCLE_AUTHORIZATION_FAILED' || err?.code === 'LIFECYCLE_PROOF_REJECTED' || err?.code === 'BOOKING_NOT_FOUND') {
+        return NextResponse.json({ error: err.message }, { status: err.status ?? 403 })
       }
       throw err
     }

@@ -68,6 +68,11 @@ export interface RescheduleInput {
   confirmedPenaltyWaiver?: boolean
 }
 
+export type RescheduleBeforeMutation = (
+  tx: Prisma.TransactionClient,
+  booking: { id: string; providerId: string; status: string; customer?: { userId: string | null } | null },
+) => Promise<void>
+
 export interface CancelResult {
   refundPercentage: number
   refundAmount:     number
@@ -243,6 +248,7 @@ export async function rescheduleBooking(
   input: RescheduleInput,
   actorId: string,
   actorRole: ActorRole,
+  beforeMutation?: RescheduleBeforeMutation,
 ): Promise<any | { requiresConfirmation: true; hoursUntil: number; warning: string }> {
   const { newStartTime, newEndTime, reason, confirmedPenaltyWaiver } = input
 
@@ -334,6 +340,23 @@ export async function rescheduleBooking(
   let updated: any
   await withSerializableRetry(async () => {
     updated = await prisma.$transaction(async (tx) => {
+      // Security-sensitive callers may recheck authorization and consume a
+      // single-use proof here. The hook runs in the same transaction as the
+      // reschedule mutation, so any later failure rolls proof consumption back.
+      if (beforeMutation) {
+        const currentBooking = await tx.booking.findUnique({
+          where: { id: bookingId },
+          select: {
+            id: true,
+            providerId: true,
+            status: true,
+            customer: { select: { userId: true } },
+          },
+        })
+        if (!currentBooking) throw makeError('BOOKING_NOT_FOUND', 'Booking not found')
+        await beforeMutation(tx, currentBooking)
+      }
+
       // CAS on rescheduleCount — prevents concurrent double-reschedule
       const casResult = await (tx as any).booking.updateMany({
         where: { id: bookingId, rescheduleCount: currentRescheduleCount },

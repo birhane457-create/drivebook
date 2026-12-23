@@ -13,8 +13,8 @@ type BookingForVerification = {
   providerId?: string
   customer?: {
     userId: string | null
-    phone: string
-    user: {
+    phone?: string
+    user?: {
       id: string
       email?: string | null
     } | null
@@ -42,7 +42,7 @@ function validateBookingOwner(booking: BookingForVerification, input: { email?: 
   if (input.email && input.email.trim().toLowerCase() !== user.email?.trim().toLowerCase()) {
     return { ok: false as const, error: 'Verified identity does not match the booking owner.' }
   }
-  if (input.phone && normalizePhone(input.phone) !== normalizePhone(customer.phone)) {
+  if (input.phone && normalizePhone(input.phone) !== normalizePhone(customer.phone ?? '')) {
     return { ok: false as const, error: 'Verified identity does not match the booking owner.' }
   }
   return { ok: true as const, userId: user.id }

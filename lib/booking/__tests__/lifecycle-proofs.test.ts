@@ -73,6 +73,28 @@ describe('booking lifecycle proof binding and consumption', () => {
     })
   })
 
+  it('allows at most one concurrent consumer of the same proof', async () => {
+    const proof = {
+      proofId: 'proof-concurrent', tokenHash: 'b'.repeat(64), customerUserId: binding.customerUserId,
+      bookingId: binding.bookingId, action: binding.action, expiresAt,
+    }
+    let consumed = false
+    const updateMany = vi.fn(async () => {
+      if (consumed) return { count: 0 }
+      consumed = true
+      return { count: 1 }
+    })
+    const tx = { bookingLifecycleProof: { updateMany } }
+
+    const results = await Promise.all([
+      consumeBookingLifecycleProof(proof, tx),
+      consumeBookingLifecycleProof(proof, tx),
+    ])
+
+    expect(results.filter(Boolean)).toHaveLength(1)
+    expect(updateMany).toHaveBeenCalledTimes(2)
+  })
+
   it('does not attempt database consumption after proof expiry', async () => {
     const updateMany = vi.fn()
     const proof = {

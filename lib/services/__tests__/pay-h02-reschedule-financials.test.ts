@@ -36,12 +36,14 @@ const mockBookingFindUnique  = vi.fn()
 const mockBookingUpdateMany  = vi.fn()
 const mockBookingUpdate      = vi.fn()
 const mockBookingFindFirst   = vi.fn()
+const mockTxBookingFindUnique = vi.fn()
 const mockTxFindFirst        = vi.fn()
 const mockWalletFindUnique   = vi.fn()
 const mockWalletTxAggregate  = vi.fn()
 const mockWalletTxCreate     = vi.fn()
 const mockTransactionUpdateMany = vi.fn()
 const mockAuditLogCreate     = vi.fn()
+const mockRootAuditLogCreate = vi.fn().mockResolvedValue({})
 const mockWriteAudit         = vi.fn()
 const mockWithSerializableRetry = vi.fn()
 
@@ -52,8 +54,10 @@ vi.mock('@/lib/prisma', () => ({
       update:     (...a: any[]) => mockBookingUpdate(...a),
       findFirst:  (...a: any[]) => mockBookingFindFirst(...a),
     },
+    auditLog: { create: (...a: any[]) => mockRootAuditLogCreate(...a) },
     $transaction: vi.fn().mockImplementation(async (cb: any) => cb({
       booking: {
+        findUnique: (...a: any[]) => mockTxBookingFindUnique(...a),
         updateMany: (...a: any[]) => mockBookingUpdateMany(...a),
         findFirst:  (...a: any[]) => mockTxFindFirst(...a),
         update:     (...a: any[]) => mockBookingUpdate(...a),
@@ -241,6 +245,12 @@ describe('R-series: rescheduleBooking() — shared service', () => {
 
     // Default: CAS succeeds (count=1), no slot conflict, no wallet needed
     mockBookingUpdateMany.mockResolvedValue({ count: 1 })
+    mockTxBookingFindUnique.mockResolvedValue({
+      id: BOOKING_ID,
+      providerId: PROVIDER_ID,
+      status: 'CONFIRMED',
+      customer: { userId: USER_ID },
+    })
     mockTxFindFirst.mockResolvedValue(null)          // no slot conflict
     mockBookingUpdate.mockResolvedValue(makeBooking())
     mockTransactionUpdateMany.mockResolvedValue({ count: 1 })
@@ -263,6 +273,50 @@ describe('R-series: rescheduleBooking() — shared service', () => {
     mockBookingFindUnique.mockResolvedValue(bk)
     return bk
   }
+
+  it('runs the optional authorization and proof hook in the mutation transaction before writes', async () => {
+    setupBooking()
+    const order: string[] = []
+    mockTxBookingFindUnique.mockImplementation(async () => {
+      order.push('fresh-booking-read')
+      return { id: BOOKING_ID, providerId: PROVIDER_ID, status: 'CONFIRMED', customer: { userId: USER_ID } }
+    })
+    mockBookingUpdateMany.mockImplementation(async () => {
+      order.push('booking-cas')
+      return { count: 1 }
+    })
+    const beforeMutation = vi.fn(async (_tx, currentBooking) => {
+      order.push('proof-authorized-and-consumed')
+      expect(currentBooking).toMatchObject({ providerId: PROVIDER_ID, customer: { userId: USER_ID } })
+    })
+
+    await rescheduleBooking(
+      BOOKING_ID,
+      { newStartTime: futureStart, newEndTime: futureEnd1h },
+      USER_ID,
+      'CLIENT',
+      beforeMutation,
+    )
+
+    expect(beforeMutation).toHaveBeenCalledTimes(1)
+    expect(order).toEqual(['fresh-booking-read', 'proof-authorized-and-consumed', 'booking-cas'])
+  })
+
+  it('stops before booking writes when the transactional authorization/proof hook fails', async () => {
+    setupBooking()
+    const rejection = Object.assign(new Error('proof rejected'), { code: 'LIFECYCLE_PROOF_REJECTED' })
+
+    await expect(rescheduleBooking(
+      BOOKING_ID,
+      { newStartTime: futureStart, newEndTime: futureEnd1h },
+      USER_ID,
+      'CLIENT',
+      async () => { throw rejection },
+    )).rejects.toBe(rejection)
+
+    expect(mockBookingUpdateMany).not.toHaveBeenCalled()
+    expect(mockBookingUpdate).not.toHaveBeenCalled()
+  })
 
   // ─── R1: unchanged price — all routes pass ──────────────────────────────
 
