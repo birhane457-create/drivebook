@@ -14,6 +14,7 @@ import {
 } from '../verification'
 
 const cancelToken = `cancel.${'d'.repeat(64)}`
+const rescheduleToken = `reschedule.${'e'.repeat(64)}`
 const expiresAt = new Date(Date.now() + 60_000)
 
 function ownedBooking(overrides: { id?: string; userId?: string } = {}) {
@@ -62,6 +63,22 @@ describe('customer lifecycle proof binding and consumption', () => {
       customerUserId: 'customer-user-1', bookingId: 'booking-1', action: 'cancel', expiresAt,
     })
     expect(create.mock.calls[0][0].data.tokenHash).not.toBe(cancelToken)
+  })
+
+  it.each([
+    ['cancel', cancelToken],
+    ['reschedule', rescheduleToken],
+  ] as const)('rejects a syntactically valid never-issued %s token before creating a lifecycle proof', async (action, token) => {
+    otp.getToken.mockResolvedValue(null)
+    const create = vi.fn()
+    const db = { bookingLifecycleProof: { deleteMany: vi.fn(), create } }
+
+    await expect(bindCustomerBookingLifecycleProof({
+      booking: ownedBooking(), action, verificationToken: token,
+    }, db)).resolves.toMatchObject({ ok: false, status: 403 })
+
+    expect(otp.getToken).toHaveBeenCalledWith(token)
+    expect(db.bookingLifecycleProof.create).not.toHaveBeenCalled()
   })
 
   it('rejects a proof for the wrong action, customer or expiry', async () => {

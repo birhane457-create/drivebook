@@ -1,6 +1,6 @@
-# Authorization Concurrency Protocol — Lifecycle Mutations
+# Authorization Concurrency Protocol - Lifecycle Mutations
 
-**Status:** Design — not yet implemented
+**Status:** Design (revised) - not yet implemented
 **Applies to:** Every booking mutation that uses `authorizeFinalReceptionistAction` or
 `authorizeFinalReceptionistProvider` as its authorization gate.
 
@@ -11,79 +11,110 @@
 `authorizeFinalReceptionistProvider` reads several records to decide whether a mutation
 is permitted:
 
-| Record | Fields checked |
-|---|---|
-| `Provider` | `isActive`, `approvalStatus`, `subscriptionTier` |
-| `Subscription` | `status` (via `requireActiveSubscription`) |
-| `Business` | `isActive` |
-| `BusinessCapabilities` | `aiReceptionist` |
-| `BusinessAIConfig` | `allowedActions` |
+| Record | Fields checked | Owned by |
+|---|---|---|
+| `Provider` | `isActive`, `approvalStatus`, `subscriptionTier` | One provider |
+| `Subscription` | `status` (via `requireActiveSubscription`) | One provider |
+| `Business` | `isActive` | **Shared: one Business owns multiple Providers** |
+| `BusinessCapabilities` | `aiReceptionist` | **Shared: one per Business, affects all its Providers** |
+| `BusinessAIConfig` | `allowedActions` | **Shared: one per Business, affects all its Providers** |
 
-Each of these can be changed by an admin route **after** the authorization read and
-**before** the booking mutation commits. The transaction's `Serializable` isolation
-protects the booking row's internal consistency but does not prevent this race, because
-the authorization records are in separate rows that the lifecycle transaction does not
-write.
+**Schema finding (confirmed):** `Business` has `providers Provider[]` - a one-to-many
+relation. One `Business` record owns multiple `Provider` records.
+`BusinessCapabilities` and `BusinessAIConfig` are `@unique` per business - they affect
+every provider under that business simultaneously.
 
-A PostgreSQL `SERIALIZABLE` transaction detects conflicts based on what it reads and
-writes. If the lifecycle transaction reads `Provider.isActive = true` but never writes
-to `Provider`, PostgreSQL has no basis to abort the booking transaction when an admin
-concurrently sets `Provider.isActive = false`.
+A lock scoped only to `providerId` does not coordinate with a writer that changes
+`Business.isActive` or `BusinessCapabilities.aiReceptionist`, because that writer
+affects multiple providers and may not know which ones have in-flight lifecycle
+mutations.
 
-## The Required Mechanism: Advisory Lock
+---
 
-PostgreSQL advisory locks provide a named, session-scoped mutex. Any transaction that
-holds an advisory lock for a given key blocks any other transaction that requests the
-same key with conflicting mode.
+## The Required Mechanism: Two-Level Advisory Lock
+
+Both a provider-level and a business-level lock are required, acquired in a consistent
+order to prevent deadlock.
 
 ### Lock key scheme
 
 ```
-provider-auth-{providerId}
+business-auth-{businessId}   encodes as hashtext('business-auth-' || businessId)
+provider-auth-{providerId}   encodes as hashtext('provider-auth-' || providerId)
 ```
 
-Encoded as a 64-bit integer: `hashtext('provider-auth-' || providerId)`.
+Both are 64-bit integers. PostgreSQL advisory locks are keyed by bigint.
 
-### Protocol
+### Deadlock prevention - always acquire in this order
 
-**Lifecycle mutation (cancel / reschedule):**
+1. `business-auth-{businessId}` first (if businessId is known)
+2. `provider-auth-{providerId}` second
+
+Every participant must follow this order without exception.
+
+### Lifecycle mutation protocol (cancel / reschedule)
+
 1. Enter `prisma.$transaction(...)` with `isolationLevel: 'Serializable'`
-2. `SELECT pg_advisory_xact_lock(hashtext('provider-auth-' || providerId))`
-   — exclusive, transaction-scoped (auto-released on commit or rollback)
-3. Re-read and validate all authorization records (current behaviour)
-4. Consume proof + mutate booking
+2. Read `booking.providerId` from the transaction client
+3. Resolve `provider.businessId` from the transaction client
+4. `SELECT pg_advisory_xact_lock(hashtext('business-auth-' || businessId))` (if set)
+5. `SELECT pg_advisory_xact_lock(hashtext('provider-auth-' || providerId))`
+6. Re-read and validate all authorization records
+7. Consume proof + mutate booking
 
-**Authorization writer (admin routes):**
-Every route that changes `Provider.isActive`, `Provider.approvalStatus`,
-`Provider.subscriptionTier`, `Business.isActive`, `BusinessCapabilities.aiReceptionist`,
-or `BusinessAIConfig.allowedActions` must acquire the same lock before writing:
+### Business-scoped writer protocol
+
+Routes that change `Business.isActive`, `BusinessCapabilities.aiReceptionist`, or
+`BusinessAIConfig.allowedActions`:
 
 1. Enter `prisma.$transaction(...)`
-2. `SELECT pg_advisory_xact_lock(hashtext('provider-auth-' || providerId))`
+2. `SELECT pg_advisory_xact_lock(hashtext('business-auth-' || businessId))`
 3. Write the authorization change
 4. Commit
 
+### Provider-scoped writer protocol
+
+Routes that change `Provider.isActive`, `Provider.approvalStatus`,
+`Provider.subscriptionTier`, or `Subscription.status`:
+
+1. Enter `prisma.$transaction(...)`
+2. Resolve `provider.businessId` if set
+3. `SELECT pg_advisory_xact_lock(hashtext('business-auth-' || businessId))` (if set)
+4. `SELECT pg_advisory_xact_lock(hashtext('provider-auth-' || providerId))`
+5. Write the authorization change
+6. Commit
+
 ### Lock contention behaviour
 
-- An in-flight lifecycle mutation **blocks** an admin suspension until the mutation
-  commits or rolls back.
-- An in-flight admin suspension **blocks** a lifecycle mutation attempting to acquire
-  the lock.
+- An in-flight lifecycle mutation blocks an admin suspension at either level until the
+  mutation commits or rolls back.
+- An in-flight admin suspension blocks a lifecycle mutation attempting to acquire the
+  same lock level.
 - Because both sides hold the lock through their commit, the authorization decision
   seen inside the lifecycle transaction is consistent with the state at commit time.
 
-### Why not row-level locking (`SELECT ... FOR UPDATE`)?
+### hashtext collision risk
 
-`FOR UPDATE` on `Provider` would work for the `Provider.isActive` check, but
-authorization spans multiple rows across multiple tables (`Business`,
-`BusinessCapabilities`, `BusinessAIConfig`, `Subscription`). Advisory locks provide a
-single named coordination point without requiring writes to every authorization table.
+`hashtext(text)` can collide for different inputs. The collision probability for any
+two distinct lock keys under typical usage (dozens of providers, one business) is
+negligible but non-zero. The key scheme is documented here so collisions are
+detectable. If collision-free guarantees are required, use a dedicated lock-key table
+or a seeded hash function with a larger output space.
 
 ---
 
 ## Scope of participation
 
-The following routes **must** acquire the advisory lock before writing:
+### Business-scoped writers (business lock only)
+
+| Route | Write |
+|---|---|
+| `app/api/admin/instructors/[id]/ai-receptionist/route.ts` (POST/PATCH) | `BusinessAIConfig.allowedActions`, `BusinessCapabilities.aiReceptionist` |
+| `app/api/business/ai-config/route.ts` (PUT) | `BusinessAIConfig.*` |
+| `app/api/business/capabilities/route.ts` (PUT) | `BusinessCapabilities.*` |
+| `app/api/admin/documents/compliance/route.ts` (when suspending Business) | `Business.isActive` |
+
+### Provider-scoped writers (both locks)
 
 | Route | Write |
 |---|---|
@@ -93,8 +124,14 @@ The following routes **must** acquire the advisory lock before writing:
 | `app/api/admin/instructors/[id]/approve/route.ts` | `Provider.approvalStatus` |
 | `app/api/admin/instructors/[id]/reject/route.ts` | `Provider.approvalStatus` |
 | `app/api/admin/instructors/[id]/subscription/route.ts` | `Provider.subscriptionTier`, `subscriptionStatus` |
-| `app/api/admin/instructors/[id]/ai-receptionist/route.ts` | `BusinessAIConfig.allowedActions`, `BusinessCapabilities.aiReceptionist` |
-| Stripe webhook — subscription events | `Provider.subscriptionStatus` via `Subscription` model |
+| Stripe webhook - subscription events | `Subscription.status` |
+
+### Routes that do NOT require the lock
+
+| Route | Reason |
+|---|---|
+| `app/api/admin/instructors/[id]/ai-receptionist/route.ts` (GET) | Read-only |
+| Any read-only GET route | Never writes authorization state |
 
 ---
 
@@ -103,47 +140,68 @@ The following routes **must** acquire the advisory lock before writing:
 ### Advisory lock helper (to be created: `lib/db/advisory-lock.ts`)
 
 ```typescript
-// Acquire an exclusive transaction-scoped advisory lock for a provider.
+import { Prisma } from '@prisma/client'
+
+// Acquire exclusive transaction-scoped advisory locks for authorization state.
 // Must be called inside a prisma.$transaction callback.
 // Released automatically on transaction commit or rollback.
-export async function acquireProviderAuthLock(
-  providerId: string,
+// Always acquire business lock before provider lock to prevent deadlock.
+export async function acquireAuthLock(
   tx: Prisma.TransactionClient,
+  keys: { businessId?: string | null; providerId?: string },
 ): Promise<void> {
-  await tx.$executeRaw`
-    SELECT pg_advisory_xact_lock(hashtext(${'provider-auth-' + providerId}))
-  `
+  // Business lock first (consistent ordering prevents deadlock)
+  if (keys.businessId) {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${'business-auth-' + keys.businessId}))`
+  }
+  if (keys.providerId) {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${'provider-auth-' + keys.providerId}))`
+  }
 }
 ```
 
-### Where to call it
+Note: use `$queryRaw` (returns rows) rather than `$executeRaw` (returns affected-row
+count) for advisory lock calls. `pg_advisory_xact_lock` returns void; `$executeRaw`
+may misinterpret the result.
 
-**In `final-receptionist-authorization.ts`:** `authorizeFinalReceptionistProvider`
-currently accepts `db` (which may be a transaction client). The lock call must be
-added when `db` is a transaction client and `providerId` is known.
+---
 
-**In each admin writer:** call `acquireProviderAuthLock(providerId, tx)` as the first
-statement inside the transaction, before any writes.
+## Unresolved: background jobs and webhook processors
+
+The Stripe subscription webhook and any background job that changes entitlement state
+must also participate in the locking protocol. Requirements:
+
+1. Identify every background process that touches authorization-relevant fields.
+2. Verify each runs inside a Prisma transaction (not direct SQL or a separate DB
+   connection that bypasses the protocol).
+3. Add the advisory lock acquisition to each.
+
+This inventory must be completed and reviewed before implementation begins.
 
 ---
 
 ## What this does NOT protect
 
-- An admin suspension that commits **before** the lifecycle mutation starts. In this
-  case the authorization re-read inside the lifecycle transaction will correctly see
-  the suspended state and reject the mutation.
-- Cross-provider operations (not currently implemented).
-- Subscription webhook delivery failures. These are covered by the existing webhook
-  retry and idempotency mechanisms.
+- Suspension that commits before the lifecycle mutation starts. The re-read inside the
+  transaction will correctly see the suspended state and reject the mutation.
+- Background jobs that do not use Prisma transactions and are not enrolled in the
+  locking protocol.
 
 ---
 
 ## Priority and ordering
 
-This must be implemented before:
+Must be implemented before:
 - Phone mutations are enabled
-- The lifecycle proof branch is merged to production main
+- Lifecycle proof branch merged to production main
 
-It may be implemented after:
-- Database-backed integration testing of proof consumption (which does not involve
-  authorization-changing admin routes)
+May be implemented after:
+- Database-backed proof consumption testing (DB-1 through DB-5)
+- Complete background-job writer inventory
+
+## Revision history
+
+- Initial design: provider-only lock (insufficient - did not account for
+  Business/BusinessCapabilities/BusinessAIConfig being shared across providers)
+- Revised: two-level lock (business + provider) after schema analysis confirmed
+  Business has one-to-many relation to Provider

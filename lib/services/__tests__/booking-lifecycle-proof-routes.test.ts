@@ -185,6 +185,28 @@ describe('public booking lifecycle proof routes', () => {
     expect(mocks.bookingFindUnique).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    ['cancel', validCancelToken],
+    ['reschedule', validRescheduleToken],
+  ] as const)('rejects a syntactically valid never-issued %s token before any booking mutation', async (action, token) => {
+    mocks.bindProof.mockResolvedValue({ ok: false, status: 403, error: 'Verification token is invalid or expired.' })
+    const response = action === 'cancel'
+      ? await cancelBooking(request('/api/public/bookings/booking-1/cancel', {
+          email: 'customer@example.test', verificationToken: token,
+        }), { params: { id: 'booking-1' } })
+      : await rescheduleBookingRoute(request('/api/public/bookings/booking-1/reschedule', {
+          email: 'customer@example.test', verificationToken: token,
+          newDate: '2099-03-02', newTime: '10:00',
+        }), { params: { id: 'booking-1' } })
+
+    expect(response.status).toBe(403)
+    expect(mocks.transaction).not.toHaveBeenCalled()
+    expect(mocks.rescheduleBooking).not.toHaveBeenCalled()
+    expect(mocks.consumeProof).not.toHaveBeenCalled()
+    expect(mocks.lastTransactionState).toBeNull()
+    expect(mocks.events).toEqual([])
+  })
+
   it('rechecks provider authorization, consumes the cancel proof and mutates in that order', async () => {
     const response = await cancelBooking(request('/api/public/bookings/booking-1/cancel', {
       email: 'customer@example.test', verificationToken: validCancelToken,
