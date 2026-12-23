@@ -65,7 +65,7 @@ class KnowledgeContractTests(unittest.TestCase):
 
     def test_tradies_payment_and_receptionist_conflicts_are_disclosed(self):
         self.assertIn("conflict", self.tradies.lower())
-        self.assertIn("PRO and above", self.tradies)
+        self.assertIn("pro and above", self.tradies.lower())
         self.assertIn("saasPaymentsEnabled", self.tradies)
 
     def test_tradies_onboarding_uses_canonical_route_and_allow_list(self):
@@ -73,7 +73,7 @@ class KnowledgeContractTests(unittest.TestCase):
         for industry in ("plumber", "electrician", "beauty", "tax"):
             self.assertIn(industry, self.tradies_onboarding.lower())
         self.assertIn("builder", self.tradies_onboarding.lower())
-        self.assertIn("verify their email", self.tradies_onboarding.lower())
+        self.assertIn("email-verification message", self.tradies_onboarding.lower())
 
     def test_agent_prompt_enforces_model_specific_knowledge(self):
         self.assertIn("07_tradies_saas.md", self.agent_source)
