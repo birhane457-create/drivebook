@@ -1,4 +1,4 @@
-import { Ratelimit } from '@upstash/ratelimit';
+﻿import { Ratelimit } from '@upstash/ratelimit';
 import { Redis } from '@upstash/redis';
 
 /**
@@ -90,9 +90,9 @@ const inMemoryLimiter = new InMemoryRateLimiter();
 /**
  * Create rate limiter with fallback
  */
-function createRateLimiter(requests: number, window: string) {
+function createRateLimiter(requests: number, window: string, options: { timeout?: number } = {}) {
   if (!redis) {
-    // CRITICAL: Never use in-memory rate limiting in production — not safe across
+    // CRITICAL: Never use in-memory rate limiting in production ΓÇö not safe across
     // multiple serverless instances. Fail closed by returning a limiter that always
     // denies when Redis is not configured.
     if (process.env.NODE_ENV === 'production') {
@@ -104,7 +104,7 @@ function createRateLimiter(requests: number, window: string) {
           limit: requests,
           remaining: 0,
           reset: Date.now() + windowMs,
-          error: 'Rate limiting unavailable — Redis not configured',
+          error: 'Rate limiting unavailable ΓÇö Redis not configured',
         })
       };
     }
@@ -112,7 +112,7 @@ function createRateLimiter(requests: number, window: string) {
     // Development/test only: use in-memory fallback with warning
     const isBuildPhase = process.env.NEXT_PHASE === 'phase-production-build';
     if (!isBuildPhase && process.env.NODE_ENV !== 'test') {
-      console.warn('⚠️  Upstash Redis not configured. Using in-memory rate limiting (NOT production-safe!)');
+      console.warn('ΓÜá∩╕Å  Upstash Redis not configured. Using in-memory rate limiting (NOT production-safe!)');
       console.warn('   Add UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN to .env');
     }
     const windowMs = parseWindow(window);
@@ -127,6 +127,7 @@ function createRateLimiter(requests: number, window: string) {
     redis,
     limiter: Ratelimit.slidingWindow(requests, window as any),
     analytics: true,
+    ...options,
   });
 }
 
@@ -176,7 +177,7 @@ export const documentUploadRateLimit = createRateLimiter(10, '1 h');
  * Public Booking IP Rate Limit
  * Independent IP-level limit for the unauthenticated public booking endpoint.
  * 20 booking attempts per hour per IP address, across all email addresses and providers.
- * Applied in addition to the per-email+provider limit — both must pass.
+ * Applied in addition to the per-email+provider limit ΓÇö both must pass.
  * Threshold chosen to accommodate shared NAT/corporate networks;
  * monitor false positives and adjust via UPSTASH analytics before tightening.
  */
@@ -188,6 +189,18 @@ export const publicBookingIpRateLimit = createRateLimiter(20, '1 h');
  * 5 generations per hour per instructor
  */
 export const bioGenerateRateLimit = createRateLimiter(5, '1 h');
+
+/**
+ * Provider browser receptionist requests are billed AI operations.
+ * Bound prompt/tool traffic per authenticated provider.
+ */
+export const browserReceptionistRateLimit = createRateLimiter(60, '1 h');
+
+/**
+ * Callback inbox writes are separate from AI chat traffic and are capped per
+ * authenticated provider to bound persistent callback creation.
+ */
+export const callbackWriteRateLimit = createRateLimiter(20, '1 h', { timeout: 5_000 });
 
 /**
  * Financial Booking Actions Rate Limit
@@ -298,7 +311,7 @@ export async function checkRateLimit(
   } catch (error) {
     console.error('Rate limit check error:', error);
     // FAIL OPEN - allow the request (for non-critical endpoints)
-    console.warn('⚠️  Rate limiter failed, allowing request (fail-open mode)');
+    console.warn('ΓÜá∩╕Å  Rate limiter failed, allowing request (fail-open mode)');
     return { success: true };
   }
 }
@@ -338,12 +351,12 @@ export async function checkRateLimitStrict(
     
     // In development without Upstash, fail open
     if (process.env.NODE_ENV === 'development' && !isConfigured) {
-      console.warn('⚠️  Rate limiter failed in development, allowing request (Upstash not configured)');
+      console.warn('ΓÜá∩╕Å  Rate limiter failed in development, allowing request (Upstash not configured)');
       return { success: true };
     }
     
     // FAIL CLOSED in production - reject the request for safety
-    console.error('🚨 Rate limiter failed in strict mode, REJECTING request for safety');
+    console.error('≡ƒÜ¿ Rate limiter failed in strict mode, REJECTING request for safety');
     return {
       success: false,
       error: 'Rate limiting service unavailable. Request rejected for safety. Please try again later.',

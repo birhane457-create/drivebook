@@ -1,15 +1,14 @@
-/**
+﻿/**
  * POST /api/verifications/otp
  *
  * Sends an OTP (one-time password) to a phone number or email.
  * Used by the AI voice receptionist to verify caller identity before
  * sensitive actions (cancel, reschedule).
  *
- * Rate limits:
- * - Max 3 OTP requests per hour per phone/email
- * - Resend delay: 60 seconds
+ * Shared Redis limits bound sends per contact and per source IP. Missing
+ * security storage fails closed; challenge IDs are never minted on that path.
  *
- * OTP is stored in the User record using the existing resetToken/resetTokenExpiry fields.
+ * OTP challenges are stored in shared Redis, separate from password-reset tokens.
  * TTL: 5 minutes
  */
 
@@ -18,117 +17,41 @@ import { prisma } from '@/lib/prisma';
 import { emailService } from '@/lib/services/email';
 import { z } from 'zod';
 import crypto from 'crypto';
+import { checkOtpSendRateLimits, getTrustedClientIp } from '@/lib/otp/rate-limit';
+import { storeOtpChallenge } from '@/lib/otp/challenges';
+import { authorizeFinalReceptionistAction } from '@/lib/voice/final-receptionist-authorization';
 
 export const dynamic = 'force-dynamic';
 
 const schema = z.object({
-  phone: z.string().optional(),
-  email: z.string().email().optional(),
+  phone: z.string().trim().max(40).optional(),
+  email: z.string().trim().email().transform(value => value.toLowerCase()).optional(),
   purpose: z.enum(['cancel', 'reschedule', 'login']).default('cancel'),
-}).refine(d => d.phone || d.email, { message: 'phone or email required' });
-
-// ── OTP rate limiter ─────────────────────────────────────────────────────────
-// FIX #6: Replace in-memory Map with Upstash Redis rate limiter when configured.
-// Upstash is already the standard rate-limit backend for bookings (lib/ratelimit.ts).
-// Falls back to in-memory when UPSTASH_REDIS_REST_URL is not set (local dev).
-
-const isUpstashConfigured = !!(
-  process.env.UPSTASH_REDIS_REST_URL &&
-  process.env.UPSTASH_REDIS_REST_TOKEN &&
-  !process.env.UPSTASH_REDIS_REST_URL.includes('your-database')
-);
-
-// In-memory fallback — only used when Upstash is not configured
-const memRateLimitMap = new Map<string, { count: number; windowStart: number; lastSent: number }>();
-
-async function checkOtpRateLimit(key: string): Promise<{ allowed: boolean; retryAfter?: number }> {
-  const now = Date.now();
-  const windowMs = 60 * 60 * 1000; // 1 hour
-  const resendDelayMs = 60 * 1000;  // 60 seconds
-  const maxPerHour = 3;
-
-  // CRITICAL: Production must use Redis for rate limiting
-  // In-memory fallback only allowed in development
-  if (!isUpstashConfigured) {
-    if (process.env.NODE_ENV === 'production') {
-      console.error('[OTP RATE LIMIT] CRITICAL: Redis not configured in production');
-      return {
-        allowed: false,
-        retryAfter: 60 // Deny with conservative retry
-      };
-    }
-    // Development only: log warning before falling through to in-memory
-    console.warn('[OTP RATE LIMIT] Development mode: Redis not configured, using in-memory fallback');
-  }
-
-  if (isUpstashConfigured) {
-    // Redis-backed — survives cold starts and multiple instances
-    try {
-      const { Redis } = await import('@upstash/redis');
-      const { Ratelimit } = await import('@upstash/ratelimit');
-      const redis = new Redis({
-        url: process.env.UPSTASH_REDIS_REST_URL!,
-        token: process.env.UPSTASH_REDIS_REST_TOKEN!,
-      });
-
-      // Sliding window: 3 requests per hour
-      const limiter = new Ratelimit({
-        redis,
-        limiter: Ratelimit.slidingWindow(maxPerHour, '1 h'),
-      });
-      const { success, reset } = await limiter.limit(`otp:${key}`);
-      if (!success) {
-        return { allowed: false, retryAfter: Math.ceil((reset - now) / 1000) };
-      }
-
-      // Resend delay: store last-sent in Redis with 60s TTL
-      const resendKey = `otp-resend:${key}`;
-      const lastSent = await redis.get<number>(resendKey);
-      if (lastSent && now - lastSent < resendDelayMs) {
-        return { allowed: false, retryAfter: Math.ceil((resendDelayMs - (now - lastSent)) / 1000) };
-      }
-      await redis.set(resendKey, now, { ex: 60 });
-
-      return { allowed: true };
-    } catch (err) {
-      console.error('[OTP RATE LIMIT] Redis operation failed:', err);
-      // CRITICAL: Fail closed in production to prevent rate limit bypass on multi-instance deployments
-      // In development, fall through to in-memory for local testing
-      if (process.env.NODE_ENV === 'production') {
-        return { 
-          allowed: false, 
-          retryAfter: 60 // Conservative retry — forces client to wait rather than bypass rate limits
-        };
-      }
-      // Development only: fall through to in-memory
-      console.warn('[OTP RATE LIMIT] Development mode: Redis operation failed, falling back to in-memory');
-    }
-  }
-
-  // In-memory fallback
-  const entry = memRateLimitMap.get(key);
-  if (!entry || now - entry.windowStart > windowMs) {
-    memRateLimitMap.set(key, { count: 1, windowStart: now, lastSent: now });
-    return { allowed: true };
-  }
-  if (now - entry.lastSent < resendDelayMs) {
-    return { allowed: false, retryAfter: Math.ceil((resendDelayMs - (now - entry.lastSent)) / 1000) };
-  }
-  if (entry.count >= maxPerHour) {
-    return { allowed: false, retryAfter: Math.ceil((windowMs - (now - entry.windowStart)) / 1000) };
-  }
-  entry.count++;
-  entry.lastSent = now;
-  return { allowed: true };
-}
+}).refine(d => Boolean(d.phone) !== Boolean(d.email), {
+  message: 'provide exactly one of phone or email',
+});
 
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const data = schema.parse(body);
 
-    const identifier = data.phone || data.email!;
-    const rateCheck = await checkOtpRateLimit(identifier);
+    const receptionistAction = data.purpose === 'login' ? 'message' : data.purpose
+    const providerAuthorization = await authorizeFinalReceptionistAction(req, receptionistAction)
+    if (!providerAuthorization.ok) {
+      return NextResponse.json({ error: providerAuthorization.error }, { status: providerAuthorization.status })
+    }
+
+    const clientIp = getTrustedClientIp(req);
+    const otpSecret = process.env.OTP_HASH_SECRET;
+    if (!clientIp || !otpSecret) {
+      return NextResponse.json({ error: 'OTP security controls are unavailable.' }, { status: 503 });
+    }
+    const identifier = data.email ?? data.phone!.replace(/\s/g, '');
+    const rateCheck = await checkOtpSendRateLimits(identifier, clientIp);
+    if (rateCheck.unavailable) {
+      return NextResponse.json({ error: 'OTP security controls are unavailable.' }, { status: 503 });
+    }
     if (!rateCheck.allowed) {
       return NextResponse.json(
         { error: 'Too many OTP requests. Please wait before trying again.', retryAfter: rateCheck.retryAfter },
@@ -136,7 +59,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Find user + generate OTP in parallel — both are independent
+    // Find user + generate OTP in parallel ΓÇö both are independent
     const [userResult] = await Promise.all([
       data.email
         ? prisma.user.findUnique({ where: { email: data.email }, select: { id: true, email: true } })
@@ -152,36 +75,27 @@ export async function POST(req: NextRequest) {
     const otpExpiry = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes
     const verificationId = crypto.randomUUID();
 
-    // FIX #5: Hash the OTP before storing — plain-text OTP in DB is a data-leak risk.
+    // FIX #5: Hash the OTP before storing ΓÇö plain-text OTP in DB is a data-leak risk.
     // We store HMAC-SHA256(otp, OTP_HASH_SECRET) so a DB read never reveals the code.
     // CRITICAL: OTP_HASH_SECRET must be configured in production
-    const otpSecret = process.env.OTP_HASH_SECRET;
-    if (!otpSecret) {
-      console.error('[OTP] CRITICAL: OTP_HASH_SECRET not configured');
-      if (process.env.NODE_ENV === 'production') {
-        return NextResponse.json(
-          { error: 'OTP service temporarily unavailable. Please try again later.' },
-          { status: 503 }
-        );
-      }
-      // Development only: use hardcoded fallback with warning
-      console.warn('[OTP] Development mode: using insecure hardcoded OTP secret');
-    }
-    const otpHash = crypto.createHmac('sha256', otpSecret || 'dev-otp-secret-local-only').update(otp).digest('hex');
+    const otpHash = crypto.createHmac('sha256', otpSecret).update(otp).digest('hex');
 
-    // Store hashed OTP — must complete before we respond (confirm needs it in DB)
+    // Store user association, purpose, and hash before reporting success.
     if (user) {
-      await prisma.user.update({
-        where: { id: user.id },
-        data: {
-          resetToken: `otp:${verificationId}:${otpHash}`,
-          resetTokenExpiry: otpExpiry,
-        },
-      });
+      try {
+        await storeOtpChallenge(verificationId, {
+          userId: user.id,
+          purpose: data.purpose,
+          codeHash: otpHash,
+          expiresAt: otpExpiry.getTime(),
+        });
+      } catch {
+        return NextResponse.json({ error: 'OTP security controls are unavailable.' }, { status: 503 });
+      }
     }
-    // No user found — OTP not stored, confirm will fail gracefully (prevents enumeration)
+    // No user found ΓÇö OTP not stored, confirm will fail gracefully (prevents enumeration)
 
-    // Send email/SMS — must await to ensure delivery completes before serverless freeze
+    // Send email/SMS ΓÇö must await to ensure delivery completes before serverless freeze
     // Vercel freezes execution immediately after response is sent; fire-and-forget fails
     if (data.email && user) {
       await emailService.sendGenericEmail({
@@ -192,7 +106,7 @@ export async function POST(req: NextRequest) {
           <div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px">
             <h2 style="margin:0 0 8px;font-size:18px;color:#0f172a">Your verification code</h2>
             <p style="margin:0 0 20px;color:#475569;font-size:14px">
-              Enter this code on the DriveBook login screen. It expires in 5 minutes.
+              Enter this code in the DriveBook flow that requested it. It expires in 5 minutes.
             </p>
             <div style="background:#f1f5f9;border-radius:10px;padding:24px;text-align:center;margin-bottom:20px">
               ${otp.split('').map(d =>
@@ -204,12 +118,12 @@ export async function POST(req: NextRequest) {
             </p>
             <p style="margin:16px 0 0;color:#94a3b8;font-size:12px">
               If you didn't request this code, someone may be attempting to access your account.
-              You can safely ignore this email — your account remains secure.
+              You can safely ignore this email ΓÇö your account remains secure.
             </p>
           </div>
         `,
       }).catch((err: any) => console.error('[OTP] Email delivery failed:', err));
-    } else if (data.phone) {
+    } else if (data.phone && user) {
       await import('@/lib/services/sms').then(({ smsService }) =>
         smsService.sendSMS({
           to: data.phone!,

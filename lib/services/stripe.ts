@@ -1,5 +1,6 @@
-import Stripe from 'stripe';
+﻿import Stripe from 'stripe';
 import { Decimal } from '@prisma/client/runtime/library';
+import { assertStripeObjectLivemode, verifyExpectedPlatformStripeAccount } from '@/lib/services/stripe-account-scope';
 import {
   toDecimal,
   toNumber,
@@ -29,7 +30,7 @@ interface CreatePaymentIntentParams {
   userId?: string;
   customerEmail: string;
   description: string;
-  commissionRate?: number; // Per-tier rate from DB — falls back to env if not provided
+  commissionRate?: number; // Per-tier rate from DB ΓÇö falls back to env if not provided
   /**
    * Wallet top-up fee-split metadata.
    * When present, these four fields are stamped into the PI metadata
@@ -49,12 +50,12 @@ interface CreateConnectAccountParams {
 }
 
 export class StripeService {
-  // commissionRate instance property removed — rate is always passed per-call
+  // commissionRate instance property removed ΓÇö rate is always passed per-call
   // from getCommissionRate() (DB-backed PlatformSettings). No env var fallback needed.
 
   /**
    * Create a payment intent for a booking or wallet purchase.
-   * commissionRate must be passed from getCommissionRate() — never rely on a default.
+   * commissionRate must be passed from getCommissionRate() ΓÇö never rely on a default.
    */
   async createPaymentIntent(params: CreatePaymentIntentParams) {
     const { amount, providerId, bookingId, transactionId, walletId, userId, customerEmail, description, commissionRate, topupAmount, platformFee, chargeAmount, feePercent } = params;
@@ -110,7 +111,7 @@ export class StripeService {
       if (userId) metadata.userId = userId;
       metadata.type = 'wallet_purchase';
       
-      // Wallet top-up fee-split metadata — required for new-format validation.
+      // Wallet top-up fee-split metadata ΓÇö required for new-format validation.
       // confirmWalletTopupInTx rejects PIs missing these fields when the DB row has them.
       if (topupAmount != null) metadata.topupAmount = toFixed(topupAmount, 2);
       if (platformFee != null) metadata.platformFee = toFixed(platformFee, 2);
@@ -119,6 +120,11 @@ export class StripeService {
     }
 
     try {
+      const stripeContext = await verifyExpectedPlatformStripeAccount({
+        stripe,
+        apiKey: process.env.STRIPE_SECRET_KEY,
+        expectedAccountId: process.env.STRIPE_EXPECTED_ACCOUNT_ID,
+      });
       const paymentIntent = await stripe.paymentIntents.create({
         amount: amountInCents,
         currency: 'aud',
@@ -127,6 +133,7 @@ export class StripeService {
         description,
         metadata,
       });
+      assertStripeObjectLivemode(paymentIntent.livemode, stripeContext.livemode, 'PaymentIntent');
 
       return {
         clientSecret: paymentIntent.client_secret,

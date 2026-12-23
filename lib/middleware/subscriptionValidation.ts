@@ -1,21 +1,21 @@
-/**
+﻿/**
  * Subscription Validation Middleware
  *
  * Policy:
- * - ACTIVE or TRIAL (not expired) → full access
- * - TRIAL expired / CANCELLED / EXPIRED / PAST_DUE → READ-ONLY access
+ * - ACTIVE or TRIAL (not expired) ΓåÆ full access
+ * - TRIAL expired / CANCELLED / EXPIRED / PAST_DUE ΓåÆ READ-ONLY access
  *   Instructors can view all their historical data but cannot create or modify anything.
- *   This is required by Australian Privacy Act principles — data must remain accessible.
- * - No instructor record → FAIL CLOSED (read-only access)
+ *   This is required by Australian Privacy Act principles ΓÇö data must remain accessible.
+ * - No instructor record ΓåÆ FAIL CLOSED (read-only access)
  *   Preserves ability to view historical data if Provider record is missing,
  *   but denies write operations to prevent unrestricted access if database relationship is broken.
  *
  * "Read-only" means:
- *   ✅ GET all dashboard pages (bookings, clients, earnings, analytics, documents)
- *   ✅ Download receipts and exports
- *   ❌ POST/PUT/PATCH/DELETE on any instructor resource
- *   ❌ Public booking page hidden from search
- *   ❌ New bookings, new clients, settings changes
+ *   Γ£à GET all dashboard pages (bookings, clients, earnings, analytics, documents)
+ *   Γ£à Download receipts and exports
+ *   Γ¥î POST/PUT/PATCH/DELETE on any instructor resource
+ *   Γ¥î Public booking page hidden from search
+ *   Γ¥î New bookings, new clients, settings changes
  */
 
 import { prisma } from '@/lib/prisma';
@@ -29,9 +29,9 @@ export type SubscriptionAccess =
  * Check subscription access for an instructor user.
  * Returns full access, read-only access, or no access.
  */
-export async function checkSubscriptionAccess(userId: string): Promise<SubscriptionAccess> {
+export async function checkSubscriptionAccess(userId: string, db: any = prisma): Promise<SubscriptionAccess> {
   try {
-    const instructor = await prisma.provider.findUnique({
+    const instructor = await db.provider.findUnique({
       where: { userId },
       select: {
         subscriptionStatus: true,
@@ -70,13 +70,13 @@ export async function checkSubscriptionAccess(userId: string): Promise<Subscript
       // Fall through to normal subscription checks
     }
 
-    // Active trial — check expiry (MARKETPLACE only)
+    // Active trial ΓÇö check expiry (MARKETPLACE only)
     if (subscriptionStatus === 'TRIAL') {
       const trialExpired = trialEndsAt && new Date(trialEndsAt) < new Date();
       if (!trialExpired) {
         return { valid: true, readOnly: false };
       }
-      // Trial expired → read-only
+      // Trial expired ΓåÆ read-only
       return {
         valid: true,
         readOnly: true,
@@ -90,7 +90,7 @@ export async function checkSubscriptionAccess(userId: string): Promise<Subscript
       return { valid: true, readOnly: false };
     }
 
-    // All other states → read-only (not blocked)
+    // All other states ΓåÆ read-only (not blocked)
     const reasons: Record<string, string> = {
       PAST_DUE:  'Your payment is past due. Update your payment method to resume full access.',
       CANCELLED: 'Your subscription is cancelled. Resubscribe to create new bookings.',
@@ -125,12 +125,12 @@ export async function checkSubscriptionAccess(userId: string): Promise<Subscript
  *   const access = await requireActiveSubscription(session!.user!.id)
  *   if (!access.valid) return NextResponse.json({ error: access.message }, { status: 403 })
  */
-export async function requireActiveSubscription(userId: string): Promise<{
+export async function requireActiveSubscription(userId: string, db: any = prisma): Promise<{
   valid: boolean;
   status?: string;
   message?: string;
 }> {
-  const access = await checkSubscriptionAccess(userId);
+  const access = await checkSubscriptionAccess(userId, db);
 
   if (!access.valid) {
     return { valid: false, message: (access as any).message };
@@ -149,7 +149,7 @@ export async function requireActiveSubscription(userId: string): Promise<{
 
 /**
  * Legacy: kept for backward compatibility with the old redirect-based approach.
- * Now returns null (no redirect) — read-only is handled at the layout level.
+ * Now returns null (no redirect) ΓÇö read-only is handled at the layout level.
  */
 export async function validateSubscription(): Promise<null> {
   return null;

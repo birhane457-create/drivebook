@@ -1,11 +1,11 @@
-/**
+﻿/**
  * lib/services/wallet-topup-fee.ts
  *
  * Single authority for wallet top-up fee metadata interpretation and
  * confirmation.
  *
  * TWO-LAYER ARCHITECTURE
- * ──────────────────────
+ * ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
  * confirmWalletTopupInTx(tx, ...)
  *   Inner layer. Accepts a Prisma TransactionClient.
  *   Contains all business logic: state transition, PI verification,
@@ -28,8 +28,9 @@
  */
 
 import { Prisma, PrismaClient } from '@prisma/client'
+import { requireStripePaymentIntentId } from '@/lib/services/stripe-payment-intent'
 
-// ── Metadata types ────────────────────────────────────────────────────────────
+// ΓöÇΓöÇ Metadata types ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
 
 export interface TopupMetadata {
   topupAmount:  number
@@ -52,7 +53,7 @@ export function parseTopupMetadata(
   const rawCharge  = meta.chargeAmount  != null ? parseFloat(meta.chargeAmount)  : NaN
   const rawPercent = meta.feePercent    != null ? parseFloat(meta.feePercent)    : NaN
 
-  // ── Legacy fallback ──────────────────────────────────────────────────────
+  // ΓöÇΓöÇ Legacy fallback ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
   // Return the fallback ONLY when ALL four fee-split fields are absent.
   // If any field is present, we are in new-format territory and all must be valid.
   const anyPresent = meta.topupAmount != null || meta.platformFee != null
@@ -61,7 +62,7 @@ export function parseTopupMetadata(
     return { topupAmount: fallback, platformFee: 0, chargeAmount: fallback, feePercent: 0, hasFeeSplit: false }
   }
 
-  // ── Fail-closed validation for new-format metadata ──────────────────────
+  // ΓöÇΓöÇ Fail-closed validation for new-format metadata ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
   // All four values must be present and finite.
   if (!Number.isFinite(rawTopup) || !Number.isFinite(rawFee)
       || !Number.isFinite(rawCharge) || !Number.isFinite(rawPercent)) {
@@ -74,7 +75,7 @@ export function parseTopupMetadata(
   // topupAmount must be positive (student is adding money to their wallet).
   if (rawTopup <= 0) {
     throw new TopupConfirmationError(
-      `Invalid topupAmount: ${rawTopup} — must be positive`,
+      `Invalid topupAmount: ${rawTopup} ΓÇö must be positive`,
       'INVALID_TOPUP_AMOUNT',
     )
   }
@@ -82,7 +83,7 @@ export function parseTopupMetadata(
   // platformFee must be non-negative (zero is valid for fee-free promotions).
   if (rawFee < 0) {
     throw new TopupConfirmationError(
-      `Invalid platformFee: ${rawFee} — must be non-negative`,
+      `Invalid platformFee: ${rawFee} ΓÇö must be non-negative`,
       'INVALID_PLATFORM_FEE',
     )
   }
@@ -90,7 +91,7 @@ export function parseTopupMetadata(
   // chargeAmount must be positive (student paid something to Stripe).
   if (rawCharge <= 0) {
     throw new TopupConfirmationError(
-      `Invalid chargeAmount: ${rawCharge} — must be positive`,
+      `Invalid chargeAmount: ${rawCharge} ΓÇö must be positive`,
       'INVALID_CHARGE_AMOUNT',
     )
   }
@@ -99,7 +100,7 @@ export function parseTopupMetadata(
   // Do NOT silently replace a missing feePercent with zero.
   if (rawPercent < 0) {
     throw new TopupConfirmationError(
-      `Invalid feePercent: ${rawPercent} — must be non-negative`,
+      `Invalid feePercent: ${rawPercent} ΓÇö must be non-negative`,
       'INVALID_FEE_PERCENT',
     )
   }
@@ -114,11 +115,11 @@ export function parseTopupMetadata(
     )
   }
 
-  // ── Fee percent validation: exact cent-level ─────────────────────────────
+  // ΓöÇΓöÇ Fee percent validation: exact cent-level ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
   // The original platform fee calculation (wallet-topup-intent/route.ts) is:
   //   platformFee = parseFloat((topupAmount * feePercent / 100).toFixed(2))
   // This rounds to the nearest cent. We validate at the same cent precision
-  // — no tolerance. If the metadata fee and the calculated fee differ by even
+  // ΓÇö no tolerance. If the metadata fee and the calculated fee differ by even
   // one cent, the metadata is inconsistent and must be rejected.
   //
   // A zero feePercent is valid when platformFee is also zero (fee-free promotion).
@@ -140,7 +141,7 @@ export function parseTopupMetadata(
   }
 }
 
-// ── Result and error types ────────────────────────────────────────────────────
+// ΓöÇΓöÇ Result and error types ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
 
 export interface TopupConfirmResult {
   walletTxId:          string
@@ -160,7 +161,19 @@ export class TopupConfirmationError extends Error {
   }
 }
 
-// ── Shared input type ─────────────────────────────────────────────────────────
+function amountInCents(value: unknown): number | null {
+  if (value == null || typeof value === 'boolean') return null
+  const amount = Number(value)
+  return Number.isFinite(amount) ? Math.round(amount * 100) : null
+}
+
+function percentInThousandths(value: unknown): number | null {
+  if (value == null || typeof value === 'boolean') return null
+  const percent = Number(value)
+  return Number.isFinite(percent) ? Math.round(percent * 1000) : null
+}
+
+// ΓöÇΓöÇ Shared input type ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
 
 export interface ConfirmTopupInput {
   walletId:         string
@@ -169,13 +182,71 @@ export interface ConfirmTopupInput {
   piMeta:           Record<string, string> | null | undefined
   pendingTxId:      string | null
   piCreatedAt:      number
+  paymentSucceededAt: Date
   getValidityMonths: () => Promise<number>
 }
 
-// ── INNER LAYER: works inside an existing transaction ─────────────────────────
+/**
+ * Derive wallet-credit expiry from the timestamp when DriveBook first verifies
+ * that the PaymentIntent succeeded. The timestamp and policy are persisted on
+ * the confirmed credit, so retries reuse the original expiry basis. UTC
+ * calendar arithmetic keeps instances in different host timezones aligned.
+ */
+export function calculateWalletCreditExpiry(paymentSucceededAt: Date, validityMonths: number): Date {
+  if (!(paymentSucceededAt instanceof Date) || !Number.isFinite(paymentSucceededAt.getTime()) ||
+      !Number.isInteger(validityMonths) || validityMonths <= 0) {
+    throw new TopupConfirmationError('Invalid wallet-credit expiry inputs', 'EXPIRY_INPUT_INVALID')
+  }
+
+  const expiresAt = new Date(paymentSucceededAt.getTime())
+  const originalDay = expiresAt.getUTCDate()
+  expiresAt.setUTCDate(1)
+  expiresAt.setUTCMonth(expiresAt.getUTCMonth() + validityMonths)
+  const lastTargetDay = new Date(Date.UTC(
+    expiresAt.getUTCFullYear(),
+    expiresAt.getUTCMonth() + 1,
+    0,
+  )).getUTCDate()
+  expiresAt.setUTCDate(Math.min(originalDay, lastTargetDay))
+  if (!Number.isFinite(expiresAt.getTime())) {
+    throw new TopupConfirmationError('Wallet-credit expiry is outside the supported date range', 'EXPIRY_INPUT_INVALID')
+  }
+  return expiresAt
+}
+
+export function readWalletCreditExpirySnapshot(metadata: unknown): {
+  paymentSucceededAt: Date
+  validityMonths: number
+  expiresAt: Date
+} | null {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null
+  const record = metadata as Record<string, unknown>
+  if (typeof record.paymentSucceededAt !== 'string' ||
+      typeof record.walletCreditValidityMonths !== 'number' ||
+      !Number.isInteger(record.walletCreditValidityMonths) || record.walletCreditValidityMonths <= 0) return null
+
+  const paymentSucceededAt = new Date(record.paymentSucceededAt)
+  if (!Number.isFinite(paymentSucceededAt.getTime()) ||
+      paymentSucceededAt.toISOString() !== record.paymentSucceededAt) return null
+
+  const validityMonths = record.walletCreditValidityMonths
+  let expiresAt: Date
+  try {
+    expiresAt = calculateWalletCreditExpiry(paymentSucceededAt, validityMonths)
+  } catch {
+    return null
+  }
+  return {
+    paymentSucceededAt,
+    validityMonths,
+    expiresAt,
+  }
+}
+
+// ΓöÇΓöÇ INNER LAYER: works inside an existing transaction ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
 
 /**
- * confirmWalletTopupInTx — the business logic layer.
+ * confirmWalletTopupInTx ΓÇö the business logic layer.
  *
  * Accepts a Prisma TransactionClient. Does not open a new transaction.
  * Call this from inside an existing $transaction block (e.g. the webhook).
@@ -187,7 +258,19 @@ export async function confirmWalletTopupInTx(
   tx: Prisma.TransactionClient,
   input: ConfirmTopupInput,
 ): Promise<TopupConfirmResult> {
-  const { walletId, paymentIntentId, piAmountReceived, piMeta, pendingTxId, piCreatedAt, getValidityMonths } = input
+  const { walletId, paymentIntentId: rawPaymentIntentId, piAmountReceived, piMeta, pendingTxId, piCreatedAt, paymentSucceededAt, getValidityMonths } = input
+  let paymentIntentId: string
+  try {
+    paymentIntentId = requireStripePaymentIntentId(rawPaymentIntentId)
+  } catch {
+    throw new TopupConfirmationError('A valid PaymentIntent ID is required for Stripe-funded wallet confirmation', 'PI_ID_INVALID')
+  }
+  if (!Number.isSafeInteger(piCreatedAt) ||
+      !(paymentSucceededAt instanceof Date) ||
+      !Number.isFinite(paymentSucceededAt.getTime()) ||
+      paymentSucceededAt.getTime() < piCreatedAt * 1000) {
+    throw new TopupConfirmationError('Payment success verification time is invalid or precedes PaymentIntent creation', 'PAYMENT_SUCCESS_TIME_INVALID')
+  }
 
   const topupMeta = parseTopupMetadata(piMeta, piAmountReceived)
 
@@ -204,9 +287,7 @@ export async function confirmWalletTopupInTx(
   const { topupAmount: creditAmount, platformFee: feeAmount, feePercent, hasFeeSplit } = topupMeta
 
   const months = await getValidityMonths()
-  const paymentDate = new Date(piCreatedAt * 1000)
-  paymentDate.setMonth(paymentDate.getMonth() + months)
-  const expiresAt = paymentDate
+  const expiresAt = calculateWalletCreditExpiry(paymentSucceededAt, months)
 
   let walletTx: any
   let wasAlreadyConfirmed = false
@@ -214,7 +295,7 @@ export async function confirmWalletTopupInTx(
   if (pendingTxId) {
     // PRIMARY PATH: load the pending row FIRST to establish format from DB evidence.
     // The DB row was written by wallet-topup-intent and is the authoritative record
-    // of what was intended — independent of any PI metadata that may have been lost.
+    // of what was intended ΓÇö independent of any PI metadata that may have been lost.
     const pendingRow = await (tx as any).walletTransaction.findUnique({ where: { id: pendingTxId } })
 
     if (!pendingRow) {
@@ -225,7 +306,7 @@ export async function confirmWalletTopupInTx(
     // THREE STATES, not two:
     //   1. Valid new-format: all five fields present and valid
     //   2. Genuine legacy: all five new-format fields absent
-    //   3. Incomplete/malformed: some present, some absent → REJECT (data corruption)
+    //   3. Incomplete/malformed: some present, some absent ΓåÆ REJECT (data corruption)
     const dbMeta = pendingRow.metadata as Record<string, unknown> | null ?? {}
     const dbTopupAmount  = dbMeta.topupAmount  != null ? Number(dbMeta.topupAmount)  : NaN
     const dbPlatformFee  = dbMeta.platformFee  != null ? Number(dbMeta.platformFee)  : NaN
@@ -254,7 +335,7 @@ export async function confirmWalletTopupInTx(
 
     const dbIsLegacy = dbNewFormatFieldCount === 0  // ALL five absent
 
-    // Partial/incomplete metadata → data corruption, reject
+    // Partial/incomplete metadata ΓåÆ data corruption, reject
     if (!dbIsNewFormat && !dbIsLegacy) {
       throw new TopupConfirmationError(
         `Pending transaction ${pendingTxId} has incomplete DB metadata ` +
@@ -266,7 +347,7 @@ export async function confirmWalletTopupInTx(
 
     // Cross-check: if the DB row says new-format, the PI metadata must also be new-format.
     // If PI metadata has been stripped (hasFeeSplit=false) but the DB row is new-format,
-    // reject — this is the metadata-loss attack surface the reviewer identified.
+    // reject ΓÇö this is the metadata-loss attack surface the reviewer identified.
     if (dbIsNewFormat && !topupMeta.hasFeeSplit) {
       throw new TopupConfirmationError(
         `Pending transaction ${pendingTxId} has new-format DB metadata (topupAmount=${dbTopupAmount}, ` +
@@ -301,8 +382,8 @@ export async function confirmWalletTopupInTx(
     }
 
     // Cross-check: PI metadata amounts must agree with the DB row amounts.
-    // The DB row is the sealed record — it cannot have been tampered with by the caller.
-    // Compare all five fields in integer cents. NO SKIPPING — if a field is absent, fail.
+    // The DB row is the sealed record ΓÇö it cannot have been tampered with by the caller.
+    // Compare all five fields in integer cents. NO SKIPPING ΓÇö if a field is absent, fail.
     if (dbIsNewFormat && topupMeta.hasFeeSplit) {
       const checks: Array<[string, number, number]> = [
         ['topupAmount',      Math.round(dbTopupAmount  * 100),  Math.round(topupMeta.topupAmount  * 100)],
@@ -353,7 +434,7 @@ export async function confirmWalletTopupInTx(
         id:       pendingTxId,
         walletId,           // ownership guard
         type:     'CREDIT', // type guard
-        status:   'PENDING',// state guard — only transition from PENDING
+        status:   'PENDING',// state guard ΓÇö only transition from PENDING
       },
       data: {
         status:   'CONFIRMED',
@@ -366,6 +447,8 @@ export async function confirmWalletTopupInTx(
           stripePaymentIntentId: paymentIntentId,
           type:                  'wallet_topup',
           verifiedAmount:        true,
+          paymentSucceededAt:    paymentSucceededAt.toISOString(),
+          walletCreditValidityMonths: months,
         },
       },
     })
@@ -397,6 +480,29 @@ export async function confirmWalletTopupInTx(
         throw new TopupConfirmationError(
           `Transaction ${pendingTxId} is in unexpected state: ${walletTx.status}`,
           'WRONG_STATUS',
+        )
+      }
+
+      const confirmedMetadata = walletTx.metadata as Record<string, unknown> | null ?? {}
+      const expirySnapshot = readWalletCreditExpirySnapshot(walletTx.metadata)
+      const actualExpiry = walletTx.expiresAt instanceof Date ? walletTx.expiresAt.getTime() : null
+      if (
+        amountInCents(walletTx.amount) !== amountInCents(creditAmount) ||
+        !expirySnapshot ||
+        actualExpiry !== expirySnapshot.expiresAt.getTime() ||
+        confirmedMetadata.type !== 'wallet_topup' ||
+        confirmedMetadata.verifiedAmount !== true ||
+        confirmedMetadata.stripePaymentIntentId !== paymentIntentId ||
+        amountInCents(confirmedMetadata.topupAmount) !== amountInCents(creditAmount) ||
+        amountInCents(confirmedMetadata.platformFee) !== amountInCents(feeAmount) ||
+        amountInCents(confirmedMetadata.chargeAmount) !== amountInCents(topupMeta.chargeAmount) ||
+        percentInThousandths(confirmedMetadata.feePercent) !== percentInThousandths(feePercent) ||
+        confirmedMetadata.paymentSucceededAt !== expirySnapshot?.paymentSucceededAt.toISOString() ||
+        confirmedMetadata.walletCreditValidityMonths !== expirySnapshot?.validityMonths
+      ) {
+        throw new TopupConfirmationError(
+          `Confirmed wallet transaction ${pendingTxId} does not match the expected credit, expiry snapshot, or source metadata. Manual reconciliation required.`,
+          'CONFIRMED_CREDIT_MISMATCH',
         )
       }
 
@@ -472,41 +578,76 @@ export async function confirmWalletTopupInTx(
           chargeAmount:  topupMeta.chargeAmount,
           platformFee:   feeAmount,
           feePercent,
+          paymentSucceededAt: paymentSucceededAt.toISOString(),
+          walletCreditValidityMonths: months,
         },
       },
     })
   }
 
-  // PLATFORM_FEE — idempotent: raw SQL check + DB unique index.
+  // Validate the full fee record. A matching source key alone is not evidence
+  // that a prior fee has the expected financial effect.
   let feeTxId: string | null = null
-  if (hasFeeSplit && feeAmount > 0) {
-    const feeRows = await (tx as any).$queryRaw(
-      Prisma.sql`SELECT id FROM "WalletTransaction" WHERE "walletId" = ${walletId} AND type = 'PLATFORM_FEE' AND metadata->>'platformFeeForPiId' = ${paymentIntentId} LIMIT 1`
-    ) as Array<{ id: string }>
+  const feeRows = await (tx as any).walletTransaction.findMany({
+    where: {
+      walletId,
+      type: 'PLATFORM_FEE',
+      metadata: { path: ['platformFeeForPiId'], equals: paymentIntentId },
+    },
+    take: 2,
+  })
+  const feeExpected = hasFeeSplit && feeAmount > 0
 
-    if (feeRows.length === 0) {
-      const feeTx = await (tx as any).walletTransaction.create({
-        data: {
-          walletId,
-          type:        'PLATFORM_FEE',
-          amount:      feeAmount,
-          status:      'CONFIRMED',
-          description: `DriveBook platform fee — ${feePercent}% on $${creditAmount.toFixed(2)} top-up`,
-          metadata: {
-            platformFeeForPiId: paymentIntentId,
-            type:               'wallet_topup_fee',
-            topupWalletTxId:    walletTx.id,
-            creditAmount,
-            chargeAmount:       topupMeta.chargeAmount,
-            feePercent,
-            nonRefundable:      true,
-          },
+  if (feeRows.length > 1) {
+    throw new TopupConfirmationError('Multiple platform-fee rows exist for this PaymentIntent. Manual reconciliation required.', 'PLATFORM_FEE_DUPLICATE')
+  }
+  if (!feeExpected && feeRows.length > 0) {
+    throw new TopupConfirmationError('An unexpected platform-fee row exists for this PaymentIntent. Manual reconciliation required.', 'UNEXPECTED_PLATFORM_FEE')
+  }
+
+  if (feeExpected && feeRows.length === 0 && wasAlreadyConfirmed) {
+    throw new TopupConfirmationError('A confirmed credit is missing its expected platform-fee row. Manual reconciliation required.', 'PLATFORM_FEE_MISSING')
+  }
+
+  if (feeExpected && feeRows.length === 0) {
+    const feeTx = await (tx as any).walletTransaction.create({
+      data: {
+        walletId,
+        type:        'PLATFORM_FEE',
+        amount:      feeAmount,
+        status:      'CONFIRMED',
+        description: `DriveBook platform fee ΓÇö ${feePercent}% on $${creditAmount.toFixed(2)} top-up`,
+        metadata: {
+          platformFeeForPiId: paymentIntentId,
+          type:               'wallet_topup_fee',
+          topupWalletTxId:    walletTx.id,
+          creditAmount,
+          chargeAmount:       topupMeta.chargeAmount,
+          feePercent,
+          nonRefundable:      true,
         },
-      })
-      feeTxId = feeTx.id
-    } else {
-      feeTxId = feeRows[0].id
+      },
+    })
+    feeTxId = feeTx.id
+  } else if (feeExpected) {
+    const fee = feeRows[0]
+    const feeMetadata = fee.metadata as Record<string, unknown> | null ?? {}
+    if (
+      fee.walletId !== walletId ||
+      fee.type !== 'PLATFORM_FEE' ||
+      fee.status !== 'CONFIRMED' ||
+      amountInCents(fee.amount) !== amountInCents(feeAmount) ||
+      feeMetadata.platformFeeForPiId !== paymentIntentId ||
+      feeMetadata.type !== 'wallet_topup_fee' ||
+      feeMetadata.topupWalletTxId !== walletTx.id ||
+      amountInCents(feeMetadata.creditAmount) !== amountInCents(creditAmount) ||
+      amountInCents(feeMetadata.chargeAmount) !== amountInCents(topupMeta.chargeAmount) ||
+      percentInThousandths(feeMetadata.feePercent) !== percentInThousandths(feePercent) ||
+      feeMetadata.nonRefundable !== true
+    ) {
+      throw new TopupConfirmationError('Existing platform-fee row does not match the expected financial effect. Manual reconciliation required.', 'PLATFORM_FEE_MISMATCH')
     }
+    feeTxId = fee.id
   }
 
   return {
@@ -518,10 +659,10 @@ export async function confirmWalletTopupInTx(
   } satisfies TopupConfirmResult
 }
 
-// ── OUTER LAYER: opens its own transaction ────────────────────────────────────
+// ΓöÇΓöÇ OUTER LAYER: opens its own transaction ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
 
 /**
- * confirmWalletTopup — the transaction-opening layer.
+ * confirmWalletTopup ΓÇö the transaction-opening layer.
  *
  * Accepts a PrismaClient (root client). Opens a SERIALIZABLE transaction,
  * then calls confirmWalletTopupInTx.
