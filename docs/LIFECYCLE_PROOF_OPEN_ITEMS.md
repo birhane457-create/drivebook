@@ -93,17 +93,39 @@ on every request. Move to a background sweep job before high-volume production u
 
 ## Verification gates - database-backed testing
 
-Authorised to proceed (migration defect corrected):
-
 | Gate | What to verify | Status |
 |---|---|---|
-| DB-1 | Table created by migration on clean database | PASS (Path A) |
+| DB-1 | Migration-created columns, constraints and indexes on a schema-complete disposable PostgreSQL 14 database | Verified via scripts/migration-lifecycle-proof-test.ps1 Path A catalog assertions: all 8 columns present case-sensitively; tokenHash UNIQUE index, bookingId/customerUserId/action composite index and expiresAt index present; both FKs present; action CHECK constraint present |
 | DB-1b | Repeat application passes without error | PASS (Path B) |
 | DB-1c | Missing index raises EXCEPTION | PASS (Path C) |
-| DB-2 | Proof `updateMany` leaves `consumedAt = null` on PostgreSQL rollback | Not run |
-| DB-3 | Two concurrent consume attempts: exactly one succeeds | Not run |
-| DB-4 | `expiresAt` index used by query planner for `deleteMany` | Not run |
-| DB-5 | Lost-response retry with identical claims returns existing proof | Not run |
+| DB-2 | Proof `updateMany` leaves `consumedAt = null` on PostgreSQL rollback | Passed in Codex's previous disposable-DB run; formal rerun pending runner restoration |
+| DB-3 | Two concurrent consume attempts: exactly one succeeds | Passed in Codex's previous disposable-DB run; formal rerun pending runner restoration |
+| DB-4 | `expiresAt` index used by query planner for `deleteMany` | Passed in Codex's previous disposable-DB run; formal rerun pending runner restoration |
+| DB-5 | Lost-response retry with identical claims returns existing proof | Test adapter defect fixed and committed at d5e54933d (raw-SQL delegate replaced with the generated bookingLifecycleProof Prisma delegate; full fixture FK chain User->Provider->Booking->User added). Formal run pending runner restoration. Real-client diagnostic already supported application idempotency |
+
+### Runner blocker (environmental, affects DB-2..DB-5 formal reruns)
+
+The formal rerun of DB-2 through DB-5 against a fresh disposable database is blocked by a
+Vitest collection regression in the current Node runtime:
+
+- Node reports v26.13.0 on this machine. Vitest 1.6.1 (all three node_modules trees are
+  internally consistent: vitest/vite/@vitest/*/vite-node all match) fails every suite,
+  including a trivial sanity suite with a minimal no-setup config, with
+  `No test suite found in file ...` and zero collected tests under both the `forks`
+  pool and the `threads` pool.
+- A temporary Vitest 2.1.0 installation reproduced the identical collection failure,
+  and was reverted by the subsequently completed `npm install`, which also restored a
+  fully installed dependency tree in this worktree and reverted package-lock.json churn.
+- The disposable PostgreSQL 14 container bootstrap, the 62-migration main chain deploy,
+  the BookingLifecycleProof migration application and its catalog verification all
+  succeeded in the same session; only the Vitest test-process collection step fails.
+
+Remediation options (separate authorization, do not bundle with AI work):
+1. Restore a Vitest-compatible Node LTS (20/22) for test runs.
+2. Upgrade Vitest repository-wide (major version change with suite-wide impact).
+
+Either option unblocks DB-2..DB-5 formal reruns using the committed corrected test.
+
 
 ---
 
@@ -113,13 +135,15 @@ Authorised to proceed (migration defect corrected):
 |---|---|
 | OTP authenticity source-verified | Done |
 | Transaction boundary correct | Done |
-| Migration SQL defect corrected and verified | Done - `4478771f2` |
+| Migration SQL defect corrected and verified | Done - `4478771f2`; DB-1 catalog verified on schema-complete disposable PostgreSQL 14 |
+| Postgres test adapter defect (DB-5) corrected | Done - `d5e54933d`; formal run pending runner restoration |
 | Authorization concurrency protocol - design | Done (revised for two-level lock) |
 | Authorization concurrency protocol - implementation (CRIT-1) | Not started |
 | Refund outbox - design | Done |
 | Refund outbox - implementation (CRIT-2) | Not started |
-| Never-issued-token test (HIGH-1) | Needs confirmation |
-| DB-2 through DB-5 (rollback, concurrency, index, idempotency) | Not run |
+| Never-issued-token test (HIGH-1) | Test added; confirm pass in a runnable environment |
+| DB-1 catalog verification | Done (migration-correction script, schema-complete DB) |
+| DB-2 through DB-5 formal rerun | Blocked by Node 26 x Vitest collection regression (documented above); adapter fix committed |
 | Phone mutations disabled | Done |
 
 **Production merge is not authorised until all CRIT and HIGH items are resolved.**
