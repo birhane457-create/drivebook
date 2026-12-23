@@ -122,14 +122,17 @@ export async function POST(req: NextRequest) {
             </p>
           </div>
         `,
-      }).catch((err: any) => console.error('[OTP] Email delivery failed:', err));
+      }).catch((err: any) => { console.error('[OTP] Email delivery failed:', err); throw err; });
     } else if (data.phone && user) {
-      await import('@/lib/services/sms').then(({ smsService }) =>
-        smsService.sendSMS({
-          to: data.phone!,
-          message: `DriveBook verification code: ${otp}. Expires in 5 minutes.`,
-        })
-      ).catch((err: any) => console.error('[OTP] SMS delivery failed:', err));
+      const { smsService } = await import('@/lib/services/sms');
+      const delivered = await smsService.sendSMS({
+        to: data.phone!,
+        message: `DriveBook verification code: ${otp}. Expires in 5 minutes.`,
+      });
+      if (!delivered) {
+        console.error('[OTP] SMS delivery reported failure');
+        return NextResponse.json({ error: 'OTP security controls are unavailable.' }, { status: 503 });
+      }
     }
 
     return NextResponse.json({
