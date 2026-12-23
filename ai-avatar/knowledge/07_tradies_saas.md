@@ -42,7 +42,7 @@ The shared account feature map has the following tier thresholds:
 - AI receptionist eligibility: Pro and above.
 - The whiteLabel feature flag: Premium only.
 
-These flags describe eligibility in the shared account feature layer. They do not, by themselves, prove that a Tradies-specific customer journey, custom-domain connection, DNS verification, booking portal or notification surface has been fully configured and accepted end to end.
+These flags describe eligibility in the shared account feature layer. They do not, by themselves, prove that a Tradies-specific customer journey, custom-domain connection, DNS verification, booking portal or notification surface has been fully configured and accepted end to end. A customer-specific domain or white-label entitlement is not confirmed by the tier name alone.
 
 ### Custom domain and branded website
 
