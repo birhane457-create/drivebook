@@ -8,7 +8,7 @@ This is an experimental, read-only LiveKit voice assistant for prospective Drive
 - `agent/` LiveKit Python voice worker and quality-evaluation code
 - `token-server/` short-lived token and per-IP rate-limit endpoint
 - `frontend/` mobile-friendly microphone client
-- `knowledge/` product and seller-assistant knowledge documents
+- `knowledge/` product and seller-assistant knowledge documents, including separate Tradies/SaaS plan and onboarding guides
 - `tests/` knowledge and quality-system tests
 - Docker Compose's `drivebook-ai-quality` volume stores the private quality database
 
@@ -16,6 +16,8 @@ This is an experimental, read-only LiveKit voice assistant for prospective Drive
 
 - Product claims must match current implementation and approved product documentation.
 - Distinguish the driving-instructor marketplace from the separate Tradies / SaaS business model.
+- Use 05_subscription_features.md only for instructors; use 07_tradies_saas.md and 08_tradies_onboarding.md for Tradies.
+- Preserve explicit caveats where public Tradies marketing copy conflicts with feature gates or the documented SaaS product boundary.
 - Explain capabilities and provider benefits at a high level. Do not turn the avatar into a reader of lengthy policy clauses.
 - For detailed cancellation, refund, privacy or legal questions, point to the current official policy, terms or booking details.
 - Clearly distinguish generally available, conditional and roadmap features.
@@ -88,7 +90,7 @@ From the repository root:
 python -m unittest discover -s ai-avatar/tests -v
 ```
 
-These tests cover content contracts, transcript redaction/retention and first-pass heuristic behaviour. The branch-specific GitHub Actions workflow runs this suite on AI-avatar changes. These checks are not a substitute for end-to-end voice, deployment-volume, concurrency, privacy or production tests.
+These tests cover content contracts (including strict instructor/Tradies separation), Tradies onboarding and plan boundaries, transcript redaction/retention and first-pass heuristic behaviour. The branch-specific GitHub Actions workflow runs this suite on AI-avatar changes. These checks are not a substitute for end-to-end voice, deployment-volume, concurrency, privacy or production tests.
 
 ## Run locally
 

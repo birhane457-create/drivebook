@@ -23,7 +23,7 @@ Depending on the business model and enabled features, DriveBook can support:
 - Customer and booking management through a provider dashboard.
 - Calendar and customer notifications.
 - Online payment workflows where enabled.
-- Business branding and website/domain options according to the product and subscription.
+- Business branding and website/domain options according to the product and subscription. Tradies entitlements must be checked against 07_tradies_saas.md; marketplace branding rules are not proof of SaaS white-label capability.
 - Optional AI-assisted customer communication where the account is eligible and the capability is activated.
 
 Explain the customer and business benefit first. Do not list every setting unless the provider asks.
@@ -39,6 +39,14 @@ Only approved, active and eligible instructors should appear in public discovery
 ### DriveBook for Tradies and other service businesses
 
 The SaaS model is for a business that brings its own customers and uses DriveBook to support its own service, enquiry and booking operations. Do not promise marketplace discovery, marketplace wallet, provider payouts or marketplace commission for this model. Its payment and subscription arrangements are different.
+
+## Tradies-specific source routing
+
+For a plumber, electrician, beauty/personal-care provider, tax/accounting provider or another non-driving service business, use the Tradies/SaaS knowledge documents:
+- 07_tradies_saas.md for plan names, pricing caveats, branding, domains, payments and feature availability.
+- 08_tradies_onboarding.md for supported industries and registration steps.
+
+The four plans in 05_subscription_features.md are documented for the driving-instructor marketplace. Never transfer those plans, commissions or entitlements into a Tradies conversation. If the two product paths are being compared, label them explicitly.
 
 ## Websites and online presence
 

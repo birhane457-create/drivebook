@@ -17,6 +17,9 @@ class KnowledgeContractTests(unittest.TestCase):
         cls.policies = (KNOWLEDGE / "04_policies_faq.md").read_text(encoding="utf-8")
         cls.subscriptions = (KNOWLEDGE / "05_subscription_features.md").read_text(encoding="utf-8")
         cls.seller = (KNOWLEDGE / "06_seller_assistant.md").read_text(encoding="utf-8")
+        cls.tradies = (KNOWLEDGE / "07_tradies_saas.md").read_text(encoding="utf-8")
+        cls.tradies_onboarding = (KNOWLEDGE / "08_tradies_onboarding.md").read_text(encoding="utf-8")
+        cls.agent_source = (KNOWLEDGE.parent / "agent" / "agent.py").read_text(encoding="utf-8")
 
     def test_studio_is_not_multi_provider(self):
         self.assertIn("Multi-provider management belongs to a future BUSINESS tier", self.subscriptions)
@@ -42,6 +45,40 @@ class KnowledgeContractTests(unittest.TestCase):
     def test_seller_assistant_prioritises_provider_benefits(self):
         self.assertIn("practical benefits", self.seller)
         self.assertIn("Ask one question at a time", self.seller)
+
+    def test_marketplace_subscription_document_is_explicitly_instructor_only(self):
+        self.assertIn("driving-instructor marketplace only", self.subscriptions.lower())
+        self.assertIn("do not use its plan prices", self.subscriptions.lower())
+
+    def test_tradies_pricing_has_its_own_source_and_environment_caveat(self):
+        self.assertIn("A$29", self.tradies)
+        self.assertIn("A$79", self.tradies)
+        self.assertIn("A$129", self.tradies)
+        self.assertIn("A$199", self.tradies)
+        self.assertIn("environment", self.tradies.lower())
+        self.assertIn("GST", self.tradies)
+
+    def test_tradies_white_label_and_domain_claims_are_not_overstated(self):
+        self.assertIn("full SaaS white-label", self.tradies.lower())
+        self.assertIn("not confirmed", self.tradies.lower())
+        self.assertIn("custom domain", self.tradies.lower())
+
+    def test_tradies_payment_and_receptionist_conflicts_are_disclosed(self):
+        self.assertIn("conflict", self.tradies.lower())
+        self.assertIn("PRO and above", self.tradies)
+        self.assertIn("saasPaymentsEnabled", self.tradies)
+
+    def test_tradies_onboarding_uses_canonical_route_and_allow_list(self):
+        self.assertIn("https://drivebook.com.au/register/tradies", self.tradies_onboarding)
+        for industry in ("plumber", "electrician", "beauty", "tax"):
+            self.assertIn(industry, self.tradies_onboarding.lower())
+        self.assertIn("builder", self.tradies_onboarding.lower())
+        self.assertIn("verify your email", self.tradies_onboarding.lower())
+
+    def test_agent_prompt_enforces_model_specific_knowledge(self):
+        self.assertIn("07_tradies_saas.md", self.agent_source)
+        self.assertIn("05_subscription_features.md", self.agent_source)
+        self.assertIn("driving-instructor marketplace-only", self.agent_source)
 
     def test_instructor_documents_are_not_invented(self):
         self.assertIn("Do not invent a universal document checklist", self.instructor)

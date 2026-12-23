@@ -1,4 +1,6 @@
-# DriveBook subscriptions — verified high-level guide
+# Driving-instructor marketplace subscriptions — verified high-level guide
+
+> Scope: This document is for the driving-instructor marketplace only. Do not use its plan prices, commission rates, plan names or feature claims when answering a Tradies/SaaS customer. Use 07_tradies_saas.md instead.
 
 ## How to explain plans
 
@@ -39,7 +41,9 @@ The AI receptionist is not automatically live merely because a provider subscrib
 - Direct payments with 0% marketplace commission are marked as coming soon in the subscription documentation. Do not present them as available.
 - Custom slug and branding entitlements have differences between the tier comparison and detailed branding documentation. For a specific account, direct the provider to the current dashboard rather than making a universal claim.
 
-## How to help someone choose
+## How to help a driving instructor choose
+
+This comparison applies only to driving-instructor marketplace providers. It is not a Tradies/SaaS comparison.
 
 Keep the explanation focused on what the provider wants to achieve:
 
