@@ -1,0 +1,29 @@
+{
+  "disabledTools": [
+    "createBooking",
+    "cancelBooking",
+    "rescheduleBooking",
+    "requestCallback",
+    "lookupBookings",
+    "getPublicBooking",
+    "getBookingTimeline",
+    "getPaymentStatus",
+    "getPaymentSummary",
+    "getCancellationPolicy",
+    "sendOtp",
+    "confirmOtp",
+    "getInstructorRecommendations",
+    "findInstructors",
+    "searchInstructorsByLocation",
+    "lookupInstructor"
+  ],
+  "providerScopedTools": [
+    "getPackages",
+    "getAvailableSlots",
+    "checkAvailability",
+    "validateLocation",
+    "checkServiceArea"
+  ],
+  "disabledMessage": "This phone action is currently unavailable.",
+  "providerContextMessage": "This action requires trusted provider-line context."
+}

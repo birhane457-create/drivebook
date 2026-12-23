@@ -31,6 +31,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { authenticateVoiceService } from '@/lib/middleware/voiceServiceAuth'
 import { prisma } from '@/lib/prisma'
+import { filterPhoneToolManifest } from '@/lib/voice/phone-tool-policy.js'
 
 export const dynamic = 'force-dynamic'
 
@@ -92,21 +93,9 @@ function buildSystemPrompt(cfg: {
 
 // ── Executable receptionist tools ─────────────────────────────────────────────
 //
-// Tool names below match the drivebook-hybrid TOOL_DISPATCH registry exactly —
-// the hybrid service executes tool-calls against DriveBook's existing booking,
-// callback and payment endpoints (with provider-line resolution, argument
-// sanitisation, idempotency keys and per-line action gating). This endpoint
-// declares the schemas so Vapi can invoke them; it does NOT reimplement any
-// booking, cancellation, rescheduling or callback logic.
-//
-// Provider-specific authorisation is layered:
-//   1. Here: only the provider's enabled BusinessAIConfig.allowedActions expose
-//      their matching tools to the model — disallowed actions have no callable
-//      tool at all.
-//   2. Hybrid-side: the dedicated-line resolver injects providerId/instructorId
-//      into every dispatch and rejects actions unavailable on the line.
-//
-// requestCallback is always exposed so callers can always leave a message.
+// These schemas are filtered through a shared fail-closed phone policy before
+// being exposed to Vapi. Booking mutations, customer/payment detail reads and
+// callback persistence stay unavailable until their Core contracts are ready.
 
 interface VapiFunctionTool {
   type: 'function'
@@ -195,7 +184,7 @@ const GET_PAYMENT_STATUS_TOOL: VapiFunctionTool = tool(
 )
 
 /** Maps a provider's allowed actions to the executable hybrid tools to expose. */
-function buildExecutableTools(allowedActions: string[]): VapiFunctionTool[] {
+function buildExecutableTools(allowedActions: string[], trustedProviderId: string): VapiFunctionTool[] {
   const tools: VapiFunctionTool[] = [REQUEST_CALLBACK_TOOL]
   const has = (a: string) => allowedActions.includes(a)
 
@@ -207,7 +196,7 @@ function buildExecutableTools(allowedActions: string[]): VapiFunctionTool[] {
   // captures quote details or a message; no separate quote tool exists in the
   // hybrid registry, and none is invented here.
 
-  return tools
+  return filterPhoneToolManifest(tools, trustedProviderId)
 }
 
 export async function POST(req: NextRequest) {
@@ -333,7 +322,7 @@ export async function POST(req: NextRequest) {
     description: aiConfig.businessDescription ?? null,
     openingHours: aiConfig.openingHours ?? null,
     faq: faqEntries,
-  })
+  }) + '\n\nPhone action safety: You may answer general business questions from this supplied context. Do not look up individual bookings or payment details, create or change bookings, or claim that a callback was recorded. Those phone actions are currently unavailable. Direct the caller to the provider’s approved customer channel for those requests.'
 
   const firstMessage =
     aiConfig.greetingScript?.trim() ||
@@ -361,19 +350,16 @@ export async function POST(req: NextRequest) {
         model: 'gpt-4o-mini',
         messages: [{ role: 'system', content: systemPrompt }],
         temperature: personality === 'concise' ? 0.3 : 0.6,
-        // Executable receptionist actions — schemas for the hybrid tool layer.
-        // Tool names match the drivebook-hybrid TOOL_DISPATCH registry; the
-        // hybrid service executes them against existing DriveBook endpoints
-        // with provider-line authorisation. Only actions the provider enabled
-        // are exposed here, so disallowed operations have no callable tool.
-        tools: buildExecutableTools(allowedActions),
+        // Candidate schemas are filtered by the shared fail-closed phone policy.
+        // Provider allowedActions cannot override the Core verification gates.
+        tools: buildExecutableTools(allowedActions, provider.id),
       },
       voice: { provider: '11labs', voiceId: 'australian_female_warm' },
       // Secondary guardrail: restates permitted actions alongside the tools.
       analysisPlan: {
         summaryPlan: {
           messages: [
-            { role: 'system', content: `Permitted actions: ${allowedActions.join(', ') || 'message only'}.` },
+            { role: 'system', content: 'Answer general business questions from the supplied provider context. Individual booking and payment lookups, booking changes, and callback persistence are unavailable by phone.' },
           ],
         },
       },

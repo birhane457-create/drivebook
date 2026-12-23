@@ -11,6 +11,7 @@ const config     = require('./utils/config');
 const logger     = require('./utils/logger');
 const prisma     = require('./utils/prisma');
 const { httpAgent, httpsAgent } = require('./utils/agents'); // shared keep-alive agents
+const { preparePhoneToolCall } = require('../lib/voice/phone-tool-policy');
 
 const bookingRouter      = require('./routes/booking-api');
 const instructorRouter   = require('./routes/instructor-api');
@@ -149,9 +150,20 @@ const TOOL_DISPATCH = {
   healthCheck:                  { method: 'GET',  targetPath: '/api/health' },
 };
 
-async function dispatchToolCall(req, toolCallId, callId, toolName, args) {
+async function dispatchToolCall(req, toolCallId, callId, toolName, args, trustedProviderId = null) {
   const dispatch = Object.hasOwn(TOOL_DISPATCH, toolName) && TOOL_DISPATCH[toolName];
   if (!dispatch) return { error: 'Unknown tool' };
+
+  const prepared = preparePhoneToolCall(toolName, args, trustedProviderId);
+  if (!prepared.allowed) {
+    logger.logInfo('[VAPI tool-call] blocked by phone safety policy', {
+      toolName,
+      reason: prepared.code,
+      requestId: req.requestId,
+    });
+    return { error: prepared.message };
+  }
+  args = prepared.args;
 
   // Resolve :id placeholder — never leak route params into query/body
   const id = args.id || args.bookingId || null;
@@ -289,11 +301,7 @@ app.post('/', async (req, res) => {
         } else if (dedicated && (line?.workflow !== 'driving' || !dedicatedDrivingTools.has(name))) {
           result = { error: 'This action is unavailable on this line' };
         } else {
-          if (line) {
-            args.providerId = line.id;
-            args.instructorId = line.id;
-          }
-          result = await dispatchToolCall(req, call.id, callId, name, args);
+          result = await dispatchToolCall(req, call.id, callId, name, args, line?.id || null);
         }
       } catch {
         result = { error: 'Invalid tool arguments or call identity' };

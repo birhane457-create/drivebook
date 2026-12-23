@@ -1,6 +1,8 @@
 ﻿'use strict';
 
 const config = require('../utils/config');
+const { isValidVapiWebhookSecret } = require('../../lib/voice/vapi-webhook-secret');
+const { isDisabledPhoneProxyRequest } = require('../../lib/voice/phone-tool-policy');
 
 // ── Per-IP rate limiting ──────────────────────────────────────────────────────
 // Gap 21 fix: limits are now applied via Redis when REDIS_URL is configured,
@@ -119,15 +121,14 @@ function checkMapRateLimit(ip) {
 /**
  * verifyVapiSecret
  *
- * Verifies that inbound Vapi tool calls carry the correct x-vapi-secret header.
+ * Verifies that inbound Vapi requests carry the configured x-vapi-secret header.
  *
  * Configure in Vapi Dashboard → Assistant → Server URL → Secret.
  * Set VAPI_WEBHOOK_SECRET in the hybrid .env to the same value.
  *
- * If VAPI_WEBHOOK_SECRET is not set (unset/empty), verification is skipped with
- * a warning — allowing development without the secret while requiring it in prod.
- * The config.js startup check will warn in dev and hard-fail in production if the
- * var is missing or still set to a placeholder.
+ * Missing or empty configuration fails closed in every environment. The
+ * config.js startup check also reports missing configuration, but this runtime
+ * guard is authoritative for request handling.
  *
  * Only applied to Vapi tool-call routes — health check is excluded.
  */
@@ -142,19 +143,6 @@ function verifyVapiSecret(req, res, next) {
 
   const secret = config.VAPI_WEBHOOK_SECRET;
 
-  if (!secret) {
-    // Not configured — log a warning but allow through (dev-friendly, blocked in prod by config)
-    if (config.NODE_ENV === 'production') {
-      // Config already hard-fails at startup if secret is missing in prod,
-      // but add a runtime safety net here too
-      return res.status(401).json({
-        error: 'Unauthorized',
-        message: 'VAPI_WEBHOOK_SECRET not configured on this service',
-      });
-    }
-    return next();
-  }
-
   const provided = req.headers['x-vapi-secret']
     || (() => {
       // Also accept Bearer token from Authorization header
@@ -163,7 +151,7 @@ function verifyVapiSecret(req, res, next) {
       return auth.startsWith('Bearer ') ? auth.slice(7) : null;
     })();
 
-  if (!provided || provided !== secret) {
+  if (!isValidVapiWebhookSecret(provided, secret)) {
     return res.status(401).json({
       error: 'Unauthorized',
       message: 'Invalid or missing x-vapi-secret header',
@@ -231,6 +219,12 @@ function restrictAccess(req, res, next) {
   // Health check — always open for monitoring (Railway, UptimeRobot, etc.)
   if (req.path === '/api/health') {
     return next();
+  }
+
+  // The legacy Hybrid booking writer has no current caller-confirmation or
+  // Core authorization contract. Keep it unavailable to phone requests.
+  if (isDisabledPhoneProxyRequest(req.method, req.path)) {
+    return res.status(403).json({ error: 'This phone action is currently unavailable.' });
   }
 
   // Legacy local booking and instructor lookup endpoints

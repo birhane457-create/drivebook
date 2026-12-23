@@ -17,6 +17,7 @@ const logger = require('../utils/logger');
 const voiceSession = require('../services/voice-session-service');
 const smsService = require('../services/sms-service');
 const { httpAgent, httpsAgent } = require('../utils/agents'); // shared keep-alive agents
+const { isDisabledPhoneProxyRequest } = require('../../lib/voice/phone-tool-policy');
 
 const router = express.Router();
 
@@ -244,6 +245,9 @@ async function axiosWithRetry(axiosConfig, retries) {
 //  Core proxy function 
 async function proxyRequest(req, res, targetPath) {
   try {
+    if (isDisabledPhoneProxyRequest(req.method, targetPath)) {
+      return res.status(403).json({ error: 'This phone action is currently unavailable.' });
+    }
     const targetUrl = buildTargetUrl(req, targetPath);
     const headers = buildForwardHeaders(req);
 
@@ -352,6 +356,10 @@ router.get('/public/check-service-area', (req, res) =>
  */
 router.post('/public/bookings/bulk', async (req, res) => {
   try {
+    if (isDisabledPhoneProxyRequest(req.method, '/api/public/bookings/bulk')) {
+      return res.status(403).json({ error: 'This phone action is currently unavailable.' });
+    }
+
     const targetUrl = buildTargetUrl(req, '/api/public/bookings/bulk');
     const headers = buildForwardHeaders(req);
     if (!headers['content-type']) headers['content-type'] = 'application/json';

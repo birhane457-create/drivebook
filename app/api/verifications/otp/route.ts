@@ -123,7 +123,6 @@ export async function POST(req: NextRequest) {
           </div>
         `,
       }).catch((err: any) => { console.error('[OTP] Email delivery failed:', err); throw err; });
-    } else if (data.phone && user) {
       const { smsService } = await import('@/lib/services/sms');
       const delivered = await smsService.sendSMS({
         to: data.phone!,
