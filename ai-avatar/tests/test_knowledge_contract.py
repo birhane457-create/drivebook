@@ -59,7 +59,7 @@ class KnowledgeContractTests(unittest.TestCase):
         self.assertIn("GST", self.tradies)
 
     def test_tradies_white_label_and_domain_claims_are_not_overstated(self):
-        self.assertIn("full SaaS white-label", self.tradies.lower())
+        self.assertIn("full saas white-label", self.tradies.lower())
         self.assertIn("not confirmed", self.tradies.lower())
         self.assertIn("custom domain", self.tradies.lower())
 
@@ -73,7 +73,7 @@ class KnowledgeContractTests(unittest.TestCase):
         for industry in ("plumber", "electrician", "beauty", "tax"):
             self.assertIn(industry, self.tradies_onboarding.lower())
         self.assertIn("builder", self.tradies_onboarding.lower())
-        self.assertIn("verify your email", self.tradies_onboarding.lower())
+        self.assertIn("verify their email", self.tradies_onboarding.lower())
 
     def test_agent_prompt_enforces_model_specific_knowledge(self):
         self.assertIn("07_tradies_saas.md", self.agent_source)
