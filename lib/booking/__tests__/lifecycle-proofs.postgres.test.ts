@@ -23,69 +23,46 @@ function requireDisposableUrl(value: string | undefined) {
   }
 }
 
-function proofDatabase(rawClient: any) {
-  return {
-    bookingLifecycleProof: {
-      deleteMany: async ({ where }: any) => ({
-        count: await rawClient.$executeRaw`
-          DELETE FROM "BookingLifecycleProof" WHERE "expiresAt" <= ${where.expiresAt.lte}
-        `,
-      }),
-      create: async ({ data }: any) => {
-        try {
-          const [record] = await rawClient.$queryRaw`
-            INSERT INTO "BookingLifecycleProof"
-              ("id", "tokenHash", "customerUserId", "bookingId", "action", "expiresAt")
-            VALUES
-              (${`proof-${randomUUID()}`}, ${data.tokenHash}, ${data.customerUserId}, ${data.bookingId}, ${data.action}, ${data.expiresAt})
-            RETURNING "id", "tokenHash", "customerUserId", "bookingId", "action", "expiresAt"
-          `
-          return record
-        } catch (error) {
-          const dbError = error as { code?: string; meta?: { code?: string } }
-          if (dbError.code === 'P2002' || dbError.meta?.code === '23505') {
-            throw { code: 'P2002' }
-          }
-          throw error
-        }
-      },
-      findUnique: async ({ where }: any) => {
-        const [record] = await rawClient.$queryRaw`
-          SELECT "id", "tokenHash", "customerUserId", "bookingId", "action", "expiresAt", "consumedAt"
-          FROM "BookingLifecycleProof" WHERE "tokenHash" = ${where.tokenHash}
-          LIMIT 1
-        `
-        return record ?? null
-      },
-      updateMany: async ({ where, data }: any) => {
-        const records = await rawClient.$queryRaw`
-          UPDATE "BookingLifecycleProof"
-          SET "consumedAt" = ${data.consumedAt}
-          WHERE "id" = ${where.id}
-            AND "tokenHash" = ${where.tokenHash}
-            AND "customerUserId" = ${where.customerUserId}
-            AND "bookingId" = ${where.bookingId}
-            AND "action" = ${where.action}
-            AND "expiresAt" > ${where.expiresAt.gt}
-            AND "consumedAt" IS NULL
-          RETURNING "id"
-        `
-        return { count: records.length }
-      },
-    },
-  }
+function proofDatabase(rawClient: PrismaClient | any) {
+  // Use the generated Prisma delegate directly — it handles type serialization
+  // correctly, including Date round-tripping for expiresAt comparisons in
+  // matchesBinding(). The raw-SQL adapter introduced an eight-hour offset defect
+  // on Date values returned from $queryRaw. The generated delegate is the
+  // production interface and must be used for accurate DB-5 idempotency testing.
+  return rawClient as any
 }
 
 async function createFixture() {
   fixtureUserId = `proof-user-${randomUUID()}`
   fixtureBookingId = `proof-booking-${randomUUID()}`
-  await client.$executeRaw`INSERT INTO "User" ("id") VALUES (${fixtureUserId})`
-  await client.$executeRaw`INSERT INTO "Booking" ("id") VALUES (${fixtureBookingId})`
+  const fixtureProviderId = `proof-provider-${randomUUID()}`
+  // Raw SQL inserts bypass Prisma validation but must satisfy NOT NULL and FK constraints.
+  // Provider requires: id, userId, name, phone, hourlyRate, withholdingTaxRate, updatedAt.
+  // User requires: id, email (unique), updatedAt.
+  // Booking requires: id, providerId (FK to Provider), updatedAt.
+  // These are minimal fixtures for lifecycle-proof tests only.
+  const fixtureProviderUserId = `proof-provider-user-${randomUUID()}`
+  await client.$executeRaw`
+    INSERT INTO "User" ("id", "email", "updatedAt")
+    VALUES (${fixtureProviderUserId}, ${`${fixtureProviderUserId}@proof.test`}, now())
+  `
+  await client.$executeRaw`
+    INSERT INTO "Provider" ("id", "userId", "name", "phone", "hourlyRate", "withholdingTaxRate", "updatedAt")
+    VALUES (${fixtureProviderId}, ${fixtureProviderUserId}, 'Proof Test Provider', '+61400000000', 60.00, 47.00, now())
+  `
+  await client.$executeRaw`
+    INSERT INTO "User" ("id", "email", "updatedAt")
+    VALUES (${fixtureUserId}, ${`${fixtureUserId}@proof.test`}, now())
+  `
+  await client.$executeRaw`
+    INSERT INTO "Booking" ("id", "providerId", "updatedAt")
+    VALUES (${fixtureBookingId}, ${fixtureProviderId}, now())
+  `
   return { customerUserId: fixtureUserId, bookingId: fixtureBookingId }
 }
 
-function newToken() {
-  return `cancel.${randomBytes(32).toString('hex')}`
+function newToken(action: 'cancel' | 'reschedule' = 'cancel') {
+  return `${action}.${randomBytes(32).toString('hex')}`
 }
 
 postgresDescribe('BookingLifecycleProof on disposable PostgreSQL 14', () => {
@@ -95,7 +72,7 @@ postgresDescribe('BookingLifecycleProof on disposable PostgreSQL 14', () => {
     await client.$connect()
     const [identity] = await client.$queryRaw<Array<{ database: string; address: string; port: number; version: string }>>`
       SELECT current_database() AS database,
-        inet_server_addr()::text AS address,
+        host(inet_server_addr()) AS address,
         inet_server_port() AS port,
         current_setting('server_version') AS version
     `
@@ -109,6 +86,14 @@ postgresDescribe('BookingLifecycleProof on disposable PostgreSQL 14', () => {
       await client.$executeRaw`DELETE FROM "Booking" WHERE "id" = ${fixtureBookingId}`
     }
     if (fixtureUserId) await client.$executeRaw`DELETE FROM "User" WHERE "id" = ${fixtureUserId}`
+    // Provider and its user are cleaned up by cascade or explicit delete.
+    // We use a prefix pattern to avoid interfering with other fixtures.
+    await client.$executeRaw`
+      DELETE FROM "Provider" WHERE "id" LIKE 'proof-provider-%'
+    `
+    await client.$executeRaw`
+      DELETE FROM "User" WHERE "id" LIKE 'proof-provider-user-%'
+    `
     fixtureBookingId = null
     fixtureUserId = null
   })
@@ -231,7 +216,7 @@ postgresDescribe('BookingLifecycleProof on disposable PostgreSQL 14', () => {
     const { customerUserId, bookingId } = await createFixture()
     const db = proofDatabase(client)
     const binding = {
-      verificationToken: newToken(), customerUserId, bookingId, action: 'reschedule' as const,
+      verificationToken: newToken('reschedule'), customerUserId, bookingId, action: 'reschedule' as const,
       expiresAt: new Date(Date.now() + 60_000),
     }
 
