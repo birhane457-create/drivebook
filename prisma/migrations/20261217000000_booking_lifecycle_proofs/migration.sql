@@ -60,42 +60,44 @@ BEGIN
   RAISE NOTICE 'BookingLifecycleProof: table already exists; validating structure';
 
   -- Validate required columns exist with compatible types
-  SELECT INTO v_col_ok bool_and(found) FROM (
+  -- Note: column alias uses 'col_exists' not 'found' to avoid shadowing
+  -- the PL/pgSQL implicit FOUND variable inside bool_and().
+  SELECT INTO v_col_ok bool_and(col_exists) FROM (
     SELECT EXISTS (
       SELECT 1 FROM information_schema.columns
       WHERE table_schema = 'public' AND table_name = 'BookingLifecycleProof'
         AND column_name = 'id'          AND data_type = 'text'
-    ) AS found
+    ) AS col_exists
     UNION ALL SELECT EXISTS (
       SELECT 1 FROM information_schema.columns
       WHERE table_schema = 'public' AND table_name = 'BookingLifecycleProof'
         AND column_name = 'tokenHash'   AND character_maximum_length = 64
-    ) AS found
+    ) AS col_exists
     UNION ALL SELECT EXISTS (
       SELECT 1 FROM information_schema.columns
       WHERE table_schema = 'public' AND table_name = 'BookingLifecycleProof'
         AND column_name = 'customerUserId' AND data_type = 'text'
-    ) AS found
+    ) AS col_exists
     UNION ALL SELECT EXISTS (
       SELECT 1 FROM information_schema.columns
       WHERE table_schema = 'public' AND table_name = 'BookingLifecycleProof'
         AND column_name = 'bookingId'   AND data_type = 'text'
-    ) AS found
+    ) AS col_exists
     UNION ALL SELECT EXISTS (
       SELECT 1 FROM information_schema.columns
       WHERE table_schema = 'public' AND table_name = 'BookingLifecycleProof'
         AND column_name = 'action'      AND character_maximum_length = 16
-    ) AS found
+    ) AS col_exists
     UNION ALL SELECT EXISTS (
       SELECT 1 FROM information_schema.columns
       WHERE table_schema = 'public' AND table_name = 'BookingLifecycleProof'
         AND column_name = 'expiresAt'
-    ) AS found
+    ) AS col_exists
     UNION ALL SELECT EXISTS (
       SELECT 1 FROM information_schema.columns
       WHERE table_schema = 'public' AND table_name = 'BookingLifecycleProof'
         AND column_name = 'createdAt'
-    ) AS found
+    ) AS col_exists
   ) AS col_checks;
 
   IF NOT v_col_ok THEN
