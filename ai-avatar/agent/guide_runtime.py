@@ -125,13 +125,23 @@ def state_from_dict(value: dict[str, Any] | None) -> SessionState:
     inferred_category = inferred.get("visitor_category", "unknown")
     readiness = inferred.get("readiness", "unknown")
     confidence = inferred.get("confidence", 0.0)
+    raw_constraints = explicit.get("stated_constraints", [])
+    if not isinstance(raw_constraints, list):
+        raw_constraints = []
+    raw_interests = inferred.get("interests", [])
+    if not isinstance(raw_interests, list):
+        raw_interests = []
+    try:
+        updated_at = float(value.get("updated_at", time.time()))
+    except (TypeError, ValueError):
+        updated_at = time.time()
     state = SessionState(
         explicit_facts=ExplicitFacts(
             visitor_category=category if category in VISITOR_CATEGORIES else "unknown",
             business_type=_bounded_text(explicit.get("business_type"), 60),
             objective=_bounded_text(explicit.get("objective"), MAX_OBJECTIVE_CHARS),
             stated_constraints=[
-                _bounded_text(v, 80) for v in explicit.get("stated_constraints", [])
+                _bounded_text(v, 80) for v in raw_constraints
                 if isinstance(v, str)
             ][-MAX_CONSTRAINTS:],
         ),
@@ -142,12 +152,12 @@ def state_from_dict(value: dict[str, Any] | None) -> SessionState:
             readiness=readiness if readiness in READINESS_VALUES else "unknown",
             confidence=max(0.0, min(1.0, float(confidence))) if isinstance(confidence, (int, float)) else 0.0,
             interests=[
-                _bounded_text(v, 60) for v in inferred.get("interests", [])
+                _bounded_text(v, 60) for v in raw_interests
                 if isinstance(v, str)
             ][-MAX_INTERESTS:],
         ),
         last_action_id=value.get("last_action_id", "") if value.get("last_action_id", "") in ACTION_IDS else "",
-        updated_at=float(value.get("updated_at", time.time())),
+        updated_at=updated_at,
     )
     state.serialise_bounded()
     return state
@@ -264,16 +274,16 @@ def apply_completed_turn(payload: dict[str, Any], state: SessionState) -> tuple[
     explicit_category = facts.get("visitor_category", "unknown")
     if explicit_category not in VISITOR_CATEGORIES:
         explicit_category = "unknown"
-    if state.explicit_facts.visitor_category == "unknown" and explicit_category != "unknown":
+    if explicit_category != "unknown":
         state.explicit_facts.visitor_category = explicit_category
-    if not state.explicit_facts.business_type and isinstance(facts.get("business_type"), str):
+    if isinstance(facts.get("business_type"), str) and facts["business_type"].strip():
         state.explicit_facts.business_type = _bounded_text(facts["business_type"], 60)
-    if not state.explicit_facts.objective and isinstance(facts.get("objective"), str):
+    if isinstance(facts.get("objective"), str) and facts["objective"].strip():
         state.explicit_facts.objective = _bounded_text(facts["objective"], MAX_OBJECTIVE_CHARS)
     constraints = facts.get("stated_constraints", [])
-    if isinstance(constraints, list):
+    if isinstance(constraints, list) and constraints:
         state.explicit_facts.stated_constraints = [
-            _bounded_text(v, 80) for v in constraints if isinstance(v, str)
+            _bounded_text(v, 80) for v in constraints if isinstance(v, str) and v.strip()
         ][-MAX_CONSTRAINTS:]
 
     # Inferences remain replaceable; never overwrite an explicit fact.
@@ -424,7 +434,8 @@ async def run_guide_turn(
         if not output_text:
             raise GuideRuntimeError("The model returned no structured output.")
         structured = json.loads(output_text)
-        return apply_completed_turn(structured, state)
+        working_state = state_from_dict(state.to_dict())
+        return apply_completed_turn(structured, working_state)
     except httpx.TimeoutException as exc:
         raise GuideRuntimeTimeout("The guide model request timed out.") from exc
     except GuideRuntimeError:
