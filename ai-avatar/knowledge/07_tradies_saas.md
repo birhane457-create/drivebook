@@ -139,10 +139,7 @@ The current registration pipeline creates or reuses a BASIC/TRIAL subscription f
 when no prior subscription exists. The standard default is 14 days, controlled by
 BASIC_TRIAL_DAYS, so the live duration can be configured differently.
 
-The current Tradies registration form asks for business type, business structure, name, email,
-mobile number and password, plus the applicable terms/privacy acceptances. It does not ask for a
-credit card or payment details to start the trial. A new provider starts on BASIC; do not imply
-that every Pro, Studio or Premium capability is included in the initial trial.
+The current Tradies registration form asks for business type, business structure, name, email, mobile number and password, plus the applicable terms/privacy acceptances. The registration form does not ask for a credit card or payment details to start the trial. A new provider starts on BASIC; do not imply that every Pro, Studio or Premium capability is included in the initial BASIC trial.
 
 After the trial, the customer should review the current account subscription and applicable terms
 before choosing whether to continue on a paid plan. Do not promise that no payment method will ever
