@@ -173,7 +173,7 @@ def effective_category(state: SessionState) -> str:
 
 def _action_url(action_id: str) -> str:
     defaults = {
-        "FIND_INSTRUCTOR": "https://drivebook.com.au/book",
+        "FIND_INSTRUCTOR": "https://drivebook.com.au/instructors",
         "JOIN_INSTRUCTOR": "https://drivebook.com.au/register?businessType=driving",
         "START_TRADIES_TRIAL": "https://drivebook.com.au/register/tradies",
         "EXPLORE_TRADIES_SITE": "https://drivebook.au/",
