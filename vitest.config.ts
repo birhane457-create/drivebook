@@ -14,7 +14,9 @@ export default defineConfig({
     // produced transient unique-constraint/serialization flakes under combined
     // runs. singleFork removes that contention without weakening per-file
     // prefix isolation or safety guards.
-    poolOptions: { forks: { singleFork: true } },
+    // Note: poolOptions.forks.singleFork was removed in Vitest 4; singleFork
+    // is now a top-level option under test.
+    singleFork: true,
     hookTimeout: 30000,
     testTimeout: 60000,
     setupFiles: [
@@ -27,32 +29,11 @@ export default defineConfig({
       '__tests__/**/*.test.tsx',
     ],
     exclude: ['node_modules', 'dist', '.next'],
-    env: {
-      // Guard: POSITIVELY require an isolated test database.
-      // TEST_DATABASE_URL must be localhost/127.0.0.1 (any port) or the
-      // designated Japan test project. Anything else — including any Supabase
-      // pooler host, any *.neon.tech host, or any other remote — is rejected.
-      // This is allow-list, not deny-list: an unknown production hostname
-      // cannot slip through.
-      DATABASE_URL: (() => {
-        const url = process.env.TEST_DATABASE_URL || 'postgresql://postgres:testpass@localhost:5433/drivebook_test'
-        const isLocal = /@(localhost|127\.0\.0\.1)[/:]/.test(url)
-        const isJapanTest = url.includes('zzntmozvppyzeaqautpi')  // designated test project
-        if (!isLocal && !isJapanTest) {
-          throw new Error(
-            `TEST_DATABASE_URL must point at an isolated test database.\n` +
-            `Allowed: localhost/127.0.0.1 (any port) or the Japan test project (zzntmozvppyzeaqautpi).\n` +
-            `Refusing to run against: ${url.replace(/:[^:@/]+@/, ':***@')}`
-          )
-        }
-        return url
-      })(),
-    },
-    // Explicitly transform test files so Next.js instrumentation hooks
-    // cannot intercept them and strip the Vitest test context.
-    testTransformMode: {
-      web: [],
-    },
+    // DATABASE_URL guard moved to lib/services/receipt/__tests__/setup.ts
+    // (Vitest 5 evaluates vitest.config.ts env: at main-process startup before
+    // worker context exists; the IIFE caused a 'Cannot read config' crash).
+    // The setupFile sets DATABASE_URL and enforces the isolated-database guard.
+    // testTransformMode was removed in Vitest 4; test files are always transformed.
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html'],
@@ -78,7 +59,10 @@ export default defineConfig({
   // Enable automatic JSX runtime so TSX components can be imported in tests
   // without explicit `import React from 'react'` statements. This matches the
   // Next.js build config and does not affect existing .ts test files.
-  esbuild: {
-    jsx: 'automatic',
+  // Note: esbuild.jsx at root level was removed in Vite 6; moved to optimizeDeps.
+  optimizeDeps: {
+    esbuildOptions: {
+      jsx: 'automatic',
+    },
   },
 })
