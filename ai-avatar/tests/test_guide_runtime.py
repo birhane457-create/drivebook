@@ -53,10 +53,26 @@ class GuideRuntimeTests(unittest.TestCase):
     def test_explicit_category_overrides_new_inference(self):
         state = SessionState()
         state.explicit_facts.visitor_category = "driving_instructor"
-        result, updated = apply_completed_turn(payload("tradies", "START_TRADIES_TRIAL"), state)
+        turn = payload("tradies", "START_TRADIES_TRIAL")
+        turn["explicit_facts"] = {
+            "visitor_category": "unknown",
+            "business_type": "",
+            "objective": "",
+            "stated_constraints": [],
+        }
+        result, updated = apply_completed_turn(turn, state)
         self.assertEqual(result["visitor_category"], "driving_instructor")
         self.assertIsNone(result["action"])
         self.assertEqual(updated.explicit_facts.visitor_category, "driving_instructor")
+
+    def test_new_explicit_path_correction_updates_previous_explicit_category(self):
+        state = SessionState()
+        state.explicit_facts.visitor_category = "driving_instructor"
+        turn = payload("tradies", "START_TRADIES_TRIAL")
+        result, updated = apply_completed_turn(turn, state)
+        self.assertEqual(result["visitor_category"], "tradies")
+        self.assertEqual(updated.explicit_facts.visitor_category, "tradies")
+        self.assertIsNotNone(result["action"])
 
     def test_action_is_validated_against_category(self):
         state = SessionState()
