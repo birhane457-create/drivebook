@@ -84,6 +84,10 @@ class GuideRuntimeTests(unittest.TestCase):
         for action in ACTION_REGISTRY.values():
             self.assertTrue(action["url"].startswith("https://"))
             self.assertIn("drivebook", action["url"])
+        self.assertEqual(
+            ACTION_REGISTRY["FIND_INSTRUCTOR"]["url"],
+            "https://drivebook.com.au/instructors",
+        )
 
     def test_invalid_structured_turn_is_rejected_without_state_mutation(self):
         state = SessionState()
