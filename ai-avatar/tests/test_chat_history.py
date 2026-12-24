@@ -74,8 +74,14 @@ class ChatApiTests(unittest.TestCase):
         cls.api = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.api)
 
-        async def fake_model(messages):
-            return "This is a test reply."
+        async def fake_model(messages, state):
+            return ({
+                "reply": "This is a test reply.",
+                "action": None,
+                "visitor_category": "unknown",
+                "readiness": "unknown",
+                "next_behaviour": "answer",
+            }, state)
 
         cls.api.complete_with_model = fake_model
 
