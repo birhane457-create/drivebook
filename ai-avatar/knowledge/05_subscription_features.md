@@ -57,8 +57,7 @@ the relevant business capability, configuration and voice-line setup to be enabl
 - Each currently configured subscription tier supports one provider account.
 - Multi-provider management belongs to a future BUSINESS tier and must not be described as an
   available STUDIO or PREMIUM feature.
-- Complete removal of all DriveBook branding across the entire customer journey is a future
-  roadmap item. Do not promise full white-label functionality as currently available.
+- Complete removal of all DriveBook branding across the entire customer journey is a future roadmap item. Do not promise full white-label functionality as currently available.
 - Direct payments with 0% marketplace commission are marked as coming soon in the subscription
   documentation. Do not present them as available.
 - Custom slug and branding entitlements have differences between the tier comparison and detailed
