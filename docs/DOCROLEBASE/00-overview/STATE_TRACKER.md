@@ -10,7 +10,7 @@ artefact that supports the claim.
 
 ## Baseline
 
-- Canonical baseline: `main` @ `8ef156b8e` — verified TS 0 errors, build 549/549, Stage 6 regression suite 14/14, unit suite 598/0 (33 WLA-012 pending on suite-level DB setup), Database B 8/8 clean-bootstrap.
+- Canonical baseline: `main` @ `cec66f9c3` — Stage 6 merged, AI lifecycle-proof verification closed (DB-1..DB-5 PASS), 598/0 test baseline.
 - Deployed production commit: unknown (Vercel account blocked).
 
 ## Tracker
@@ -31,8 +31,11 @@ artefact that supports the claim.
 | AI receptionist schema reconstruction | Done — `feat/ai-receptionist-integration` @ `8338008fc` | Done (prisma validate PASS, prisma generate PASS, all 6 model delegates confirmed; Scenario B 13/13 PASS) | Pending review — do not deploy migrations | Integration workspace `e:\DOC\flowstate-wms\drivebook-ai-integration` |
 | Migration Scenario B verification | Done | Done — PostgreSQL 14.25; Stage 6 applied (62); lifecycle applied as sole pending (63); Stage 6 not re-applied | Closed | scripts/scenario-b-migration-test.ps1 |
 | AI implementation extraction (Priority 2) | Done — 32 files, 0 TSC errors | Done (phone safety policy, Vapi hardening, lifecycle proofs, OTP, wallet reconciliation) | Pending review | feat/ai-receptionist-integration @ 8338008fc |
-| AI lifecycle proof database verification (DB-1..DB-5) | Done — Prisma delegate adapter + fixture corrections | Done — PostgreSQL 14.25; DB-1 catalog PASS; DB-2 rollback PASS; DB-3 concurrent PASS; DB-4 expiry+index PASS; DB-5 exact retry PASS | Closed | C:\Users\DEBESAY\run-db2-db5.ps1; feat/ai-receptionist-integration @ 8338008fc |
+| AI lifecycle proof database verification (DB-1..DB-5) | Done — Prisma delegate adapter + fixture corrections | Done — PostgreSQL 14.25; DB-1 catalog PASS; DB-2 rollback PASS; DB-3 concurrent PASS; DB-4 expiry+index PASS; DB-5 exact retry PASS | **Closed** | feat/ai-receptionist-integration @ 8338008fc |
 | Vitest toolchain assessment | Done — root cause isolated | Done — Vitest 5.1.2 fixes IPC; Windows E: drive path bug blocks upgrade branch; C: NODE_PATH workaround confirmed | Pending upstream Windows fix | docs/VITEST_TOOLCHAIN_ASSESSMENT.md; fix/vitest-5-upgrade @ 086e79c31 |
+| Network-guard test setup | Existing failure (pre-existing) | 20/21 Gate N tests PASS; network-guard setup not loaded in C:-runner config | Open — does not invalidate never-issued-token results | booking-lifecycle-proof-routes.test.ts |
+| CRIT-1 Authorization concurrency | Design complete (docs/AUTHORIZATION_CONCURRENCY_PROTOCOL.md) | Not verified | Not started — required before phone mutations | docs/AUTHORIZATION_CONCURRENCY_PROTOCOL.md |
+| CRIT-2 Durable refund recovery | Design complete (docs/REFUND_INTENT_OUTBOX.md) | Not verified | Not started — required before production cancellation | docs/REFUND_INTENT_OUTBOX.md |
 | OTP challenge security port | Done — `lib/otp/challenges.ts`, `lib/otp/rate-limit.ts` | Extracted, 0 TSC errors | Pending tests | feat/ai-receptionist-integration |
 | Booking lifecycle-proof port | Done — `lib/booking/lifecycle-proofs.ts` + 2 files | Extracted, 0 TSC errors | Pending tests | feat/ai-receptionist-integration |
 | Wallet reconciliation port | Done — 7 wallet service files | Extracted, 0 TSC errors | Pending tests + wallet uniqueness migration approval | feat/ai-receptionist-integration |
