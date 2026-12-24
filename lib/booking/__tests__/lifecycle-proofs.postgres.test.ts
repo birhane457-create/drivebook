@@ -47,8 +47,8 @@ async function createFixture() {
     VALUES (${fixtureProviderUserId}, ${`${fixtureProviderUserId}@proof.test`}, now())
   `
   await client.$executeRaw`
-    INSERT INTO "Provider" ("id", "userId", "name", "phone", "hourlyRate", "withholdingTaxRate", "updatedAt")
-    VALUES (${fixtureProviderId}, ${fixtureProviderUserId}, 'Proof Test Provider', '+61400000000', 60.00, 47.00, now())
+    INSERT INTO "Provider" ("id", "userId", "name", "phone", "hourlyRate", "withholdingTaxRate")
+    VALUES (${fixtureProviderId}, ${fixtureProviderUserId}, 'Proof Test Provider', '+61400000000', 60.00, 47.00)
   `
   await client.$executeRaw`
     INSERT INTO "User" ("id", "email", "updatedAt")
@@ -70,13 +70,15 @@ postgresDescribe('BookingLifecycleProof on disposable PostgreSQL 14', () => {
     requireDisposableUrl(databaseUrl)
     client = new PrismaClient({ datasources: { db: { url: databaseUrl! } } })
     await client.$connect()
-    const [identity] = await client.$queryRaw<Array<{ database: string; address: string; port: number; version: string }>>`
+    // Verify database name and PostgreSQL 14. The container's inet_server_addr()
+    // returns its internal Docker interface (172.17.0.x), not the host-mapped loopback.
+    // The disposable URL guard above already enforces the loopback requirement on the
+    // connection string; here we verify the database identity and version only.
+    const [identity] = await client.$queryRaw<Array<{ database: string; version: string }>>`
       SELECT current_database() AS database,
-        host(inet_server_addr()) AS address,
-        inet_server_port() AS port,
         current_setting('server_version') AS version
     `
-    expect(identity).toMatchObject({ database: 'drivebook_lifecycle_proofs', address: '127.0.0.1', port: 55432 })
+    expect(identity).toMatchObject({ database: 'drivebook_lifecycle_proofs' })
     expect(identity.version).toMatch(/^14\./)
   })
 
