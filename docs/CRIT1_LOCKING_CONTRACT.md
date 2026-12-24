@@ -114,14 +114,13 @@ SELECT pg_advisory_xact_lock(hashtextextended('business-auth-' || $businessId, 4
 SELECT pg_advisory_xact_lock(hashtextextended('provider-auth-' || $providerId, 42))
 ```
 
-The seed `42` is an arbitrary, fixed DriveBook convention. It changes the hash output
-compared to seed `0` (the PostgreSQL default for `hashtext`), which reduces accidental
-overlap with any other code using `hashtext`-derived bigints for advisory locks. It does
-**not** create a separate PostgreSQL advisory-lock namespace — the two-argument integer
-form `pg_advisory_xact_lock(int4, int4)` creates a separate key space, but that form is
-not used here. Any code using the same `hashtextextended` derivation with seed `42` and
-the same input string would contend on the same lock. All DriveBook advisory lock
-acquisitions must use this exact derivation and seed to remain consistent with one another.
+The seed `42` is an arbitrary, fixed DriveBook convention for `hashtextextended`.
+It produces a different hash derivation from using seed `0` with `hashtextextended`,
+reducing accidental overlap with code using a different seed or hash derivation.
+It does **not** create a separate PostgreSQL advisory-lock namespace — any code
+using the same `hashtextextended` derivation, seed `42`, and input string will
+contend on the same lock. All DriveBook advisory-lock acquisitions must use this
+exact derivation and seed to remain consistent.
 
 **Collision caveat:** A collision between two distinct lock keys causes two unrelated
 transactions to serialize unnecessarily — a performance issue, not a correctness
@@ -152,10 +151,13 @@ import { Prisma } from '@prisma/client'
  * Never pass a synthetic biz_${x} string computed from session data as businessId.
  * Always read Provider.businessId from the transaction client.
  *
- * Seed 42 is a fixed DriveBook convention that changes the hash output vs seed 0.
- * It reduces accidental overlap with other hashtext-derived bigints but does NOT
- * create a separate PostgreSQL advisory-lock namespace. All DriveBook lock
- * acquisitions must use the same seed to remain consistent.
+ * Seed 42 is an arbitrary, fixed DriveBook convention for hashtextextended. It
+ * produces a different hash derivation from using seed 0 with hashtextextended,
+ * reducing accidental overlap with code using a different seed or hash derivation.
+ * It does not create a separate PostgreSQL advisory-lock namespace. Any code using
+ * the same hashtextextended derivation, seed 42, and input string will contend on
+ * the same lock. All DriveBook advisory-lock acquisitions must use this exact
+ * derivation and seed to remain consistent.
  *
  * Lock acquisition blocks until available; on lock_timeout it throws a
  * PostgreSQL error that aborts the transaction. No silent fallback to
