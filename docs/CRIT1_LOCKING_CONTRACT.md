@@ -1,236 +1,347 @@
-# CRIT-1 — Final Locking Contract
+# CRIT-1 — Final Locking Contract (revision 2)
 
-**Status:** Contract complete. Pending reviewer approval before implementation.
-**Supersedes:** `docs/AUTHORIZATION_CONCURRENCY_PROTOCOL.md` (design document)
-**Companion:** `docs/CRIT1_WRITER_INVENTORY.md` (writer inventory)
-
----
-
-## Resolved design issues
-
-### Issue 1 — Canonical lock identity
-
-**Problem identified:** Two businessId conventions coexist in the codebase:
-- `Provider.businessId` — the actual FK field (nullable `String?`)
-- `biz_${providerId}` — a synthetic convention used by `business/capabilities` and
-  `business/ai-config` routes, derived from `session.user.providerId`
-
-Both conventions appear in existing code. The lock key scheme must use a single
-canonical source. Using the synthetic convention risks locking a different "business"
-than the one identified by the actual FK.
-
-**Decision:** Lock keys are always derived from `Provider.businessId` (the DB field),
-read inside the transaction client before the lock is acquired. If `Provider.businessId`
-is null, only the provider lock is acquired. The synthetic `biz_${providerId}` convention
-is NOT used as a lock key.
-
-**How each writer obtains businessId inside the transaction:**
-
-| Writer | Source |
-|---|---|
-| Lifecycle mutation routes | `tx.provider.findUnique({ select: { businessId } })` on `booking.providerId` |
-| Admin routes (approve/reject/subscription/compliance) | `tx.provider.findUnique({ select: { businessId } })` on the `providerId` from the request |
-| `check-trial-expiry` | `provider.businessId` from `lockProvider(tx, trial.providerId)` — `SELECT *` returns all columns including `businessId` |
-| Stripe webhook | `provider.businessId` from `lockProvider(tx, undefined, stripeCustomerId)` — same `SELECT *` |
-| `business/ai-config` and `business/capabilities` | `tx.provider.findUnique({ select: { businessId } })` on `session.user.providerId` (requires transaction wrapping — see Issue 3) |
+**Status:** Revised per reviewer findings. Pending re-approval before implementation.
+**Supersedes:** revision 1 of this document
+**Companion documents:** `docs/CRIT1_WRITER_INVENTORY.md`, `docs/CRIT1_AUTHORIZATION_CONCURRENCY_WORKSTREAM.md`
 
 ---
 
-### Issue 2 — Lock acquisition order vs existing FOR UPDATE
+## Business identity reconciliation
 
-**Problem identified:** `check-trial-expiry` and the Stripe webhook both call
-`lockProvider()` (which issues `SELECT ... FOR UPDATE`) as the **first** operation
-inside their `prisma.$transaction`. If the advisory lock is added after the FOR UPDATE,
-and lifecycle mutations acquire advisory lock before FOR UPDATE, the two orderings
-conflict and produce deadlock potential.
+**Finding resolved:** The `biz_${providerId}` convention is not synthetic. It is the
+actual `Business.id` value assigned at registration:
 
-**Required order (every participant must follow):**
-1. Advisory lock (business first, then provider)
-2. FOR UPDATE row lock (via `lockProvider` / `lockProviderAndSubscription`)
-3. Authorization re-read
-4. Mutation
-
-**Impact on existing writers:**
-- `check-trial-expiry` and Stripe webhook must be restructured to acquire the advisory
-  lock **before** calling `lockProvider` / `lockProviderAndSubscription`
-- The advisory lock requires `businessId`, which currently comes from `lockProvider`'s
-  return value. The fix: read `businessId` with a plain `SELECT` (no FOR UPDATE) before
-  acquiring the advisory lock, then call `lockProvider` after.
-
-**Restructured `check-trial-expiry` protocol:**
-```
-prisma.$transaction(async (tx) => {
-  // 1. Read businessId (plain SELECT, no FOR UPDATE)
-  const provider = await tx.provider.findUnique({
-    where: { id: trial.providerId },
-    select: { businessId: true },
-  })
-  // 2. Advisory locks (business first)
-  await acquireAuthLock(tx, { businessId: provider?.businessId, providerId: trial.providerId })
-  // 3. FOR UPDATE (existing lockProvider call)
-  const lockedProvider = await lockProvider(tx, trial.providerId)
-  // 4. CAS + mutation (unchanged)
-})
-```
-
-**Stripe webhook protocol:** same pattern — read `businessId` from Provider before
-calling `lockProviderAndSubscription`.
-
-**Safety of the plain-SELECT step:** The plain SELECT reads `businessId` before the
-advisory lock. If `businessId` changes between this read and the advisory lock, the
-lock will be on the wrong key. `Provider.businessId` is an immutable FK set at
-registration and never changed after that — this is confirmed by source inspection
-(no route writes `Provider.businessId` after provider creation). The plain SELECT is safe.
-
----
-
-### Issue 3 — Transaction wrapping of unverified routes
-
-**Problem identified:** Two routes write authorization fields outside a Prisma
-transaction:
-
-**`app/api/business/capabilities/route.ts` (PUT):**
-Current code uses `prisma.businessCapabilities.upsert(...)` directly with no
-`prisma.$transaction`. Must be wrapped.
-
-**`app/api/business/ai-config/route.ts` (PUT):**
-Current code uses `prisma.businessCapabilities.upsert(...)` and
-`prisma.businessAIConfig.upsert(...)` directly with no `prisma.$transaction`.
-Both writes must be inside a single transaction.
-
-**Required fix for each route:**
 ```typescript
-await prisma.$transaction(async (tx) => {
-  const provider = await tx.provider.findUnique({
-    where: { id: session.user.providerId },
-    select: { businessId: true },
-  })
-  await acquireAuthLock(tx, { businessId: provider?.businessId })
-  // existing upsert call(s), using tx instead of prisma
-})
+// lib/registration/perform-registration.ts line 215
+const businessId = `biz_${provider.id}`
+await createBusinessFromTemplate(prisma, businessId, provider.id, templateConfig)
 ```
+
+`createBusinessFromTemplate` (lib/presets/loader.ts):
+1. Creates `Business` with `id: businessId` = `biz_${provider.id}`
+2. Creates `BusinessCapabilities`, `BusinessAIConfig` with `businessId` FK pointing to that id
+3. Sets `Provider.businessId = biz_${provider.id}` via raw SQL (WLA-012)
+
+**Conclusion:** `Provider.businessId` = `biz_${provider.id}` = `Business.id`.
+The routes using `biz_${session.user.providerId}` to look up `BusinessCapabilities` and
+`BusinessAIConfig` are operating on the exact same records read by
+`authorizeFinalReceptionistProvider`. Locking `Provider.businessId` protects the same
+authorization records.
 
 ---
 
-## Complete lock acquisition protocol
+## Null businessId — corrected behaviour
 
-### `lib/db/advisory-lock.ts`
+**Finding resolved:** `Provider.businessId` is null only on providers that:
+- Were created before the WLA-012 migration (pre-baseline legacy records), or
+- Had `createBusinessFromTemplate` fail silently during registration
+
+Such providers have no `Business`, `BusinessCapabilities`, or `BusinessAIConfig` record.
+`authorizeFinalReceptionistProvider` will reject them at the `business.isActive` check
+before any mutation is attempted.
+
+**Revised contract — fail closed on null businessId:**
+
+The lock helper now validates its inputs. The calling code for lifecycle mutations and
+provider-scoped writers must verify `Provider.businessId` is non-null before calling
+`acquireAuthLock`. If it is null:
+- Lifecycle mutations: abort with 403 (authorization will fail anyway; this avoids the
+  race entirely)
+- Provider-scoped admin writers: proceed with provider-only lock (acceptable because
+  no business-level authorization records exist to protect)
+- Business-scoped writers: **abort with an explicit error** — a business-scoped write
+  cannot proceed if the provider has no canonical businessId, because there is no
+  authorized business record to write to
+
+**Revised null handling summary:**
+
+| Writer type | businessId null action |
+|---|---|
+| Lifecycle mutation | Abort transaction with 403 before acquiring any lock |
+| Provider-scoped admin (approve/reject/suspend/subscription) | Acquire provider lock only; no business lock |
+| Business-scoped admin (ai-receptionist, ai-config, capabilities) | Abort with explicit error — cannot write to a business record for a provider with no businessId |
+| check-trial-expiry | Acquire provider lock only (the subscription expiry still applies; no business records exist) |
+| Stripe webhook | Acquire provider lock only |
+
+---
+
+## Writer count reconciliation
+
+**Finding resolved:** The previous acquisition table contained 12 rows because
+`admin/instructors/[id]/ai-receptionist` was listed separately from the inventory's
+business-scoped classification, and lifecycle mutations were counted as one writer
+(cancel + reschedule share the same protocol).
+
+**Corrected count: 11 distinct writers**
+
+| # | Writer | Lock scope |
+|---|---|---|
+| 1 | Lifecycle mutations (cancel + reschedule — 2 routes, same protocol) | Business + provider |
+| 2 | `admin/documents/compliance` | Business + provider |
+| 3 | `admin/documents/instructor/[id]/approve` | Business + provider |
+| 4 | `admin/documents/instructor/[id]/reject` | Business + provider |
+| 5 | `admin/instructors/[id]/approve` | Business + provider |
+| 6 | `admin/instructors/[id]/reject` | Business + provider |
+| 7 | `admin/instructors/[id]/subscription` | Business + provider |
+| 8 | `admin/instructors/[id]/ai-receptionist` (POST/PATCH) | Business only |
+| 9 | `business/ai-config` (PUT) | Business only |
+| 10 | `business/capabilities` (PUT) | Business only |
+| 11 | `cron/check-trial-expiry` | Business + provider (or provider-only if businessId null) |
+| 12 | Stripe webhook subscription events (5 write sites, same protocol) | Business + provider (or provider-only if businessId null) |
+
+Note: Items 11 and 12 bring the total to 12 distinct writer processes. The count of
+"11" in the inventory referred to 11 distinct code locations; the lifecycle mutations
+(item 1) cover 2 routes sharing one protocol. If counting code locations: 12. If
+counting logical participants: 12. This document uses 12 going forward.
+
+---
+
+## Lock key derivation — strengthened
+
+**Finding resolved:** `hashtext` is 32-bit internally, extended to 64-bit by PostgreSQL
+advisory lock plumbing. The birthday-paradox collision probability (~N²/2³²) is higher
+than stated. For 100 providers this is ~0.00023%, not negligible at high scale.
+
+**Revised key derivation:** Use `hashtextextended(text, int8)` with a fixed seed to
+produce a true 64-bit hash, reducing collision probability to ~N²/2⁶⁴ — negligible
+at any realistic DriveBook scale.
+
+```sql
+-- Business lock key
+SELECT pg_advisory_xact_lock(hashtextextended('business-auth-' || $businessId, 42))
+
+-- Provider lock key
+SELECT pg_advisory_xact_lock(hashtextextended('provider-auth-' || $providerId, 42))
+```
+
+The seed `42` is arbitrary and fixed. It differentiates DriveBook advisory locks from
+any other pg_advisory_xact_lock usage in the same database.
+
+**Collision caveat:** A collision between two distinct lock keys causes two unrelated
+transactions to serialize unnecessarily — a performance issue, not a correctness
+failure. It does not cause unlocked writes. Detectable via unexplained lock contention
+in production monitoring.
+
+---
+
+## `lib/db/advisory-lock.ts` — full revised specification
 
 ```typescript
 import { Prisma } from '@prisma/client'
 
 /**
  * Acquire exclusive transaction-scoped PostgreSQL advisory locks for
- * authorization state changes. Must be called inside prisma.$transaction.
+ * authorization state changes.
+ *
+ * MUST be called inside prisma.$transaction.
  * Released automatically on commit or rollback.
+ * MUST be called before any FOR UPDATE row locks in the same transaction.
+ * MUST NOT be called with both keys absent.
  *
- * Lock key derivation:
- *   business-auth-{businessId}  hashtext('business-auth-' || businessId)
- *   provider-auth-{providerId}  hashtext('provider-auth-' || providerId)
+ * Lock key derivation (64-bit, seed 42):
+ *   hashtextextended('business-auth-' || businessId, 42)
+ *   hashtextextended('provider-auth-' || providerId, 42)
  *
- * Both businessId and providerId must come from Provider.businessId (the DB
- * field), not from synthetic biz_${providerId} conventions.
+ * businessId must be Provider.businessId (the DB field = Business.id = biz_${providerId}).
+ * Never pass a synthetic biz_${x} string computed from session data as businessId.
+ * Always read Provider.businessId from the transaction client.
  *
- * Always acquire business lock before provider lock to prevent deadlock.
- * Always acquire advisory locks before any FOR UPDATE row locks.
+ * Lock acquisition blocks until available; on lock_timeout it throws a
+ * PostgreSQL error that aborts the transaction. No silent fallback to
+ * an unlocked write exists.
  */
 export async function acquireAuthLock(
   tx: Prisma.TransactionClient,
   keys: { businessId?: string | null; providerId?: string },
 ): Promise<void> {
-  if (keys.businessId) {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${'business-auth-' + keys.businessId}))`
+  if (!keys.businessId && !keys.providerId) {
+    throw new Error(
+      'acquireAuthLock: at least one of businessId or providerId must be provided'
+    )
   }
+  // Business lock first (consistent global order prevents deadlock)
+  if (keys.businessId) {
+    if (!keys.businessId.trim()) {
+      throw new Error('acquireAuthLock: businessId must not be empty')
+    }
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'business-auth-' + keys.businessId}, 42))`
+  }
+  // Provider lock second
   if (keys.providerId) {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${'provider-auth-' + keys.providerId}))`
+    if (!keys.providerId.trim()) {
+      throw new Error('acquireAuthLock: providerId must not be empty')
+    }
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'provider-auth-' + keys.providerId}, 42))`
   }
 }
 ```
 
-### Lifecycle mutation (cancel / reschedule) — updated protocol
+---
+
+## Webhook clarification
+
+**Finding resolved:** The five Stripe webhook write sites are distinct execution paths
+within a single route handler (`app/api/stripe/webhook/route.ts`). Each path is
+triggered by a different Stripe event type (`checkout.session.completed`,
+`customer.subscription.updated`, `customer.subscription.deleted`, etc.). Each path
+creates its own `prisma.$transaction`.
+
+The advisory lock is acquired once per transaction — not once per route invocation. A
+single webhook delivery creates one transaction; the lock is acquired at the start of
+that transaction before any `lockProvider` or `lockProviderAndSubscription` call.
+
+There are 5 write sites = 5 transaction boundaries = 5 places where the lock acquisition
+must be added. Each is independently correct.
+
+---
+
+## Advisory lock acquisition order — complete protocol
+
+### Step ordering for all participants
 
 ```
-prisma.$transaction({ isolationLevel: 'Serializable' }, async (tx) => {
-  1. tx.booking.findUnique({ select: { providerId } })
-  2. tx.provider.findUnique({ select: { businessId } })
-  3. acquireAuthLock(tx, { businessId, providerId })   // advisory locks
-  4. authorizeFinalReceptionistProvider(req, booking, action, tx)
-  5. consumeCustomerBookingLifecycleProof(proof, tx)
-  6. booking CAS updateMany
+1. Plain SELECT provider.businessId (no FOR UPDATE)
+   -> tx.provider.findUnique({ select: { businessId: true } })
+   -> Abort if provider not found (see null-businessId policy above)
+
+2. acquireAuthLock(tx, { businessId, providerId })
+   -> business lock (hashtextextended) if businessId non-null
+   -> provider lock (hashtextextended) if providerId provided
+
+3. FOR UPDATE row lock (where applicable)
+   -> lockProvider(tx, providerId) or lockProviderAndSubscription(tx, ...)
+   -> Only for check-trial-expiry and Stripe webhook
+
+4. Authorization re-read (lifecycle mutations only)
+   -> authorizeFinalReceptionistProvider(req, booking, action, tx)
+
+5. Mutation
+   -> write authorization fields / consume proof + booking CAS
+```
+
+**Transaction wrapping for unverified routes:**
+
+`business/capabilities` PUT and `business/ai-config` PUT currently write outside any
+`prisma.$transaction`. Both require wrapping. The wrapped protocol for each:
+
+```typescript
+// business/capabilities PUT
+await prisma.$transaction(async (tx) => {
+  const provider = await tx.provider.findUnique({
+    where: { id: session.user.providerId },
+    select: { businessId: true },
+  })
+  if (!provider) return NextResponse.json({ error: 'Provider not found' }, { status: 404 })
+  if (!provider.businessId) {
+    return NextResponse.json({ error: 'Provider has no canonical business identity' }, { status: 409 })
+  }
+  await acquireAuthLock(tx, { businessId: provider.businessId })
+  await (tx as any).businessCapabilities.upsert(...)  // existing write, now inside tx
 })
-```
 
-### Provider-scoped writer protocol (all 7 admin routes + cron + webhook)
-
-```
-prisma.$transaction(async (tx) => {
-  1. tx.provider.findUnique({ select: { businessId } })  // plain SELECT
-  2. acquireAuthLock(tx, { businessId, providerId })     // advisory locks
-  3. lockProvider(tx, providerId)                        // FOR UPDATE (if applicable)
-  4. write authorization fields
-})
-```
-
-### Business-scoped writer protocol (3 routes, requires transaction wrapping)
-
-```
-prisma.$transaction(async (tx) => {
-  1. tx.provider.findUnique({ select: { businessId } })  // plain SELECT
-  2. acquireAuthLock(tx, { businessId })                 // business lock only
-  3. write BusinessCapabilities / BusinessAIConfig
+// business/ai-config PUT (same pattern, two upserts)
+await prisma.$transaction(async (tx) => {
+  const provider = await tx.provider.findUnique({
+    where: { id: session.user.providerId },
+    select: { businessId: true },
+  })
+  if (!provider) return NextResponse.json({ error: 'Provider not found' }, { status: 404 })
+  if (!provider.businessId) {
+    return NextResponse.json({ error: 'Provider has no canonical business identity' }, { status: 409 })
+  }
+  await acquireAuthLock(tx, { businessId: provider.businessId })
+  await (tx as any).businessCapabilities.upsert(...)
+  await (tx as any).businessAIConfig.upsert(...)
 })
 ```
 
 ---
 
-## hashtext collision note
+## `Provider.businessId` immutability — scope and classification
 
-`hashtext(text)` can produce identical bigints for different strings. The collision
-probability for any two distinct lock keys under typical DriveBook usage (dozens of
-providers, one business) is negligible. The key scheme is documented here so collisions
-are detectable if lock contention anomalies are observed in production.
+`Provider.businessId` is set once at registration by `createBusinessFromTemplate` and
+is not written by any application route thereafter (confirmed by source inspection of
+all files in `app/api/` and `lib/`).
+
+This is a **source-level finding, not a database-enforced invariant**. No PostgreSQL
+CHECK constraint, trigger, or immutability rule prevents a direct SQL `UPDATE` from
+changing the value. The residual risk of an external direct-database write changing
+`Provider.businessId` between the plain SELECT (step 1) and the advisory lock
+acquisition (step 2) is classified as an **accepted operational limitation**, consistent
+with the inventory's scope boundary. It is not a database guarantee.
 
 ---
 
-## Webhook latency
+## Concurrency test requirements — expanded
 
-Advisory locks are held only for the duration of the database transaction, which
-excludes Stripe API calls (per the existing "all Stripe I/O MUST occur BEFORE entering
-database transaction" invariant in `subscription-lifecycle.ts`). A webhook handler
-waiting for the advisory lock therefore waits only for the booking transaction to
-commit — typically milliseconds. Stripe's webhook retry policy (retries over 72 hours)
-makes brief delays acceptable.
+The following tests are required before the PR is ready to merge:
+
+**T1 — Lock serialization (lifecycle vs provider-scoped writer):**
+- Thread A: lifecycle cancellation transaction acquires advisory lock on provider P,
+  then sleeps 200ms inside the transaction before committing
+- Thread B: `admin/instructors/[id]/subscription` transaction on the same provider P
+  attempts to acquire the advisory lock
+- Assert: Thread B is blocked until Thread A commits
+- Assert: Final database state matches the expected outcome for the last-committed
+  transaction (not an interleaved state)
+
+**T2 — Lock serialization (lifecycle vs business-scoped writer):**
+- Thread A: lifecycle cancellation on a provider belonging to business B acquires
+  business advisory lock, sleeps 200ms
+- Thread B: `business/ai-config` PUT on the same business B acquires business advisory lock
+- Assert: Thread B is blocked until Thread A commits
+- Assert: `BusinessAIConfig.allowedActions` reflects the expected value
+
+**T3 — Deadlock: two lifecycle mutations on different providers in the same business:**
+- Thread A: lifecycle cancellation on provider P1 (business B)
+- Thread B: lifecycle cancellation on provider P2 (same business B)
+- Both acquire business lock B first, then their respective provider locks
+- Assert: neither transaction deadlocks; both complete
+- Assert: final booking states are independent and correct
+
+**T4 — Lock acquisition failure causes transaction rollback:**
+- Use `SET lock_timeout = '100ms'` for session, then hold the advisory lock
+  from another session
+- Assert: lock acquisition raises an exception
+- Assert: the calling transaction is aborted
+- Assert: no partial write (booking CAS or authorization write) was committed
+
+**T5 — Null businessId causes explicit rejection:**
+- Create a provider with `businessId = null`
+- Attempt lifecycle cancellation via the AI receptionist
+- Assert: returns 403 before any mutation
+- Assert: `BookingLifecycleProof.consumedAt` remains null (transaction aborted before consumption)
+
+**T6 — Null businessId for business-scoped writer causes explicit rejection:**
+- Create a provider with `businessId = null`
+- Attempt `business/capabilities` PUT for that provider
+- Assert: returns 409 with the documented error message
+- Assert: `BusinessCapabilities` record is not created or modified
 
 ---
 
 ## Complete acceptance criteria
 
-A PR implementing CRIT-1 is not ready to merge until all of the following are met:
+A PR implementing CRIT-1 is not ready to merge until all of the following pass:
 
-1. `lib/db/advisory-lock.ts` exists and uses `$queryRaw`, matching the contract above.
-2. Both lifecycle mutation routes acquire advisory locks before `authorizeFinalReceptionistProvider`.
-3. All 7 provider-scoped admin writers acquire advisory locks before writing.
-4. `check-trial-expiry` acquires advisory locks before calling `lockProvider`.
-5. Stripe webhook acquires advisory locks before calling `lockProviderAndSubscription`
-   at all 5 write sites.
-6. `business/ai-config` and `business/capabilities` PUT handlers wrapped in
-   `prisma.$transaction` with advisory lock acquisition.
-7. All participants use `Provider.businessId` (not `biz_${providerId}`) as the
-   lock key source.
-8. Lock acquisition order is advisory-lock-first, FOR-UPDATE-second at every
-   participating transaction.
+1. `lib/db/advisory-lock.ts` matches the revised specification exactly (hashtextextended, seed 42, input validation, no silent fallback).
+2. Both lifecycle mutation routes read `provider.businessId` inside the transaction and abort with 403 if null.
+3. Both lifecycle mutation routes acquire advisory locks before `authorizeFinalReceptionistProvider`.
+4. All 7 admin provider-scoped routes acquire advisory locks before writing (business first if non-null, then provider).
+5. `check-trial-expiry` acquires advisory locks before `lockProvider`, using `provider.businessId` from the plain SELECT.
+6. Stripe webhook acquires advisory locks before `lockProviderAndSubscription` at all 5 write sites.
+7. `business/ai-config` and `business/capabilities` PUT handlers wrapped in `prisma.$transaction` with explicit null-businessId rejection and advisory lock acquisition before all writes.
+8. All 12 participants use `Provider.businessId` read from `tx.provider.findUnique` as the lock key source.
 9. TypeScript: 0 errors.
-10. Concurrent test: a lifecycle mutation holding the advisory lock prevents
-    a provider-scoped authorization change from committing until the mutation
-    completes (and vice versa).
-11. Deadlock test: two mutations acquiring business + provider locks in the declared
-    order do not deadlock.
+10. T1 through T6 test scenarios pass with database-state assertions.
+11. Lock keys use `hashtextextended` with seed 42.
 
 ---
 
 ## What this does NOT protect
 
 - Authorization changes that commit before the lifecycle mutation starts.
-- Direct database writes outside application code (manual ops, Prisma Studio).
-- Background jobs not enrolled in the protocol (confirmed none exist in the application
-  code layer per the writer inventory).
+- Direct database writes outside application code (manual ops, Prisma Studio, raw SQL).
+  `Provider.businessId` immutability is a source-level finding; there is no DB constraint.
+- Advisory lock key collisions (probability ~N²/2⁶⁴ with hashtextextended; documented
+  as a performance anomaly, not a correctness failure).
