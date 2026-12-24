@@ -167,24 +167,40 @@ export async function acquireAuthLock(
   tx: Prisma.TransactionClient,
   keys: { businessId?: string | null; providerId?: string },
 ): Promise<void> {
-  if (!keys.businessId && !keys.providerId) {
+  // Validate every supplied identifier before acquiring either lock.
+  // null/undefined: permitted (skips that lock level as per null-businessId policy).
+  // Explicitly supplied empty or whitespace-only string: always rejected, even if
+  // the other identifier is valid — a supplied-but-empty key indicates a caller
+  // bug that must not silently skip a lock level.
+  if (keys.businessId !== undefined && keys.businessId !== null) {
+    if (!keys.businessId.trim()) {
+      throw new Error(
+        'acquireAuthLock: businessId was supplied but is empty or whitespace-only'
+      )
+    }
+  }
+  if (keys.providerId !== undefined) {
+    if (!keys.providerId.trim()) {
+      throw new Error(
+        'acquireAuthLock: providerId was supplied but is empty or whitespace-only'
+      )
+    }
+  }
+  // Reject calls where both keys are absent (null/undefined counts as absent).
+  const effectiveBusiness = keys.businessId ?? null
+  const effectiveProvider = keys.providerId ?? null
+  if (!effectiveBusiness && !effectiveProvider) {
     throw new Error(
-      'acquireAuthLock: at least one of businessId or providerId must be provided'
+      'acquireAuthLock: at least one of businessId or providerId must be a non-empty string'
     )
   }
-  // Business lock first (consistent global order prevents deadlock)
-  if (keys.businessId) {
-    if (!keys.businessId.trim()) {
-      throw new Error('acquireAuthLock: businessId must not be empty')
-    }
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'business-auth-' + keys.businessId}, 42))`
+  // Business lock first (consistent global order prevents deadlock).
+  if (effectiveBusiness) {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'business-auth-' + effectiveBusiness}, 42))`
   }
-  // Provider lock second
-  if (keys.providerId) {
-    if (!keys.providerId.trim()) {
-      throw new Error('acquireAuthLock: providerId must not be empty')
-    }
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'provider-auth-' + keys.providerId}, 42))`
+  // Provider lock second.
+  if (effectiveProvider) {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'provider-auth-' + effectiveProvider}, 42))`
   }
 }
 ```
@@ -313,11 +329,16 @@ The following tests are required before the PR is ready to merge:
 - Assert: final booking states are independent and correct
 
 **T4 — Lock acquisition failure causes transaction rollback:**
-- Use `SET lock_timeout = '100ms'` for session, then hold the advisory lock
-  from another session
-- Assert: lock acquisition raises an exception
-- Assert: the calling transaction is aborted
-- Assert: no partial write (booking CAS or authorization write) was committed
+- Inside the test transaction, execute `SET LOCAL lock_timeout = '100ms'` via
+  `tx.$executeRaw` to apply the timeout only to that connection's current transaction
+  (not session-wide, avoiding interference with Prisma's connection pool)
+- Hold the same advisory lock from a separate database connection before the test
+  transaction attempts to acquire it
+- Assert: lock acquisition raises a PostgreSQL `55P03 lock_not_available` exception
+  (surfaced as a Prisma error) within the timeout window
+- Assert: the calling transaction is fully rolled back — verified by confirming no
+  booking CAS write, no `BookingLifecycleProof.consumedAt` update, and no
+  authorization field change persisted to the database
 
 **T5 — Null businessId causes explicit rejection:**
 - Create a provider with `businessId = null`
@@ -337,17 +358,24 @@ The following tests are required before the PR is ready to merge:
 
 A PR implementing CRIT-1 is not ready to merge until all of the following pass:
 
-1. `lib/db/advisory-lock.ts` matches the revised specification exactly (hashtextextended, seed 42, input validation, no silent fallback).
+1. `lib/db/advisory-lock.ts` matches the revised specification exactly: `hashtextextended` with seed 42; supplied empty/whitespace-only identifiers rejected before either lock is acquired regardless of whether the other identifier is valid; null/undefined permitted per policy; both absent rejected.
 2. Both lifecycle mutation routes read `provider.businessId` inside the transaction and abort with 403 if null.
 3. Both lifecycle mutation routes acquire advisory locks before `authorizeFinalReceptionistProvider`.
-4. All 7 admin provider-scoped routes acquire advisory locks before writing (business first if non-null, then provider).
-5. `check-trial-expiry` acquires advisory locks before `lockProvider`, using `provider.businessId` from the plain SELECT.
-6. Stripe webhook acquires advisory locks before `lockProviderAndSubscription` at all 5 write sites.
-7. `business/ai-config` and `business/capabilities` PUT handlers wrapped in `prisma.$transaction` with explicit null-businessId rejection and advisory lock acquisition before all writes.
-8. All 12 participants use `Provider.businessId` read from `tx.provider.findUnique` as the lock key source.
-9. TypeScript: 0 errors.
-10. T1 through T6 test scenarios pass with database-state assertions.
-11. Lock keys use `hashtextextended` with seed 42.
+4. The following six admin **provider-scoped** routes (entries #2–#7 in the writer table) acquire both business and provider advisory locks before writing:
+   - `admin/documents/compliance`
+   - `admin/documents/instructor/[id]/approve`
+   - `admin/documents/instructor/[id]/reject`
+   - `admin/instructors/[id]/approve`
+   - `admin/instructors/[id]/reject`
+   - `admin/instructors/[id]/subscription`
+5. `admin/instructors/[id]/ai-receptionist` (entry #8) is **business-scoped** — it writes only `BusinessCapabilities.aiReceptionist` and `BusinessAIConfig.allowedActions`, which are records belonging to the business, not the provider directly. It acquires **the business lock only** (no provider lock). This route is excluded from the six provider-scoped admin routes above.
+6. `check-trial-expiry` acquires advisory locks before `lockProvider`, using `provider.businessId` from the plain SELECT.
+7. Stripe webhook acquires advisory locks before `lockProviderAndSubscription` at all 5 write sites.
+8. `business/ai-config` and `business/capabilities` PUT handlers wrapped in `prisma.$transaction` with explicit null-businessId rejection and advisory lock acquisition before all writes.
+9. All 12 participants use `Provider.businessId` read from `tx.provider.findUnique` as the lock key source.
+10. TypeScript: 0 errors.
+11. T1 through T6 test scenarios pass with database-state assertions. T4 uses `SET LOCAL lock_timeout` inside the transaction client.
+12. Lock keys use `hashtextextended` with seed 42.
 
 ---
 
