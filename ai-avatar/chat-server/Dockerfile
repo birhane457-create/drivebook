@@ -4,8 +4,8 @@ WORKDIR /app
 COPY chat-server/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY chat-server/app.py chat-server/chat_store.py ./
-COPY agent/guide_core.py agent/quality_store.py ./
+COPY chat-server/app.py chat-server/chat_store.py chat-server/chat_app_helpers.py ./
+COPY agent/guide_core.py agent/guide_runtime.py agent/quality_store.py ./
 COPY knowledge/ /knowledge/
 
 ENV KNOWLEDGE_DIR=/knowledge
