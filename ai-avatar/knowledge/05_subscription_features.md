@@ -47,8 +47,7 @@ subscribing does not automatically connect or activate a domain.
 ## PREMIUM
 
 Adds enhanced business branding, business-name presentation across supported surfaces, advanced
-reporting, priority phone support and API access. The configured plan also lists the AI receptionist
-as a Premium feature.
+reporting, priority phone support and API access. The configured plan lists the AI receptionist as a Premium feature.
 
 The AI receptionist is not automatically live merely because a provider subscribes. It requires
 the relevant business capability, configuration and voice-line setup to be enabled and operational.
