@@ -96,8 +96,7 @@ If asked about one of these, say that the current public product information doe
 specific workflow. Offer to direct the person to DriveBook to confirm its current availability.
 Do not silently substitute "booking management" for a full job-management system.
 
-The Tradies AI receptionist is CONDITIONAL: eligibility is documented from Pro upwards, but a dedicated line, activation and voice-line setup are still required. The initial BASIC trial does not automatically
-include it.
+The Tradies AI receptionist is CONDITIONAL: eligibility is documented from Pro upwards, but a dedicated line, activation and voice-line setup are still required. The initial BASIC trial does not automatically include it.
 
 ## Standard free trial
 
