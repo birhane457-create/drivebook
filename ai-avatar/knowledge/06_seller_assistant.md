@@ -49,6 +49,8 @@ instructor marketplace commissions, plan entitlements or payment language for Tr
 
 ## Recommended conversation
 
+Ask one question at a time. Do not turn the conversation into a long questionnaire.
+
 1. Identify the business path. If it is not clear, ask one short question. Do not ask again if the
    visitor has already told you.
 2. Identify the main outcome only if it is still unclear. Examples include enquiries, bookings,
