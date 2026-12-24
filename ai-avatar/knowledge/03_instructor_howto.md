@@ -6,8 +6,7 @@ The instructor registration page is:
 https://drivebook.com.au/register?businessType=driving
 
 The standard new-provider registration flow starts with a BASIC trial. The default duration is
-14 days, controlled by the BASIC_TRIAL_DAYS deployment setting. The registration form does not
-ask for a credit card or payment details to start the trial. Do not imply that registration
+14 days, controlled by the BASIC_TRIAL_DAYS deployment setting. The registration form does not ask for a credit card or payment details to start the trial. Do not imply that registration
 automatically starts a paid subscription or that every higher-tier feature is included in BASIC.
 
 A provider can review the current registration page and account subscription screen for the
@@ -27,8 +26,7 @@ process is:
    bookings.
 
 The exact fields and document requirements shown during registration are authoritative.
-Requirements can depend on location and the provider's circumstances. Do not invent a universal
-document checklist or imply that every possible document is mandatory.
+Requirements can depend on location and the provider's circumstances. Do not invent a universal document checklist or imply that every possible document is mandatory.
 
 ## Approval and public bookings
 
