@@ -151,3 +151,47 @@ This repository does not deploy itself or provision TLS, managed LiveKit, DNS, i
 - External actions are static website links; verify their destinations before public launch.
 
 Do not describe this experiment as an autonomous onboarding assistant or AI receptionist. Those are separate capabilities and integrations.
+
+
+## Text chat and saved history
+
+Text chat is the default interaction; voice remains available as a separate mode. Both use the shared instructions and approved knowledge loaded by `agent/guide_core.py`. The text API calls the configured OpenAI chat model directly and does not create a LiveKit room, request microphone permission, or invoke speech recognition or synthesis.
+
+The `chat-server` service runs on the internal Docker network. Nginx proxies same-origin `/api/chat/` requests to it. The browser receives only the API responses; the OpenAI key and any saved-history token remain server-side.
+
+### Visitor history and consent
+
+Saved text history is off by default. A visitor must select the save-history option. The server then issues a cryptographically random HttpOnly cookie scoped to `/api/chat`; SQLite stores only its SHA-256 hash. Requests are same-origin checked. Saved chat is stored in `drivebook-ai-chat.sqlite3`, in the separate `drivebook-ai-chat-history` volume, for up to `CHAT_HISTORY_RETENTION_DAYS` days (30 by default). A visitor can delete it, and an hourly cleanup task removes expired records.
+
+Without save-history consent, text context is held only in the page and sent with each message; it is not saved by the server and is lost on refresh. The history database is separate from the quality database. If quality logging is enabled, a second, separately consented checkbox allows a redacted copy to enter the quality-review store. Deleting saved history does not delete a separately consented quality copy, which follows its own retention policy. Do not use shared browser profiles for saved conversations or enter sensitive information.
+
+The text quality-review session can be ended with the Finish quality review action. If the browser is closed first, the existing quality scheduler's stale-session recovery can close the session. Quality proposals remain drafts and require human review.
+
+### API routes
+
+- `GET /api/chat/config`: greeting, history retention and quality-review availability.
+- `GET /api/chat/session`: restores the current browser's saved conversation.
+- `POST /api/chat/session`: creates saved history after explicit consent.
+- `POST /api/chat/messages`: generates a text reply; unsaved mode sends in-memory history from the browser.
+- `POST /api/chat/session/finish`: closes quality review while retaining saved chat.
+- `DELETE /api/chat/session`: deletes saved history and clears its cookie.
+
+### Run and test
+
+From the DriveBook repository root:
+
+```powershell
+python -m pip install -r ai-avatar/token-server/requirements.txt
+python -m pip install -r ai-avatar/chat-server/requirements.txt
+python -m unittest discover -s ai-avatar/tests -v
+Copy-Item ai-avatar/.env.example ai-avatar/.env
+# Set OPENAI_API_KEY in ai-avatar/.env.
+docker compose --env-file ai-avatar/.env -f ai-avatar/docker-compose.yml --profile local-livekit config --quiet
+docker compose --env-file ai-avatar/.env -f ai-avatar/docker-compose.yml --profile local-livekit up --build -d
+```
+
+Open `http://localhost:8080`. Text chat works without microphone permission. To verify persistence, send a message with save-history unchecked and refresh (the chat should reset); then select save history, send another message and refresh (the conversation should be restored). Check both database volumes separately.
+
+Do not use `docker compose down -v` unless intentionally deleting both databases. Use SQLite's online backup API for backups; do not copy an active database file directly.
+
+The current implementation supports one saved conversation per browser profile, not signed-in or cross-device account history. Keep one chat-server replica and one host for SQLite. This feature's unit tests and Compose build do not establish browser, HTTPS, production-network or privacy acceptance.

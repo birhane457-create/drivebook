@@ -5,6 +5,7 @@ on:
     branches:
       - feat/avatar-guide-knowledge
       - feat/avatar-tradies-knowledge
+      - feat/avatar-text-chat
     paths:
       - "ai-avatar/**"
       - ".github/workflows/ai-avatar-quality.yml"
@@ -29,6 +30,8 @@ jobs:
           python-version: "3.11"
       - name: Install token-server test dependencies
         run: python -m pip install -r ai-avatar/token-server/requirements.txt
+      - name: Install text-chat test dependencies
+        run: python -m pip install -r ai-avatar/chat-server/requirements.txt
       - name: Run AI avatar tests
         run: python -m unittest discover -s ai-avatar/tests -v
       - name: Prepare local Compose environment
@@ -37,4 +40,4 @@ jobs:
       - name: Validate Docker Compose configuration
         run: docker compose --env-file ai-avatar/.env -f ai-avatar/docker-compose.yml --profile local-livekit config --quiet
       - name: Build AI avatar containers
-        run: docker compose --env-file ai-avatar/.env -f ai-avatar/docker-compose.yml build agent quality-evaluator token-server frontend
+        run: docker compose --env-file ai-avatar/.env -f ai-avatar/docker-compose.yml build agent quality-evaluator token-server chat-server frontend

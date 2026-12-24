@@ -6,192 +6,465 @@
   <title>DriveBook AI Business Guide</title>
   <script src="https://cdn.jsdelivr.net/npm/livekit-client@2/dist/livekit-client.umd.min.js"></script>
   <style>
-    :root { color-scheme: light; --ink:#172033; --blue:#155eef; --mint:#dff7ed; --line:#dce3ed; }
+    :root { color-scheme:light; --ink:#172033; --muted:#59647a; --blue:#155eef; --line:#dce3ed; --surface:#fff; }
     * { box-sizing:border-box; }
     body { margin:0; font-family:Inter,system-ui,-apple-system,sans-serif; color:var(--ink); background:#f5f7fb; }
-    main { max-width:760px; margin:auto; padding:24px 16px 48px; }
-    .hero { text-align:center; margin:12px 0 20px; }
-    .hero h1 { font-size:clamp(28px,8vw,44px); margin:8px 0; }
-    .hero p { color:#59647a; margin:0 auto; max-width:560px; line-height:1.5; }
-    .widget { background:white; border:1px solid var(--line); border-radius:24px; padding:24px; box-shadow:0 12px 40px rgba(24,39,75,.08); }
-    .session-row { display:flex; align-items:center; justify-content:center; gap:10px; min-height:28px; }
-    .status-dot { width:10px; height:10px; border-radius:50%; background:#98a2b3; flex:none; }
-    .status-dot.connecting,.status-dot.thinking { background:#f79009; animation:blink 1s infinite; }
+    main { max-width:820px; margin:auto; padding:22px 16px 44px; }
+    .hero { text-align:center; margin:10px 0 18px; }
+    .hero h1 { font-size:clamp(28px,6vw,40px); margin:8px 0; }
+    .hero p { color:var(--muted); margin:0 auto; max-width:600px; line-height:1.5; }
+    .mode-tabs { display:flex; gap:8px; justify-content:center; margin:18px 0 12px; }
+    button { border:0; border-radius:12px; padding:12px 16px; font-weight:700; cursor:pointer; font:inherit; }
+    button:disabled { opacity:.55; cursor:not-allowed; }
+    .mode-tab { background:#e9eef6; color:#344054; min-width:130px; }
+    .mode-tab.active { background:var(--blue); color:white; }
+    .panel { background:var(--surface); border:1px solid var(--line); border-radius:20px; padding:20px; box-shadow:0 10px 32px rgba(24,39,75,.06); }
+    .panel[hidden] { display:none; }
+    .panel-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px; }
+    .panel-head strong { font-size:16px; }
+    .status { color:var(--muted); font-size:13px; }
+    .chat-messages { height:min(48vh,440px); min-height:260px; overflow:auto; padding:8px 2px 14px; border-bottom:1px solid var(--line); }
+    .message { max-width:88%; margin:12px 0; padding:11px 13px; border-radius:15px; line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; }
+    .message.assistant { background:#f0f4fa; border-bottom-left-radius:5px; margin-right:auto; }
+    .message.user { background:#e8f1ff; border-bottom-right-radius:5px; margin-left:auto; }
+    .message .who { display:block; font-size:11px; font-weight:750; color:#667085; margin-bottom:4px; }
+    .chat-form { display:flex; gap:10px; margin-top:14px; align-items:flex-end; }
+    textarea { width:100%; min-height:48px; max-height:150px; resize:vertical; border:1px solid #cbd5e1; border-radius:12px; padding:12px; font:inherit; color:var(--ink); }
+    textarea:focus { outline:2px solid #b2ccff; border-color:var(--blue); }
+    #sendMessage { background:var(--blue); color:white; min-width:90px; }
+    .privacy-options { border-top:1px solid var(--line); margin-top:16px; padding-top:14px; display:grid; gap:10px; }
+    .consent { display:flex; align-items:flex-start; gap:9px; color:var(--muted); font-size:12px; line-height:1.5; }
+    .consent input { flex:none; margin-top:2px; }
+    .consent-panel { background:#f8fafc; border:1px solid var(--line); border-radius:12px; padding:11px; }
+    .small-actions { display:flex; flex-wrap:wrap; gap:8px; }
+    .small-actions button { background:#eef2f7; color:#344054; font-size:12px; padding:9px 12px; }
+    .notice { font-size:12px; line-height:1.5; text-align:center; color:#768096; margin:14px auto; max-width:720px; }
+    .voice-status { display:flex; align-items:center; justify-content:center; gap:9px; min-height:28px; color:var(--muted); font-weight:700; }
+    .status-dot { width:9px; height:9px; border-radius:50%; background:#98a2b3; }
+    .status-dot.connecting,.status-dot.thinking { background:#f79009; }
     .status-dot.listening { background:#12b76a; }
-    .status-dot.speaking { background:#155eef; animation:blink .7s infinite; }
-    .status { text-align:center; font-weight:700; color:#59647a; }
-    .timer { margin-left:4px; color:#59647a; font-variant-numeric:tabular-nums; font-size:13px; white-space:nowrap; }
-    @keyframes blink { 50% { opacity:.35; } }
-    .orb-wrap { height:170px; display:grid; place-items:center; }
-    .orb { width:120px; height:120px; border-radius:50%; background:linear-gradient(145deg,#65d8b2,#155eef); opacity:.8; transform:scale(.88); transition:.25s; box-shadow:0 0 0 12px rgba(21,94,239,.08); }
+    .status-dot.speaking { background:#155eef; }
+    .orb-wrap { height:155px; display:grid; place-items:center; }
+    .orb { width:112px; height:112px; border-radius:50%; background:linear-gradient(145deg,#65d8b2,#155eef); opacity:.8; transform:scale(.88); transition:.25s; box-shadow:0 0 0 12px rgba(21,94,239,.08); }
     .orb.listening { animation:pulse 1.2s infinite; }
     .orb.speaking { animation:pulse .55s infinite; }
     @keyframes pulse { 50% { transform:scale(1); box-shadow:0 0 0 22px rgba(21,94,239,.04); } }
-    .controls { display:flex; justify-content:center; gap:10px; }
-    button { border:0; border-radius:999px; padding:14px 22px; font-weight:750; cursor:pointer; }
-    #toggle { background:var(--blue); color:white; min-width:230px; }
-    #toggle.active { background:#d92d20; }
+    .voice-controls { display:flex; justify-content:center; flex-wrap:wrap; gap:10px; }
+    #voiceToggle { background:var(--blue); color:white; min-width:220px; }
+    #voiceToggle.active { background:#d92d20; }
     #enableAudio { background:#eef4ff; color:#155eef; display:none; }
     #enableAudio.visible { display:inline-block; }
-    button:disabled { opacity:.55; cursor:not-allowed; }
-    .captions { height:180px; overflow:auto; border-top:1px solid var(--line); margin-top:20px; padding-top:16px; line-height:1.45; }
-    .line { margin:8px 0; }
-    .line .who { font-size:12px; color:#768096; display:block; }
-    .actions { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:16px; }
-    .actions a { text-decoration:none; text-align:center; color:var(--ink); background:white; border:1px solid var(--line); border-radius:14px; padding:14px 10px; font-weight:700; }
-    .notice { font-size:12px; color:#768096; text-align:center; margin-top:14px; }
-    .consent-panel { margin:16px auto 0; max-width:620px; padding:12px 14px; border:1px solid var(--line); border-radius:12px; background:#f8fafc; color:#59647a; font-size:12px; line-height:1.5; }
-    .consent-panel[hidden] { display:none; }
-    .consent-label { display:flex; align-items:flex-start; gap:9px; cursor:pointer; }
-    .consent-label input { margin-top:2px; flex:none; }
-    @media(max-width:520px){
-      body { min-height:100dvh; }
-      main{padding:8px 12px 28px}.hero{margin:6px 0 12px}.hero h1{margin:4px 0;font-size:30px}.hero p{font-size:14px}
-      .widget{padding:14px 12px;border-radius:20px}.orb-wrap{height:140px}.orb{width:104px;height:104px}
-      .captions{height:145px}.actions{grid-template-columns:1fr}.notice{margin-bottom:0}
-      #toggle{width:min(100%,320px);min-width:0}
+    .voice-captions { height:130px; overflow:auto; border-top:1px solid var(--line); margin-top:18px; padding-top:12px; line-height:1.45; }
+    .voice-line { margin:8px 0; }
+    .voice-line .who { font-size:11px; color:#768096; display:block; }
+    .actions { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:14px; }
+    .actions a { text-decoration:none; text-align:center; color:var(--ink); background:white; border:1px solid var(--line); border-radius:12px; padding:13px 10px; font-weight:700; }
+    @media(max-width:560px) {
+      main { padding:10px 12px 28px; }
+      .panel { padding:14px 12px; border-radius:16px; }
+      .chat-messages { min-height:250px; height:48vh; }
+      .message { max-width:96%; }
+      .chat-form { align-items:stretch; flex-direction:column; }
+      #sendMessage { min-height:46px; }
+      .actions { grid-template-columns:1fr; }
     }
-    @media(max-height:700px){ .orb-wrap{height:118px}.orb{width:92px;height:92px}.captions{height:120px}.hero p{line-height:1.35} }
   </style>
 </head>
 <body>
 <main>
   <section class="hero">
     <h1>DriveBook AI Business Guide</h1>
-    <p>Explore how DriveBook can help your service business present its services, manage enquiries and receive bookings.</p>
+    <p>Ask questions about DriveBook for your business. Type a message or switch to voice when speaking is more convenient.</p>
   </section>
-  <section class="widget">
-    <div class="session-row">
-      <span id="statusDot" class="status-dot" aria-hidden="true"></span>
-      <div id="status" class="status" role="status" aria-live="polite">Ready</div>
-      <span id="timer" class="timer">180s</span>
+
+  <div class="mode-tabs" role="group" aria-label="Choose how to communicate">
+    <button id="textModeButton" class="mode-tab active" type="button" aria-pressed="true">Text chat</button>
+    <button id="voiceModeButton" class="mode-tab" type="button" aria-pressed="false">Voice</button>
+  </div>
+
+  <section id="textPanel" class="panel">
+    <div class="panel-head">
+      <strong>Chat with DriveBook</strong>
+      <span id="chatStatus" class="status" role="status" aria-live="polite">Loading…</span>
     </div>
-    <div class="orb-wrap"><div id="orb" class="orb" aria-hidden="true"></div></div>
-    <div class="controls">
-      <button id="toggle">Talk to the DriveBook Guide</button>
+    <div id="chatMessages" class="chat-messages" aria-live="polite"></div>
+    <form id="chatForm" class="chat-form">
+      <textarea id="chatInput" maxlength="4000" rows="2" placeholder="Type your question…" aria-label="Your message"></textarea>
+      <button id="sendMessage" type="submit" disabled>Send</button>
+    </form>
+
+    <div class="privacy-options">
+      <div class="consent-panel">
+        <label class="consent" for="saveHistory">
+          <input id="saveHistory" type="checkbox">
+          <span><strong>Save this conversation on this browser for up to 30 days.</strong> This lets you restore it after a refresh. Anyone using this browser profile may be able to see the saved chat, so avoid shared devices and sensitive information. You can delete the saved history at any time.</span>
+        </label>
+      </div>
+      <div id="chatQualityPanel" class="consent-panel" hidden>
+        <label class="consent" for="chatQualityConsent">
+          <input id="chatQualityConsent" type="checkbox" disabled>
+          <span><strong>Separate optional quality review.</strong> I agree that a redacted copy of this saved conversation may be stored separately for up to 30 days and reviewed to improve the guide. Common email, phone and payment-card patterns are redacted, but redaction is not guaranteed. This is separate from saving chat history.</span>
+        </label>
+      </div>
+      <div class="small-actions">
+        <button id="finishQuality" type="button" hidden>Finish quality review</button>
+        <button id="deleteSavedChat" type="button" hidden>Delete saved history</button>
+      </div>
+      <div id="historyStatus" class="status" aria-live="polite">History is not saved unless you select the option above.</div>
+    </div>
+  </section>
+
+  <section id="voicePanel" class="panel" hidden>
+    <div class="voice-status">
+      <span id="voiceStatusDot" class="status-dot" aria-hidden="true"></span>
+      <span id="voiceStatus" role="status" aria-live="polite">Ready</span>
+      <span id="voiceTimer" class="status">180s</span>
+    </div>
+    <div class="orb-wrap"><div id="voiceOrb" class="orb" aria-hidden="true"></div></div>
+    <div class="voice-controls">
+      <button id="voiceToggle" type="button">Talk to the DriveBook Guide</button>
       <button id="enableAudio" type="button">Enable Audio</button>
     </div>
-    <div id="qualityConsentPanel" class="consent-panel" hidden>
-      <label class="consent-label" for="qualityConsent">
-        <input id="qualityConsent" type="checkbox">
-        <span>Optional quality improvement: I agree that the text of this conversation may be stored for up to 30 days and reviewed to improve the DriveBook guide. Common email, phone and payment-card number patterns are redacted before storage, but redaction is not guaranteed. Audio is not stored. Please do not share passwords, payment details or sensitive personal information.</span>
+    <div id="voiceQualityPanel" class="consent-panel" hidden>
+      <label class="consent" for="voiceQualityConsent">
+        <input id="voiceQualityConsent" type="checkbox">
+        <span>Optional quality improvement: I agree that the text of this voice conversation may be stored for up to 30 days and reviewed to improve the DriveBook guide. Common email, phone and payment-card number patterns are redacted before storage, but redaction is not guaranteed. Audio is not stored. Please do not share passwords, payment details or sensitive personal information.</span>
       </label>
     </div>
-    <div id="captions" class="captions" aria-live="polite"></div>
+    <div id="voiceCaptions" class="voice-captions" aria-live="polite"></div>
+    <p class="notice">Voice mode uses your microphone and processes audio for speech recognition and spoken responses. Audio recordings are not saved by this guide.</p>
   </section>
+
   <div class="actions">
     <a href="https://drivebook.com.au" target="_blank" rel="noreferrer">Explore Driving Instructors</a>
     <a href="https://drivebook.au" target="_blank" rel="noreferrer">Explore DriveBook for Tradies</a>
   </div>
-  <p class="notice">Microphone audio is processed to provide the live guide. DriveBook does not save audio recordings. Transcript storage is optional and requires your consent.</p>
+  <p class="notice">The guide provides general product information. It cannot create accounts, access private account data, configure services, make bookings or process payments.</p>
 </main>
 <script>
 (() => {
   const LK = window.LivekitClient;
-  const toggle = document.getElementById('toggle');
-  const status = document.getElementById('status');
-  const statusDot = document.getElementById('statusDot');
-  const timer = document.getElementById('timer');
-  const orb = document.getElementById('orb');
-  const captions = document.getElementById('captions');
-  const enableAudio = document.getElementById('enableAudio');
-  const qualityConsentPanel = document.getElementById('qualityConsentPanel');
-  const qualityConsent = document.getElementById('qualityConsent');
-  let qualityLoggingEnabled = false;
-  let room, active = false, timerInterval, secondsRemaining = 180;
+  const textPanel = document.getElementById('textPanel');
+  const voicePanel = document.getElementById('voicePanel');
+  const textModeButton = document.getElementById('textModeButton');
+  const voiceModeButton = document.getElementById('voiceModeButton');
 
-  fetch('/api/config')
-    .then(response => response.ok ? response.json() : Promise.reject(new Error('config unavailable')))
-    .then(config => {
-      qualityLoggingEnabled = config.quality_logging_enabled === true;
-      qualityConsentPanel.hidden = !qualityLoggingEnabled;
-    })
-    .catch(() => {
-      // Fail closed: without server configuration, the session is not opted in.
-      qualityLoggingEnabled = false;
-      qualityConsentPanel.hidden = true;
-    });
+  const chatForm = document.getElementById('chatForm');
+  const chatInput = document.getElementById('chatInput');
+  const sendMessage = document.getElementById('sendMessage');
+  const chatMessages = document.getElementById('chatMessages');
+  const chatStatus = document.getElementById('chatStatus');
+  const historyStatus = document.getElementById('historyStatus');
+  const saveHistory = document.getElementById('saveHistory');
+  const chatQualityPanel = document.getElementById('chatQualityPanel');
+  const chatQualityConsent = document.getElementById('chatQualityConsent');
+  const finishQuality = document.getElementById('finishQuality');
+  const deleteSavedChat = document.getElementById('deleteSavedChat');
+
+  const voiceToggle = document.getElementById('voiceToggle');
+  const voiceStatus = document.getElementById('voiceStatus');
+  const voiceStatusDot = document.getElementById('voiceStatusDot');
+  const voiceTimer = document.getElementById('voiceTimer');
+  const voiceOrb = document.getElementById('voiceOrb');
+  const voiceCaptions = document.getElementById('voiceCaptions');
+  const voiceQualityPanel = document.getElementById('voiceQualityPanel');
+  const voiceQualityConsent = document.getElementById('voiceQualityConsent');
+  const enableAudio = document.getElementById('enableAudio');
+
+  const fallbackGreeting = "G'day! I'm DriveBook's AI business guide. I can explain how DriveBook helps service businesses manage enquiries, bookings and customer activity. Are you a driving instructor or another type of service business?";
+  let chatMessagesState = [];
+  let savedHistory = false;
+  let qualityReviewActive = false;
+  let qualityLoggingEnabled = false;
+  let historyRetentionDays = 30;
+  let configReady = false;
+  let chatBusy = false;
+
+  let room = null;
+  let voiceActive = false;
+  let voiceTimerInterval = null;
+  let voiceSecondsRemaining = 180;
+  let voiceTtl = 180;
+  let needsAudio = false;
   const attachedAudio = new Map();
   const transcriptSegments = new Map();
 
-  function showAudioEnable() {
-    enableAudio.classList.add('visible');
+  function renderChat() {
+    chatMessages.replaceChildren();
+    chatMessagesState.forEach(item => {
+      const article = document.createElement('article');
+      article.className = 'message ' + item.role;
+      const who = document.createElement('span');
+      who.className = 'who';
+      who.textContent = item.role === 'user' ? 'You' : 'DriveBook';
+      const body = document.createElement('span');
+      body.textContent = item.content;
+      article.appendChild(who);
+      article.appendChild(body);
+      chatMessages.appendChild(article);
+    });
+    chatMessages.scrollTop = chatMessages.scrollHeight;
   }
-  enableAudio.addEventListener('click', async () => {
-    if (!room || typeof room.startAudio !== 'function') return;
+
+  function setChatStatus(message) {
+    chatStatus.textContent = message;
+  }
+
+  function updateHistoryControls() {
+    chatQualityConsent.disabled = !saveHistory.checked || !qualityLoggingEnabled || savedHistory;
+    finishQuality.hidden = !qualityReviewActive;
+    deleteSavedChat.hidden = !savedHistory;
+    if (savedHistory) {
+      historyStatus.textContent = 'This conversation is saved on this browser for up to ' + historyRetentionDays + ' days.';
+    } else {
+      historyStatus.textContent = 'History is not saved unless you select the option above. Without saving, refresh clears this conversation.';
+    }
+  }
+
+  async function readJson(response) {
+    let data = {};
+    try { data = await response.json(); } catch (_) {}
+    if (!response.ok) throw new Error(data.detail || data.error || 'The request could not be completed.');
+    return data;
+  }
+
+  async function loadChat() {
     try {
-      await room.startAudio();
-      enableAudio.classList.remove('visible');
-      setStatus('Listening', 'listening');
-    } catch (_) {}
+      const configResponse = await fetch('/api/chat/config', { credentials:'same-origin' });
+      const config = await readJson(configResponse);
+      historyRetentionDays = Number(config.history_retention_days) || 30;
+      qualityLoggingEnabled = config.quality_logging_enabled === true;
+      chatQualityPanel.hidden = !qualityLoggingEnabled;
+      const sessionResponse = await fetch('/api/chat/session', { credentials:'same-origin' });
+      const session = await readJson(sessionResponse);
+      if (session.saved) {
+        savedHistory = true;
+        saveHistory.checked = true;
+        chatMessagesState = Array.isArray(session.messages) ? session.messages : [];
+        qualityReviewActive = session.quality_review_active === true;
+        chatQualityConsent.checked = qualityReviewActive;
+        setChatStatus('Saved conversation restored');
+      } else {
+        chatMessagesState = [{ role:'assistant', content: config.greeting || fallbackGreeting }];
+        setChatStatus('Ready');
+      }
+      renderChat();
+      updateHistoryControls();
+      configReady = true;
+      sendMessage.disabled = false;
+    } catch (error) {
+      chatMessagesState = [{ role:'assistant', content: fallbackGreeting }];
+      renderChat();
+      setChatStatus('Text chat is unavailable');
+      historyStatus.textContent = error.message || 'Could not load chat configuration.';
+      configReady = true;
+      sendMessage.disabled = false;
+    }
+  }
+
+  async function deleteHistory(keepInMemory) {
+    try {
+      await fetch('/api/chat/session', {
+        method:'DELETE',
+        credentials:'same-origin',
+        headers:{ 'Content-Type':'application/json' }
+      }).then(readJson);
+      savedHistory = false;
+      qualityReviewActive = false;
+      if (!keepInMemory) {
+        chatMessagesState = [{ role:'assistant', content:fallbackGreeting }];
+        renderChat();
+      }
+      saveHistory.checked = false;
+      chatQualityConsent.checked = false;
+      setChatStatus('Saved history deleted');
+      updateHistoryControls();
+      if (qualityLoggingEnabled) {
+        historyStatus.textContent = 'Saved chat history was deleted. A separately consented, redacted quality-review copy is retained under its own retention policy.';
+      }
+    } catch (error) {
+      setChatStatus(error.message || 'Could not delete saved history');
+    }
+  }
+
+  saveHistory.addEventListener('change', () => {
+    if (saveHistory.checked) {
+      chatQualityConsent.disabled = !qualityLoggingEnabled;
+      historyStatus.textContent = 'Saving starts when you send your next message. History is retained for up to ' + historyRetentionDays + ' days.';
+    } else {
+      chatQualityConsent.checked = false;
+      chatQualityConsent.disabled = true;
+      if (savedHistory) deleteHistory(true);
+      else updateHistoryControls();
+    }
   });
 
-  function setStatus(text, state='') {
-    status.textContent = text;
-    orb.className = 'orb' + (state ? ' ' + state : '');
-    statusDot.className = 'status-dot' + (state ? ' ' + state : '');
+  deleteSavedChat.addEventListener('click', () => deleteHistory(true));
+
+  finishQuality.addEventListener('click', async () => {
+    try {
+      await fetch('/api/chat/session/finish', {
+        method:'POST',
+        credentials:'same-origin',
+        headers:{ 'Content-Type':'application/json' }
+      }).then(readJson);
+      qualityReviewActive = false;
+      chatQualityConsent.checked = false;
+      updateHistoryControls();
+      setChatStatus('Quality review finished; saved chat remains available');
+    } catch (error) {
+      setChatStatus(error.message || 'Could not finish quality review');
+    }
+  });
+
+  chatForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (chatBusy || !configReady) return;
+    const message = chatInput.value.trim();
+    if (!message) return;
+    if (message.length > 4000) {
+      setChatStatus('Please keep messages under 4,000 characters.');
+      return;
+    }
+
+    chatBusy = true;
+    sendMessage.disabled = true;
+    chatInput.disabled = true;
+    setChatStatus('DriveBook is responding…');
+    const previousMessages = chatMessagesState.map(item => ({ role:item.role, content:item.content }));
+    chatMessagesState.push({ role:'user', content:message });
+    renderChat();
+    chatInput.value = '';
+
+    try {
+      if (saveHistory.checked && !savedHistory) {
+        const created = await fetch('/api/chat/session', {
+          method:'POST',
+          credentials:'same-origin',
+          headers:{ 'Content-Type':'application/json' },
+          body:JSON.stringify({
+            save_history:true,
+            initial_messages:previousMessages,
+            quality_logging_consent:qualityLoggingEnabled && chatQualityConsent.checked
+          })
+        }).then(readJson);
+        savedHistory = created.saved === true;
+        qualityReviewActive = created.quality_review_active === true;
+      }
+
+      const payload = savedHistory
+        ? { message:message }
+        : { message:message, history:previousMessages };
+      const result = await fetch('/api/chat/messages', {
+        method:'POST',
+        credentials:'same-origin',
+        headers:{ 'Content-Type':'application/json' },
+        body:JSON.stringify(payload)
+      }).then(readJson);
+
+      chatMessagesState.push({ role:'assistant', content:result.reply });
+      setChatStatus('Ready');
+      updateHistoryControls();
+    } catch (error) {
+      chatMessagesState.pop();
+      chatInput.value = message;
+      setChatStatus(error.message || 'Could not send message. Please try again.');
+    } finally {
+      chatBusy = false;
+      sendMessage.disabled = false;
+      chatInput.disabled = false;
+      chatInput.focus();
+      renderChat();
+    }
+  });
+
+  function switchMode(mode) {
+    if (mode === 'voice' && voiceActive) return;
+    if (mode === 'text' && voiceActive) stopVoice();
+    const textMode = mode === 'text';
+    textPanel.hidden = !textMode;
+    voicePanel.hidden = textMode;
+    textModeButton.classList.toggle('active', textMode);
+    voiceModeButton.classList.toggle('active', !textMode);
+    textModeButton.setAttribute('aria-pressed', String(textMode));
+    voiceModeButton.setAttribute('aria-pressed', String(!textMode));
   }
-  function startTimer(ttl) {
-    clearInterval(timerInterval);
-    secondsRemaining = ttl;
-    timer.textContent = `${secondsRemaining}s`;
-    timerInterval = setInterval(() => {
-      secondsRemaining -= 1;
-      timer.textContent = `${Math.max(0, secondsRemaining)}s`;
-      if (secondsRemaining <= 0) {
-        clearInterval(timerInterval);
-        setStatus('Session ended — 180-second limit reached');
+
+  textModeButton.addEventListener('click', () => switchMode('text'));
+  voiceModeButton.addEventListener('click', () => switchMode('voice'));
+
+  function setVoiceStatus(message, state) {
+    voiceStatus.textContent = message;
+    voiceOrb.className = 'orb' + (state ? ' ' + state : '');
+    voiceStatusDot.className = 'status-dot' + (state ? ' ' + state : '');
+  }
+
+  function addVoiceLine(who, text, segmentId) {
+    if (!text) return;
+    if (segmentId && transcriptSegments.has(segmentId)) {
+      const existing = transcriptSegments.get(segmentId);
+      existing.querySelector('.text').textContent = text;
+      voiceCaptions.scrollTop = voiceCaptions.scrollHeight;
+      return;
+    }
+    const node = document.createElement('div');
+    node.className = 'voice-line';
+    if (segmentId) transcriptSegments.set(segmentId, node);
+    const label = document.createElement('span');
+    label.className = 'who';
+    label.textContent = who;
+    const body = document.createElement('span');
+    body.className = 'text';
+    body.textContent = text;
+    node.appendChild(label);
+    node.appendChild(body);
+    voiceCaptions.appendChild(node);
+    voiceCaptions.scrollTop = voiceCaptions.scrollHeight;
+  }
+
+  function startVoiceTimer(ttl) {
+    clearInterval(voiceTimerInterval);
+    voiceTtl = Number(ttl) || 180;
+    voiceSecondsRemaining = voiceTtl;
+    voiceTimer.textContent = voiceSecondsRemaining + 's';
+    voiceTimerInterval = setInterval(() => {
+      voiceSecondsRemaining -= 1;
+      voiceTimer.textContent = Math.max(0, voiceSecondsRemaining) + 's';
+      if (voiceSecondsRemaining <= 0) {
+        clearInterval(voiceTimerInterval);
+        setVoiceStatus('Session time limit reached', '');
         if (room) room.disconnect();
       }
     }, 1000);
   }
-  function resetTimer() {
-    clearInterval(timerInterval);
-    timer.textContent = '180s';
-  }
-  function addLine(who, text, segmentId) {
-    if (!text) return;
-    if (segmentId) {
-      const existing = transcriptSegments.get(segmentId) ||
-        document.querySelector(`[data-segment-id="${CSS.escape(segmentId)}"]`);
-      if (existing) {
-        const textElement = existing.querySelector('.text') || existing;
-        textElement.textContent = text;
-        captions.scrollTop = captions.scrollHeight;
-        return existing;
-      }
-    }
-    const node = document.createElement('div');
-    node.className = 'line';
-    if (segmentId) node.dataset.segmentId = segmentId;
-    node.innerHTML = `<span class="who">${escapeHtml(who)}</span><span class="text"></span>`;
-    node.querySelector('.text').textContent = text;
-    if (segmentId) transcriptSegments.set(segmentId, node);
-    captions.appendChild(node);
-    captions.scrollTop = captions.scrollHeight;
-    return node;
-  }
-  function escapeHtml(s) {
-    const el = document.createElement('div');
-    el.textContent = s;
-    return el.innerHTML;
+
+  function resetVoiceTimer() {
+    clearInterval(voiceTimerInterval);
+    voiceTimer.textContent = voiceTtl + 's';
   }
 
-  async function start() {
-    toggle.disabled = true;
-    setStatus('Connecting...', 'connecting');
+  async function startVoice() {
+    if (!LK) {
+      setVoiceStatus('Voice client could not load', '');
+      return;
+    }
+    voiceToggle.disabled = true;
+    setVoiceStatus('Connecting…', 'connecting');
     try {
       const response = await fetch('/api/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          quality_logging_consent: qualityLoggingEnabled && qualityConsent.checked
+        method:'POST',
+        headers:{ 'Content-Type':'application/json' },
+        body:JSON.stringify({
+          quality_logging_consent:voiceQualityConsent.checked
         })
       });
-      if (!response.ok) throw new Error((await response.json()).error || 'Could not start session');
-      const { token, url, ttl } = await response.json();
+      const data = await readJson(response);
+      const token = data.token;
+      const url = data.url;
+      const ttl = data.ttl;
       room = new LK.Room({ adaptiveStream:true, dynacast:true });
-      room.on(LK.RoomEvent.TrackSubscribed, (track) => {
+
+      room.on(LK.RoomEvent.TrackSubscribed, track => {
         if (track.kind !== LK.Track.Kind.Audio) return;
         const audio = document.createElement('audio');
         audio.autoplay = true;
@@ -200,75 +473,130 @@
         document.body.appendChild(audio);
         track.attach(audio);
         audio.play().catch(() => {
-          setStatus('Tap Enable Audio');
-          showAudioEnable();
+          needsAudio = true;
+          setVoiceStatus('Tap Enable Audio', '');
+          enableAudio.classList.add('visible');
         });
-        attachedAudio.set(track.sid, [audio]);
+        attachedAudio.set(track.sid, audio);
       });
-      room.on(LK.RoomEvent.TrackUnsubscribed, (track) => {
-        (attachedAudio.get(track.sid) || []).forEach(element => element.remove());
-        track.detach();
-        attachedAudio.delete(track.sid);
-      });
-      room.on(LK.RoomEvent.AudioPlaybackStatusChanged, (canPlayback) => {
-        if (canPlayback && status.textContent === 'Tap speaker to enable audio') {
-          setStatus('Listening', 'listening');
+
+      room.on(LK.RoomEvent.TrackUnsubscribed, track => {
+        const audio = attachedAudio.get(track.sid);
+        if (audio) {
+          track.detach(audio);
+          audio.remove();
+          attachedAudio.delete(track.sid);
         }
       });
-      room.on(LK.RoomEvent.Connected, async () => {
-        setStatus('Listening', 'listening');
-        startTimer(Number(ttl) || 180);
+
+      room.on(LK.RoomEvent.AudioPlaybackStatusChanged, canPlayback => {
+        if (canPlayback && needsAudio) {
+          needsAudio = false;
+          enableAudio.classList.remove('visible');
+          setVoiceStatus('Listening', 'listening');
+        }
       });
+
+      room.on(LK.RoomEvent.Connected, () => {
+        setVoiceStatus('Listening', 'listening');
+        startVoiceTimer(ttl);
+      });
+
       room.on(LK.RoomEvent.Disconnected, () => {
-        if (active) stop(false, secondsRemaining <= 0 ? 'Session ended — 180-second limit reached' : 'Session ended');
+        if (voiceActive) stopVoice(false, voiceSecondsRemaining <= 0 ? 'Session time limit reached' : 'Session ended');
       });
+
       room.on(LK.RoomEvent.ActiveSpeakersChanged, speakers => {
         if (!speakers.length) return;
-        const local = speakers.some(p => p.isLocal);
-        setStatus(local ? 'Listening' : 'Speaking', local ? 'listening' : 'speaking');
+        const local = speakers.some(person => person.isLocal);
+        setVoiceStatus(local ? 'Listening' : 'Speaking', local ? 'listening' : 'speaking');
       });
+
       room.on(LK.RoomEvent.TranscriptionReceived, (segments, participant) => {
         for (const segment of segments) {
-          addLine(participant?.isLocal ? 'You' : 'DriveBook', segment.text, segment.id || '');
-          if (participant?.isLocal && segment.final) setStatus('Thinking...', 'thinking');
-          if (!participant?.isLocal && segment.final) setStatus('Speaking', 'speaking');
+          addVoiceLine(participant && participant.isLocal ? 'You' : 'DriveBook', segment.text, segment.id || '');
+          if (participant && participant.isLocal && segment.final) setVoiceStatus('Thinking…', 'thinking');
+          if ((!participant || !participant.isLocal) && segment.final) setVoiceStatus('Speaking', 'speaking');
         }
       });
+
       room.on(LK.RoomEvent.DataReceived, (payload, participant) => {
         try {
-          const msg = JSON.parse(new TextDecoder().decode(payload));
-          if (msg.text) addLine(participant?.isLocal ? 'You' : 'DriveBook', msg.text);
+          const message = JSON.parse(new TextDecoder().decode(payload));
+          if (message.text) addVoiceLine(participant && participant.isLocal ? 'You' : 'DriveBook', message.text, '');
         } catch (_) {}
       });
+
       await room.connect(url, token);
       await room.localParticipant.setMicrophoneEnabled(true);
       if (typeof room.startAudio === 'function') {
-        try { await room.startAudio(); } catch (_) {
-          showAudioEnable();
-          setStatus('Tap Enable Audio');
+        try {
+          await room.startAudio();
+          needsAudio = false;
+        } catch (_) {
+          needsAudio = true;
+          enableAudio.classList.add('visible');
+          setVoiceStatus('Tap Enable Audio', '');
         }
       }
-      active = true;
-      toggle.disabled = false;
-      toggle.textContent = 'End Call';
-      toggle.classList.add('active');
+      voiceActive = true;
+      voiceToggle.disabled = false;
+      voiceToggle.textContent = 'End voice conversation';
+      voiceToggle.classList.add('active');
     } catch (error) {
-      setStatus(error.message || 'Unable to connect');
-      toggle.disabled = false;
-      resetTimer();
+      setVoiceStatus(error.message || 'Unable to connect', '');
+      voiceToggle.disabled = false;
+      resetVoiceTimer();
     }
   }
 
-  async function stop(disconnect = true, message = 'Ready') {
-    if (room && disconnect) await room.disconnect();
-    room = null; active = false;
-    toggle.textContent = 'Talk to the DriveBook Guide';
-    toggle.classList.remove('active');
-    toggle.disabled = false;
-    resetTimer();
-    setStatus(message);
+  async function stopVoice(disconnect, message) {
+    if (disconnect === undefined) disconnect = true;
+    if (message === undefined) message = 'Ready';
+    const previous = room;
+    room = null;
+    voiceActive = false;
+    if (previous && disconnect) {
+      try { await previous.disconnect(); } catch (_) {}
+    }
+    attachedAudio.forEach(audio => audio.remove());
+    attachedAudio.clear();
+    voiceToggle.textContent = 'Talk to the DriveBook Guide';
+    voiceToggle.classList.remove('active');
+    voiceToggle.disabled = false;
+    enableAudio.classList.remove('visible');
+    needsAudio = false;
+    resetVoiceTimer();
+    setVoiceStatus(message, '');
   }
 
-  toggle.addEventListener('click', () => active ? stop() : start());
+  voiceToggle.addEventListener('click', () => {
+    if (voiceActive) stopVoice();
+    else startVoice();
+  });
+
+  enableAudio.addEventListener('click', async () => {
+    if (!room || typeof room.startAudio !== 'function') return;
+    try {
+      await room.startAudio();
+      needsAudio = false;
+      enableAudio.classList.remove('visible');
+      setVoiceStatus('Listening', 'listening');
+    } catch (_) {
+      setVoiceStatus('Audio is still blocked by the browser', '');
+    }
+  });
+
+  fetch('/api/config')
+    .then(response => response.ok ? response.json() : Promise.reject(new Error('unavailable')))
+    .then(config => {
+      const enabled = config.quality_logging_enabled === true;
+      voiceQualityPanel.hidden = !enabled;
+    })
+    .catch(() => { voiceQualityPanel.hidden = true; });
+
+  loadChat();
 })();
 </script>
+</body>
+</html>

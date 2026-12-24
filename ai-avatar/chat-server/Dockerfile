@@ -1,0 +1,14 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+COPY chat-server/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY chat-server/app.py chat-server/chat_store.py ./
+COPY agent/guide_core.py agent/quality_store.py ./
+COPY knowledge/ /knowledge/
+
+ENV KNOWLEDGE_DIR=/knowledge
+EXPOSE 8082
+
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8082"]

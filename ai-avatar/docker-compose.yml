@@ -2,7 +2,7 @@ services:
   livekit:
     profiles: ["local-livekit"]
     image: livekit/livekit-server:v1.14.1
-    command: --config /etc/livekit.yaml --node-ip 127.0.0.1
+    command: --config /etc/livekit.yaml --node-ip ${LIVEKIT_NODE_IP:-127.0.0.1}
     ports:
       - "7880:7880"
       - "7881:7881"
@@ -64,6 +64,30 @@ services:
       start_period: 5s
     restart: unless-stopped
 
+  chat-server:
+    build:
+      context: .
+      dockerfile: chat-server/Dockerfile
+    init: true
+    env_file:
+      - .env
+    environment:
+      KNOWLEDGE_DIR: /knowledge
+      CHAT_DB_PATH: /data/drivebook-ai-chat.sqlite3
+      QUALITY_DB_PATH: /quality/drivebook-ai-quality.sqlite3
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./knowledge:/knowledge:ro
+      - drivebook-ai-chat-history:/data
+      - drivebook-ai-quality:/quality
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8082/healthz', timeout=2).read()"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
   frontend:
     build:
       context: ./frontend
@@ -72,7 +96,10 @@ services:
     depends_on:
       token-server:
         condition: service_healthy
+      chat-server:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:
   drivebook-ai-quality:
+  drivebook-ai-chat-history:
