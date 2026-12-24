@@ -19,7 +19,7 @@ class KnowledgeContractTests(unittest.TestCase):
         cls.seller = (KNOWLEDGE / "06_seller_assistant.md").read_text(encoding="utf-8")
         cls.tradies = (KNOWLEDGE / "07_tradies_saas.md").read_text(encoding="utf-8")
         cls.tradies_onboarding = (KNOWLEDGE / "08_tradies_onboarding.md").read_text(encoding="utf-8")
-        cls.agent_source = (KNOWLEDGE.parent / "agent" / "agent.py").read_text(encoding="utf-8")
+        cls.agent_source = (KNOWLEDGE.parent / "agent" / "guide_core.py").read_text(encoding="utf-8")
 
     def test_studio_is_not_multi_provider(self):
         self.assertIn("Multi-provider management belongs to a future BUSINESS tier", self.subscriptions)

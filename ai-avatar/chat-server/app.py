@@ -190,10 +190,18 @@ async def chat_config():
 
 
 @app.get("/api/chat/session")
-async def read_session(request: Request):
+async def read_session(request: Request, response: Response):
     cleanup_expired()
     hashed, conversation = get_saved_conversation(request)
     if not conversation:
+        if request.cookies.get(COOKIE_NAME):
+            response.delete_cookie(
+                COOKIE_NAME,
+                path=COOKIE_PATH,
+                httponly=True,
+                secure=APP_ENV == "production",
+                samesite="strict",
+            )
         return {"saved": False, "messages": []}
     return {
         "saved": True,
@@ -264,8 +272,11 @@ async def create_session(request: Request):
     )
     store.add_messages(conversation_id, initial_messages, HISTORY_DAYS)
     if quality_session_id:
-        for item in initial_messages:
-            get_quality_store().add_message(quality_session_id, item["role"], item["content"])
+        try:
+            for item in initial_messages:
+                get_quality_store().add_message(quality_session_id, item["role"], item["content"])
+        except Exception:
+            logger.exception("Saved chat was created but its optional quality-review copy was incomplete")
 
     result = JSONResponse({
         "saved": True,

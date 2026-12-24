@@ -19,6 +19,40 @@ logger = logging.getLogger("drivebook.guide")
 
 
 
+
+def build_stt():
+    provider = os.getenv("STT_PROVIDER", "openai").lower()
+    if provider == "deepgram":
+        from livekit.plugins import deepgram
+        if not os.getenv("DEEPGRAM_API_KEY"):
+            raise RuntimeError("DEEPGRAM_API_KEY is required for STT_PROVIDER=deepgram")
+        return deepgram.STT(model="nova-3", language="en-AU")
+    if provider == "openai":
+        return openai.STT(model=os.getenv("OPENAI_STT_MODEL", "whisper-1"))
+    raise RuntimeError(
+        f"Unsupported STT_PROVIDER={provider}. OpenAI/deepgram are included; add other "
+        "LiveKit plugins in agent.py before selecting faster-whisper or another provider."
+    )
+
+
+def build_tts():
+    provider = os.getenv("TTS_PROVIDER", "openai").lower()
+    if provider == "cartesia":
+        from livekit.plugins import cartesia
+        if not os.getenv("CARTESIA_API_KEY"):
+            raise RuntimeError("CARTESIA_API_KEY is required for TTS_PROVIDER=cartesia")
+        return cartesia.TTS(language="en")
+    if provider == "openai":
+        return openai.TTS(
+            model="tts-1",
+            voice=os.getenv("OPENAI_TTS_VOICE", "alloy"),
+        )
+    raise RuntimeError(
+        f"Unsupported TTS_PROVIDER={provider}. OpenAI/cartesia are included; add and "
+        "configure a Kokoro or Piper LiveKit plugin before selecting it."
+    )
+
+
 def _participant_quality_consent(room) -> dict | None:
     """Return server-signed consent evidence; fail closed on missing notice metadata."""
     if os.getenv("QUALITY_LOGGING_ENABLED", "false").lower() != "true":
