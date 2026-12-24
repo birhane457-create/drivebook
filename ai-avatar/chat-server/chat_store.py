@@ -123,8 +123,8 @@ class ChatStore:
                 values,
             )
             conn.execute(
-                "UPDATE conversations SET updated_at = ?, expires_at = ? WHERE id = ?",
-                (now, expires_after(retention_days), conversation_id),
+                "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                (now, conversation_id),
             )
 
     def close_quality_session(self, token_hash: str) -> str | None:
@@ -150,6 +150,8 @@ class ChatStore:
             ).fetchone()
             quality_id = row["quality_session_id"] if row else None
             conn.execute("DELETE FROM conversations WHERE token_hash = ?", (token_hash,))
+        with self.connection() as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         return quality_id
 
     def purge_expired(self) -> list[str]:
@@ -160,6 +162,9 @@ class ChatStore:
             ).fetchall()
             quality_ids = [row["quality_session_id"] for row in rows if row["quality_session_id"]]
             conn.execute("DELETE FROM conversations WHERE expires_at <= ?", (utc_now(),))
+        if rows:
+            with self.connection() as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         return quality_ids
 
     def backup_to(self, destination: str | Path) -> str:
