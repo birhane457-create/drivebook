@@ -1,9 +1,11 @@
+import asyncio
 import hashlib
 import json
 import logging
 import os
 from pathlib import Path
 from uuid import uuid4
+from collections import deque
 
 from dotenv import load_dotenv
 
@@ -96,6 +98,7 @@ class DriveBookGuide(Agent):
     def __init__(self):
         super().__init__(instructions=GUIDE_INSTRUCTIONS)
         self.guide_state = SessionState()
+        self.pending_actions = deque()
 
     async def llm_node(self, chat_ctx, tools, model_settings):
         """Use the same structured Responses API runtime as text chat."""
@@ -106,6 +109,7 @@ class DriveBookGuide(Agent):
             if role and content:
                 messages.append({"role": role, "content": content[:4000]})
         if not messages:
+            self.pending_actions.append(None)
             yield "I didn't catch that. Could you repeat your question?"
             return
         try:
@@ -116,8 +120,10 @@ class DriveBookGuide(Agent):
                 api_key=os.getenv("OPENAI_API_KEY", ""),
                 instructions=GUIDE_INSTRUCTIONS,
             )
+            self.pending_actions.append(result.get("action"))
             yield result["reply"]
         except (GuideRuntimeError, GuideRuntimeTimeout):
+            self.pending_actions.append(None)
             logger.exception("Shared public guide runtime failed for voice turn")
             yield "I couldn't complete a reliable answer just now. Please try again."
 
@@ -130,6 +136,32 @@ async def entrypoint(ctx: JobContext):
         llm=openai.responses.LLM(model=os.getenv("GUIDE_MODEL") or os.getenv("OPENAI_MODEL", "gpt-4o-mini")),
         tts=build_tts(),
     )
+
+    guide_agent = DriveBookGuide()
+
+    @session.output.audio.on("playback_finished")
+    def on_guide_playback_finished(event):
+        if not guide_agent.pending_actions:
+            return
+        action = guide_agent.pending_actions.popleft()
+        if getattr(event, "interrupted", False) or not action:
+            return
+
+        async def publish_action():
+            try:
+                payload = json.dumps({
+                    "type": "guide_action",
+                    "action": action,
+                }).encode("utf-8")
+                await ctx.room.local_participant.publish_data(
+                    payload,
+                    reliable=True,
+                    topic="guide-action",
+                )
+            except Exception:
+                logger.exception("Could not publish the completed voice action card")
+
+        asyncio.create_task(publish_action())
 
     quality_store = None
     quality_session_id = None
@@ -186,7 +218,7 @@ async def entrypoint(ctx: JobContext):
                 logger.exception("Could not close the quality session record")
 
     try:
-        await session.start(room=ctx.room, agent=DriveBookGuide())
+        await session.start(room=ctx.room, agent=guide_agent)
         await session.say(GREETING)
     except Exception as exc:
         if quality_store and quality_session_id:
