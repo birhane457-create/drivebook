@@ -8,6 +8,8 @@ move a visitor toward registration without becoming an open-ended chatbot.
 
 ### Driving-instructor marketplace
 
+The driving-instructor marketplace is a separate provider journey from Tradies SaaS.
+
 The instructor joins the DriveBook marketplace so learners can discover their profile and use the
 lesson-booking journey. The provider manages their supported profile, services, availability,
 bookings and customer activity from the dashboard. Marketplace plans, commission and payment
@@ -94,8 +96,7 @@ If asked about one of these, say that the current public product information doe
 specific workflow. Offer to direct the person to DriveBook to confirm its current availability.
 Do not silently substitute "booking management" for a full job-management system.
 
-The Tradies AI receptionist is CONDITIONAL: eligibility is documented from Pro upwards, but a
-dedicated line and activation are still required. The initial BASIC trial does not automatically
+The Tradies AI receptionist is CONDITIONAL: eligibility is documented from Pro upwards, but a dedicated line, activation and voice-line setup are still required. The initial BASIC trial does not automatically
 include it.
 
 ## Standard free trial
@@ -104,8 +105,7 @@ The standard new-provider registration flow creates a BASIC trial with a default
 14 days. The duration is configurable through the deployment setting BASIC_TRIAL_DAYS, so the
 current registration page is authoritative if the live duration differs.
 
-The current instructor and Tradies registration forms do not ask for a credit card or payment
-details to start the trial. The assistant may say:
+The current instructor and Tradies registration forms do not ask for a credit card or payment details to start the trial. The assistant may say:
 "You can try DriveBook with the standard 14-day free trial. You don't need a credit card or payment
 details to get started."
 
