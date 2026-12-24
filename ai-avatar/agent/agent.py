@@ -6,6 +6,9 @@ from pathlib import Path
 from uuid import uuid4
 
 from dotenv import load_dotenv
+
+load_dotenv()
+
 from livekit.agents import Agent, AgentSession, JobContext, WorkerOptions, cli
 from livekit.plugins import openai, silero
 
@@ -13,7 +16,6 @@ from quality_store import QualityStore
 from guide_core import GUIDE_INSTRUCTIONS, GREETING, KNOWLEDGE
 
 
-load_dotenv()
 logger = logging.getLogger("drivebook.guide")
 
 

@@ -1,7 +1,9 @@
-"""Tests for consented text-history storage and request validation."""
+"""Tests for consented text-history storage, API retrieval and request validation."""
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import hashlib
+import importlib.util
+import os
 import sys
 import tempfile
 import unittest
@@ -58,6 +60,93 @@ class ChatHistoryStoreTests(unittest.TestCase):
             {"role": "user", "content": "I am a plumber"},
         ])
         self.assertEqual([m["role"] for m in cleaned], ["assistant", "user"])
+
+
+class ChatApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tempdir = tempfile.TemporaryDirectory()
+        os.environ["CHAT_DB_PATH"] = str(Path(cls.tempdir.name) / "chat-api.sqlite3")
+        os.environ["APP_ENV"] = "test"
+        os.environ["OPENAI_API_KEY"] = "test-key"
+        os.environ["QUALITY_LOGGING_ENABLED"] = "false"
+        spec = importlib.util.spec_from_file_location("drivebook_text_chat_test_app", CHAT_DIR / "app.py")
+        cls.api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.api)
+
+        async def fake_model(messages):
+            return "This is a test reply."
+
+        cls.api.complete_with_model = fake_model
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tempdir.cleanup()
+
+    def setUp(self):
+        with self.api.store.connection() as conn:
+            conn.execute("DELETE FROM conversations")
+
+    def test_saved_chat_cookie_restores_messages_and_delete_removes_history(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(self.api.app) as client:
+            headers = {"Origin": "http://testserver"}
+            created = client.post(
+                "/api/chat/session",
+                headers=headers,
+                json={
+                    "save_history": True,
+                    "initial_messages": [{"role": "assistant", "content": "Welcome"}],
+                    "quality_logging_consent": False,
+                },
+            )
+            self.assertEqual(created.status_code, 200)
+            cookie = created.headers.get("set-cookie", "").lower()
+            self.assertIn("httponly", cookie)
+            self.assertIn("samesite=strict", cookie)
+            self.assertIn("path=/api/chat", cookie)
+
+            sent = client.post(
+                "/api/chat/messages",
+                headers=headers,
+                json={"message": "I am a plumber"},
+            )
+            self.assertEqual(sent.status_code, 200)
+            self.assertEqual(sent.json()["reply"], "This is a test reply.")
+
+            restored = client.get("/api/chat/session")
+            self.assertTrue(restored.json()["saved"])
+            self.assertEqual(
+                [item["content"] for item in restored.json()["messages"]],
+                ["Welcome", "I am a plumber", "This is a test reply."],
+            )
+
+            deleted = client.delete("/api/chat/session", headers=headers)
+            self.assertEqual(deleted.status_code, 200)
+            self.assertFalse(client.get("/api/chat/session").json()["saved"])
+
+    def test_history_creation_requires_explicit_consent(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(self.api.app) as client:
+            response = client.post(
+                "/api/chat/session",
+                headers={"Origin": "http://testserver"},
+                json={"save_history": False},
+            )
+            self.assertEqual(response.status_code, 400)
+
+    def test_state_changing_requests_reject_cross_origin(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(self.api.app) as client:
+            response = client.post(
+                "/api/chat/session",
+                headers={"Origin": "https://attacker.example"},
+                json={"save_history": True},
+            )
+            self.assertEqual(response.status_code, 403)
 
 
 if __name__ == "__main__":
