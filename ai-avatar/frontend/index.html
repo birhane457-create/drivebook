@@ -58,6 +58,7 @@
     .voice-line { margin:8px 0; }
     .voice-line .who { font-size:11px; color:#768096; display:block; }
     .actions { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:14px; }
+    .actions[hidden] { display:none; }
     .actions a { text-decoration:none; text-align:center; color:var(--ink); background:white; border:1px solid var(--line); border-radius:12px; padding:13px 10px; font-weight:700; }
     @media(max-width:560px) {
       main { padding:10px 12px 28px; }
@@ -88,6 +89,7 @@
       <span id="chatStatus" class="status" role="status" aria-live="polite">Loading…</span>
     </div>
     <div id="chatMessages" class="chat-messages" aria-live="polite"></div>
+    <div id="chatActionCards" class="actions" aria-label="Suggested next step" hidden></div>
     <form id="chatForm" class="chat-form">
       <textarea id="chatInput" maxlength="4000" rows="2" placeholder="What kind of business do you run, and what would you like DriveBook to help with?" aria-label="Your message"></textarea>
       <button id="sendMessage" type="submit" disabled>Send</button>
@@ -153,6 +155,7 @@
   const chatInput = document.getElementById('chatInput');
   const sendMessage = document.getElementById('sendMessage');
   const chatMessages = document.getElementById('chatMessages');
+  const chatActionCards = document.getElementById('chatActionCards');
   const chatStatus = document.getElementById('chatStatus');
   const historyStatus = document.getElementById('historyStatus');
   const saveHistory = document.getElementById('saveHistory');
@@ -204,6 +207,23 @@
       chatMessages.appendChild(article);
     });
     chatMessages.scrollTop = chatMessages.scrollHeight;
+  }
+
+  function renderActionCard(action) {
+    chatActionCards.replaceChildren();
+    chatActionCards.hidden = true;
+    if (!action || typeof action.url !== 'string' || typeof action.label !== 'string') return;
+    let destination;
+    try { destination = new URL(action.url); } catch (_) { return; }
+    if (destination.protocol !== 'https:' ||
+        !['drivebook.com.au', 'www.drivebook.com.au', 'drivebook.au', 'www.drivebook.au'].includes(destination.hostname)) return;
+    const link = document.createElement('a');
+    link.href = destination.href;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = action.label;
+    chatActionCards.appendChild(link);
+    chatActionCards.hidden = false;
   }
 
   function setChatStatus(message) {
@@ -333,6 +353,7 @@
     setChatStatus('DriveBook is responding…');
     const previousMessages = chatMessagesState.map(item => ({ role:item.role, content:item.content }));
     chatMessagesState.push({ role:'user', content:message });
+    renderActionCard(null);
     renderChat();
     chatInput.value = '';
 
@@ -363,6 +384,7 @@
       }).then(readJson);
 
       chatMessagesState.push({ role:'assistant', content:result.reply });
+      renderActionCard(result.action);
       setChatStatus('Ready');
       updateHistoryControls();
     } catch (error) {
@@ -459,6 +481,13 @@
       });
       const tokenData = await readJson(tokenResponse);
       room = new LK.Room();
+      room.on(LK.RoomEvent.DataReceived, (payload, participant, kind, topic) => {
+        if (topic && topic !== 'guide-action') return;
+        try {
+          const event = JSON.parse(new TextDecoder().decode(payload));
+          if (event.type === 'guide_action') renderActionCard(event.action);
+        } catch (_) { /* Ignore unrelated or malformed room data. */ }
+      });
       room.on(LK.RoomEvent.TrackSubscribed, (track, publication, participant) => {
         if (track.kind === 'audio') {
           const audio = track.attach();
