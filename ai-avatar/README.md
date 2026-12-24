@@ -32,6 +32,33 @@ the DriveBook application backend and cannot create accounts or change business 
 - A subscription entitlement does not mean a capability has been configured or activated.
 - Never invent requirements, prices, entitlements or operational status.
 
+## Shared public-guide runtime
+
+Text chat and LiveKit voice now call the same `agent/guide_runtime.py` reasoning function.
+Each completed turn makes one OpenAI Responses API request using strict JSON Schema output.
+The runtime keeps explicit visitor facts separate from replaceable inferences, enforces bounded
+session state (1,200 serialized characters), and uses a process-local cache with a 15-minute TTL
+and a maximum of 2,000 sessions. Text state is held behind an HttpOnly, short-lived browser cookie;
+voice state exists only for the LiveKit agent session. No permanent visitor profile is created.
+
+The model may propose an action ID, but Python validates the visitor category and resolves the
+destination from the allowlisted Action Registry. The model cannot supply a URL. Text action cards
+are rendered from the validated response. Voice action cards are sent to the browser only after
+the associated speech playback finishes without interruption.
+
+The current runtime waits for the completed structured response before passing the answer to TTS.
+Incremental JSON-field streaming and provisional sentence delivery are not implemented yet; this
+is a remaining latency/streaming acceptance item. An incomplete or invalid response is rejected
+without updating session state or publishing an action card.
+
+Set `GUIDE_MODEL` to select the same reasoning model for text and voice. The default remains
+`gpt-4o-mini`; benchmark model identifiers must be verified against the connected API account
+before use. Do not assume the proposed Luna/Sol benchmark names are available.
+
+The current branch adds unit coverage for state bounds, category/action guards and ephemeral cache
+limits. The full 65-scenario text/voice acceptance suite, 30 held-out scenarios, conversion/resolution
+telemetry and model-cost benchmarking remain outstanding and must pass before production launch.
+
 ## Conversation quality system
 
 The quality system is separate from the DriveBook application database. It uses a private SQLite
