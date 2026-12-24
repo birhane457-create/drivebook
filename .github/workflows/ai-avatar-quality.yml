@@ -7,6 +7,7 @@ on:
       - feat/avatar-tradies-knowledge
       - feat/avatar-text-chat
       - feat/avatar-public-onboarding
+      - feat/public-ai-guide-runtime-v1
     paths:
       - "ai-avatar/**"
       - ".github/workflows/ai-avatar-quality.yml"
