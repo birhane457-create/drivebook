@@ -175,7 +175,7 @@ async def entrypoint(ctx: JobContext):
             quality_store.start_session(
                 session_id=quality_session_id,
                 room_name=getattr(ctx.room, "name", "unknown"),
-                model_name=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+                model_name=os.getenv("GUIDE_MODEL") or os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
                 prompt_version=hashlib.sha256(GUIDE_INSTRUCTIONS.encode("utf-8")).hexdigest(),
                 knowledge_version=hashlib.sha256(KNOWLEDGE.encode("utf-8")).hexdigest(),
                 consent_notice_version=consent_evidence["notice_version"],
