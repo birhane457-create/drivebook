@@ -6,7 +6,7 @@ The Tradies registration flow currently supports these industries:
 - Plumbing / plumber.
 - Electrical / electrician.
 - Beauty and personal care.
-- Tax and accounting.
+- Tax and accounting (tax/accounting).
 
 Builders (building), handyman and cleaning are shown as coming soon on the registration form.
 Do not tell those businesses they can complete the current Tradies registration; the form directs
