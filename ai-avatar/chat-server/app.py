@@ -18,7 +18,11 @@ from fastapi.responses import JSONResponse
 from chat_app_helpers import MAX_MESSAGE_CHARS, validate_history
 from chat_store import ChatStore, expires_after, utc_now
 from guide_core import GUIDE_INSTRUCTIONS, GREETING, KNOWLEDGE
-from guide_runtime import (\n    EphemeralSessionStore, TURN_SCHEMA, apply_completed_turn,\n    build_state_context, state_from_dict,\n)\nfrom quality_store import QualityStore
+from guide_runtime import (
+    EphemeralSessionStore, GuideRuntimeError, GuideRuntimeTimeout,
+    run_guide_turn, state_from_dict,
+)
+from quality_store import QualityStore
 
 
 logging.basicConfig(level=os.getenv("CHAT_LOG_LEVEL", "INFO").upper())
