@@ -279,6 +279,15 @@ async def create_session(request: Request):
         "quality_review_active": bool(quality_session_id),
     })
     result.set_cookie(
+        GUIDE_STATE_COOKIE,
+        secrets.token_urlsafe(24),
+        max_age=900,
+        httponly=True,
+        secure=APP_ENV == "production",
+        samesite="strict",
+        path=COOKIE_PATH,
+    )
+    result.set_cookie(
         COOKIE_NAME,
         token,
         max_age=HISTORY_DAYS * 86400,
@@ -326,7 +335,11 @@ async def send_message(request: Request):
             raise HTTPException(status_code=400, detail="Invalid conversation history.") from exc
 
     model_messages = [*history, {"role": "user", "content": message}][-20:]
-    guide_session_id = request.cookies.get(GUIDE_STATE_COOKIE) or secrets.token_urlsafe(24)
+    guide_session_id = request.cookies.get(GUIDE_STATE_COOKIE) or ""
+    if not (16 <= len(guide_session_id) <= 128) or not all(
+        character.isalnum() or character in "-_" for character in guide_session_id
+    ):
+        guide_session_id = secrets.token_urlsafe(24)
     async with guide_lock(guide_session_id):
         current_state = guide_state_store.get(guide_session_id)
         working_state = state_from_dict(current_state.to_dict())
@@ -380,6 +393,13 @@ async def delete_session(request: Request):
     result = JSONResponse({"saved": False, "deleted": True})
     result.delete_cookie(
         COOKIE_NAME,
+        path=COOKIE_PATH,
+        httponly=True,
+        secure=APP_ENV == "production",
+        samesite="strict",
+    )
+    result.delete_cookie(
+        GUIDE_STATE_COOKIE,
         path=COOKIE_PATH,
         httponly=True,
         secure=APP_ENV == "production",
