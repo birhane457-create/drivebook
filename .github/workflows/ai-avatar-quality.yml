@@ -6,6 +6,7 @@ on:
       - feat/avatar-guide-knowledge
       - feat/avatar-tradies-knowledge
       - feat/avatar-text-chat
+      - feat/avatar-public-onboarding
     paths:
       - "ai-avatar/**"
       - ".github/workflows/ai-avatar-quality.yml"
