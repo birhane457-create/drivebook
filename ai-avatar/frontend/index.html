@@ -74,8 +74,8 @@
 <body>
 <main>
   <section class="hero">
-    <h1>See what DriveBook can do for your business</h1>
-    <p>Tell me what kind of business you run. I'll show you the tools most relevant to your goals, explain the free trial and guide you through getting started. You can ask a specific question or switch to voice.</p>
+    <h1>Find the right DriveBook path</h1>
+    <p>Looking for driving lessons, joining as an instructor, or running a service business? Tell me what you need and I'll point you to the right information and next step. You can ask a specific question or switch to voice.</p>
   </section>
 
   <div class="mode-tabs" role="group" aria-label="Choose how to communicate">
@@ -85,12 +85,12 @@
 
   <section id="textPanel" class="panel">
     <div class="panel-head">
-      <strong>Find the right DriveBook setup</strong>
+      <strong>Ask the DriveBook guide</strong>
       <span id="chatStatus" class="status" role="status" aria-live="polite">Loading…</span>
     </div>
     <div id="chatMessages" class="chat-messages" aria-live="polite"></div>
     <form id="chatForm" class="chat-form">
-      <textarea id="chatInput" maxlength="4000" rows="2" placeholder="What kind of business do you run, and what would you like DriveBook to help with?" aria-label="Your message"></textarea>
+      <textarea id="chatInput" maxlength="4000" rows="2" placeholder="Ask about driving lessons, becoming an instructor, or using DriveBook for your business." aria-label="Your message"></textarea>
       <button id="sendMessage" type="submit" disabled>Send</button>
     </form>
 
@@ -138,7 +138,7 @@
 
   <div id="chatActionCards" class="actions" aria-label="Suggested next step" hidden></div>
   <div class="actions">
-    <a href="https://drivebook.com.au" target="_blank" rel="noreferrer">Explore Driving Instructors</a>
+    <a href="https://drivebook.com.au/book" target="_blank" rel="noreferrer">Find Driving Instructors</a>
     <a href="https://drivebook.au" target="_blank" rel="noreferrer">Explore DriveBook for Tradies</a>
   </div>
   <p class="notice">This public guide provides approved product information and registration guidance only. It cannot access private accounts or dashboards, create accounts, configure services, make bookings or process payments.</p>
@@ -174,7 +174,7 @@
   const voiceQualityConsent = document.getElementById('voiceQualityConsent');
   const enableAudio = document.getElementById('enableAudio');
 
-  const fallbackGreeting = "G'day! I'm DriveBook's business and onboarding guide. Tell me what kind of business you run, and I'll show you the DriveBook tools most relevant to it and how to start a free trial.";
+  const fallbackGreeting = "G'day! I'm DriveBook's guide. I can help you find driving lessons, learn about joining as an instructor, or explore DriveBook for your service business. What are you trying to do today?";
   let chatMessagesState = [];
   let savedHistory = false;
   let qualityReviewActive = false;
