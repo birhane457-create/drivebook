@@ -14,6 +14,7 @@ from livekit.plugins import openai, silero
 
 from quality_store import QualityStore
 from guide_core import GUIDE_INSTRUCTIONS, GREETING, KNOWLEDGE
+from guide_runtime import GuideRuntimeError, GuideRuntimeTimeout, SessionState, run_guide_turn
 
 
 logger = logging.getLogger("drivebook.guide")
@@ -94,6 +95,31 @@ def _message_text(message) -> str:
 class DriveBookGuide(Agent):
     def __init__(self):
         super().__init__(instructions=GUIDE_INSTRUCTIONS)
+        self.guide_state = SessionState()
+
+    async def llm_node(self, chat_ctx, tools, model_settings):
+        """Use the same structured Responses API runtime as text chat."""
+        messages = []
+        for item in getattr(chat_ctx, "items", []):
+            role = _message_role(item)
+            content = _message_text(item)
+            if role and content:
+                messages.append({"role": role, "content": content[:4000]})
+        if not messages:
+            yield "I didn't catch that. Could you repeat your question?"
+            return
+        try:
+            result, self.guide_state = await run_guide_turn(
+                messages[-20:],
+                self.guide_state,
+                model=os.getenv("GUIDE_MODEL") or os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+                api_key=os.getenv("OPENAI_API_KEY", ""),
+                instructions=GUIDE_INSTRUCTIONS,
+            )
+            yield result["reply"]
+        except (GuideRuntimeError, GuideRuntimeTimeout):
+            logger.exception("Shared public guide runtime failed for voice turn")
+            yield "I couldn't complete a reliable answer just now. Please try again."
 
 
 async def entrypoint(ctx: JobContext):
@@ -101,7 +127,7 @@ async def entrypoint(ctx: JobContext):
     session = AgentSession(
         vad=silero.VAD.load(),
         stt=build_stt(),
-        llm=openai.LLM(model=os.getenv("OPENAI_MODEL", "gpt-4o-mini")),
+        llm=openai.responses.LLM(model=os.getenv("GUIDE_MODEL") or os.getenv("OPENAI_MODEL", "gpt-4o-mini")),
         tts=build_tts(),
     )
 
