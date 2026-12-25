@@ -9,20 +9,20 @@ datasource db {
 }
 
 model User {
-  id                      String        @id @default(cuid())
-  email                   String        @unique
+  id                      String                  @id @default(cuid())
+  email                   String                  @unique
   password                String?
   name                    String?
-  role                    String        @default("CLIENT")
+  role                    String                  @default("CLIENT")
   providerId              String?
   resetToken              String?
   resetTokenExpiry        DateTime?
   termsAcceptedAt         DateTime?
   termsVersion            String?
-  ageDeclaration          Boolean       @default(false)
-  createdAt               DateTime      @default(now())
-  updatedAt               DateTime      @updatedAt
-  emailVerified           Boolean       @default(false)
+  ageDeclaration          Boolean                 @default(false)
+  createdAt               DateTime                @default(now())
+  updatedAt               DateTime                @updatedAt
+  emailVerified           Boolean                 @default(false)
   emailVerifiedAt         DateTime?
   verificationToken       String?
   verificationTokenExpiry DateTime?
@@ -30,7 +30,7 @@ model User {
   // Kept separate from resetToken to prevent cross-flow token collision
   ownershipOtpToken       String?
   ownershipOtpExpiry      DateTime?
-  ownershipOtpAttempts    Int           @default(0)
+  ownershipOtpAttempts    Int                     @default(0)
   customers               Customer[]
   wallet                  ClientWallet?
   provider                Provider?
@@ -45,33 +45,33 @@ model User {
 /// preferredProviderId is optional â€” the customer's preferred provider for bookings.
 /// For driving schools the preferred instructor is set here; for walk-in beauty studios it may be null.
 model Customer {
-  id                   String           @id @default(cuid())
-  userId               String?
-  businessId           String?
-  preferredProviderId  String?
-  name                 String
-  email                String
-  phone                String
-  defaultPickupAddress String?
-  defaultPickupLat     Float?
-  defaultPickupLng     Float?
-  notes                String?
+  id                     String            @id @default(cuid())
+  userId                 String?
+  businessId             String?
+  preferredProviderId    String?
+  name                   String
+  email                  String
+  phone                  String
+  defaultPickupAddress   String?
+  defaultPickupLat       Float?
+  defaultPickupLng       Float?
+  notes                  String?
   // Status: ACTIVE (default), SUSPENDED (provider blocked them), DELETED (soft delete)
   // MARKETPLACE: always ACTIVE (no suspension needed)
   // SAAS: can be ACTIVE or SUSPENDED (provider controls access)
-  status               String           @default("ACTIVE")
+  status                 String            @default("ACTIVE")
   // Soft delete timestamp — never hard delete customers with bookings/transactions
   // Preserves referential integrity for financial records and audit trails
-  deletedAt            DateTime?
-  deletedBy            String?          // Provider ID who deleted the client
-  createdAt            DateTime         @default(now())
-  updatedAt            DateTime         @updatedAt
-  bookings             Booking[]
-  user                 User?            @relation(fields: [userId], references: [id])
-  pdaTestBookings      PDATestBooking[]
-  quotes               Quote[]
+  deletedAt              DateTime?
+  deletedBy              String? // Provider ID who deleted the client
+  createdAt              DateTime          @default(now())
+  updatedAt              DateTime          @updatedAt
+  bookings               Booking[]
+  user                   User?             @relation(fields: [userId], references: [id])
+  pdaTestBookings        PDATestBooking[]
+  quotes                 Quote[]
   financialLedgerEntries FinancialLedger[]
-  
+
   @@index([preferredProviderId, deletedAt])
   @@index([email, deletedAt])
 }
@@ -81,127 +81,127 @@ model Customer {
 /// A plumber, electrician, or beauty therapist has a Provider record here
 /// and no DrivingProviderProfile record at all.
 model Provider {
-  voiceCallbacks VoiceCallback[]
-  id                        String             @id @default(cuid())
-  userId                    String?            @unique
-  name                      String
-  phone                     String
-  hourlyRate                Float
-  serviceAreas              String?
-  copilotAgentEndpoint      String?
-  bio                       String?
-  languages                 String?
-  baseAddress               String?
-  serviceRadiusKm           Float?
-  isActive                  Boolean            @default(true)
-  isVerified                Boolean            @default(false)
-  isFeatured                Boolean            @default(false)
-  averageRating             Float?
-  totalReviews              Int                @default(0)
-  subscriptionTier          String             @default("BASIC")
-  subscriptionStatus        String             @default("TRIAL")
-  trialEndsAt               DateTime?
+  voiceCallbacks                VoiceCallback[]
+  id                            String             @id @default(cuid())
+  userId                        String?            @unique
+  name                          String
+  phone                         String
+  hourlyRate                    Float
+  serviceAreas                  String?
+  copilotAgentEndpoint          String?
+  bio                           String?
+  languages                     String?
+  baseAddress                   String?
+  serviceRadiusKm               Float?
+  isActive                      Boolean            @default(true)
+  isVerified                    Boolean            @default(false)
+  isFeatured                    Boolean            @default(false)
+  averageRating                 Float?
+  totalReviews                  Int                @default(0)
+  subscriptionTier              String             @default("BASIC")
+  subscriptionStatus            String             @default("TRIAL")
+  trialEndsAt                   DateTime?
   // Account type â€” INDIVIDUAL (default) or BUSINESS (multi-provider).
-  accountType               String             @default("INDIVIDUAL")
+  accountType                   String             @default("INDIVIDUAL")
   // Business model â€” MARKETPLACE (platform operates discovery+payments) or SAAS (provider brings own clients).
   // MARKETPLACE = driving today. SAAS = tradies, driving schools (Phase 2).
-  businessModel             String             @default("SAAS")
+  businessModel                 String             @default("SAAS")
   // Payment routing â€” PLATFORM (marketplace, platform collects) or DIRECT (SaaS, provider collects).
-  paymentMode               String             @default("PLATFORM")
-  customDomain              String?
-  brandedBookingPage        Boolean            @default(false)
-  brandLogo                 String?
-  brandColorPrimary         String?
-  brandColorSecondary       String?
-  showBrandingOnBookingPage Boolean            @default(false)
-  maxProviders              Int                @default(1)
-  stripeCustomerId          String?            @unique
-  stripeAccountId           String?
-  stripeSubscriptionId      String?
-  profileImage              String?
+  paymentMode                   String             @default("PLATFORM")
+  customDomain                  String?
+  brandedBookingPage            Boolean            @default(false)
+  brandLogo                     String?
+  brandColorPrimary             String?
+  brandColorSecondary           String?
+  showBrandingOnBookingPage     Boolean            @default(false)
+  maxProviders                  Int                @default(1)
+  stripeCustomerId              String?            @unique
+  stripeAccountId               String?
+  stripeSubscriptionId          String?
+  profileImage                  String?
   // documentsVerified â€” used by extension-driven compliance flows (e.g. driving).
   // Null/false for business types that do not require document verification.
-  documentsVerified         Boolean            @default(false)
-  documentsVerifiedAt       DateTime?
+  documentsVerified             Boolean            @default(false)
+  documentsVerifiedAt           DateTime?
   // approvalStatus â€” used when the platform vets providers before they go live.
   // Not all business types require this; defaults to PENDING for safety.
-  approvalStatus            String             @default("PENDING")
-  workingHours              Json?
-  policyExceptionCount      Int                @default(0)
-  allowedDurations          Json?
-  bookingBufferMinutes      Int?
-  enableTravelTime          Boolean            @default(false)
-  travelTimeMinutes         Int?
-  payoutMethod              String             @default("stripe_connect")
-  bankBsb                   String?
-  bankAccount               String?
-  bankAccountName           String?
-  abn                       String?
-  abnVerified               Boolean            @default(false)
-  abnStatus                 String?
-  abnEntityName             String?
-  abnVerifiedAt             DateTime?
-  abnVerifiedBy             String?
-  gstRegistered             Boolean            @default(false)
-  withholdingTaxRate        Decimal            @default(47) @db.Decimal(5, 2)
-  syncGoogleCalendar        Boolean            @default(false)
-  googleAccessToken         String?
-  googleRefreshToken        String?
-  googleTokenExpiry         DateTime?
-  googleCalendarId          String?
-  calendarBufferMode        String?
-  whatsapp                  String?
-  instagram                 String?
-  facebook                  String?
-  yearsExperience           Int?
-  domainVerified            Boolean            @default(false)
-  domainVerifiedAt          DateTime?
+  approvalStatus                String             @default("PENDING")
+  workingHours                  Json?
+  policyExceptionCount          Int                @default(0)
+  allowedDurations              Json?
+  bookingBufferMinutes          Int?
+  enableTravelTime              Boolean            @default(false)
+  travelTimeMinutes             Int?
+  payoutMethod                  String             @default("stripe_connect")
+  bankBsb                       String?
+  bankAccount                   String?
+  bankAccountName               String?
+  abn                           String?
+  abnVerified                   Boolean            @default(false)
+  abnStatus                     String?
+  abnEntityName                 String?
+  abnVerifiedAt                 DateTime?
+  abnVerifiedBy                 String?
+  gstRegistered                 Boolean            @default(false)
+  withholdingTaxRate            Decimal            @default(47) @db.Decimal(5, 2)
+  syncGoogleCalendar            Boolean            @default(false)
+  googleAccessToken             String?
+  googleRefreshToken            String?
+  googleTokenExpiry             DateTime?
+  googleCalendarId              String?
+  calendarBufferMode            String?
+  whatsapp                      String?
+  instagram                     String?
+  facebook                      String?
+  yearsExperience               Int?
+  domainVerified                Boolean            @default(false)
+  domainVerifiedAt              DateTime?
   // WLA-012: optional FK to Business — one Business can have multiple Providers.
   // Null for standalone/individual Providers that are not part of a Business.
   // The biz_ migration convention is replaced by this proper relation.
-  businessId                String?
+  businessId                    String?
   // V-11 FIX: add @unique to match BusinessBranding.customSlug policy.
   // The business branding PUT checks BusinessBranding uniqueness then mirrors
   // the slug to Provider. Without this constraint a legacy PUT could create
   // duplicates that cause arbitrary public resolution via findFirst.
-  customSlug                String?            @unique
-  baseAddressLat            Float?
-  baseAddressLng            Float?
-  baseLatitude              Float?
-  baseLongitude             Float?
-  acceptingBookings         Boolean            @default(true)
+  customSlug                    String?            @unique
+  baseAddressLat                Float?
+  baseAddressLng                Float?
+  baseLatitude                  Float?
+  baseLongitude                 Float?
+  acceptingBookings             Boolean            @default(true)
   // Minimum advance notice required for online bookings (hours).
   // Slots within this window are rejected at booking creation with a clear message.
   // Default 2 hours. Instructor configures this in dashboard settings.
-  minAdvanceHours           Int                @default(2)
-  chargesEnabled            Boolean            @default(false)
-  payoutHold                Boolean            @default(false)
-  payoutHoldReason          String?
-  payoutsEnabled            Boolean            @default(false)
-  videoUrl                  String?
-  specialties               String?
-  suburb                    String?
-  state                     String?
-  postcode                  String?
-  timezone                  String?
-  businessName              String?
-  bookings                  Booking[]
-  user                      User?              @relation(fields: [userId], references: [id])
-  expenses                  ProviderExpense[]
-  pdaBookings               PDATestBooking[]
-  pdaConfigs                PDATestConfig[]
-  slotReservations          SlotReservation[]
-  subscriptions             Subscription[]
-  cardOrders                CardOrder[]
-  voiceLineRecord           TwilioPhoneNumber? @relation("AssignedToProvider")
-  voiceLine                 ProviderVoiceLine?
-  quotes                    Quote[]
+  minAdvanceHours               Int                @default(2)
+  chargesEnabled                Boolean            @default(false)
+  payoutHold                    Boolean            @default(false)
+  payoutHoldReason              String?
+  payoutsEnabled                Boolean            @default(false)
+  videoUrl                      String?
+  specialties                   String?
+  suburb                        String?
+  state                         String?
+  postcode                      String?
+  timezone                      String?
+  businessName                  String?
+  bookings                      Booking[]
+  user                          User?              @relation(fields: [userId], references: [id])
+  expenses                      ProviderExpense[]
+  pdaBookings                   PDATestBooking[]
+  pdaConfigs                    PDATestConfig[]
+  slotReservations              SlotReservation[]
+  subscriptions                 Subscription[]
+  cardOrders                    CardOrder[]
+  voiceLineRecord               TwilioPhoneNumber? @relation("AssignedToProvider")
+  voiceLine                     ProviderVoiceLine?
+  quotes                        Quote[]
   // WLA-012: optional relation to Business
   // Industry / business type — persisted at registration so the session can
   // read it directly instead of inferring from businessModel. Values: 'driving',
   // 'plumber', 'electrician', 'beauty', 'tax', 'other'. This is separate from
   // businessModel (MARKETPLACE/SAAS) and paymentMode (PLATFORM/DIRECT).
-  industry                  String?
+  industry                      String?
   // Organisation type — separate from accountType and businessModel.
   // INDIVIDUAL_INSTRUCTOR: driving instructor operating independently.
   // DRIVING_SCHOOL: school with multiple instructors (designed, not yet enabled).
@@ -211,23 +211,23 @@ model Provider {
   // NULL: existing providers registered before this field was introduced.
   //   Cannot be reliably classified from DB evidence alone.
   //   New registrations always receive an explicit value from the API.
-  organisationType          String?    // nullable — existing rows get NULL; new rows explicitly set
+  organisationType              String? // nullable — existing rows get NULL; new rows explicitly set
   // Commercial agreement — type and status derived server-side from businessModel.
   // Type: MARKETPLACE_TERMS | SAAS_TERMS
   // Status: PENDING (terms not yet published/accepted) | ACCEPTED
   // SaaS Terms remain PENDING until the SaaS Terms document is published.
   // Marketplace Terms use the existing termsAcceptedAt / termsVersion on User.
-  commercialAgreementType    String?
-  commercialAgreementStatus  String     @default("PENDING")
-  commercialAgreementVersion String?
+  commercialAgreementType       String?
+  commercialAgreementStatus     String             @default("PENDING")
+  commercialAgreementVersion    String?
   commercialAgreementAcceptedAt DateTime?
   // Privacy consent — separate from commercial agreement.
   // Recorded at registration; version and timestamp preserved independently.
-  privacyPolicyVersion       String?
-  privacyPolicyAcceptedAt    DateTime?
-  business                  Business?          @relation(fields: [businessId], references: [id])
+  privacyPolicyVersion          String?
+  privacyPolicyAcceptedAt       DateTime?
+  business                      Business?          @relation(fields: [businessId], references: [id])
   // Provider discovery answers (optional onboarding step)
-  discovery                 ProviderDiscovery?
+  discovery                     ProviderDiscovery?
 
   @@index([state, suburb])
   // C3-0E Stage 6: mirrors tracked migration 20261103000001_wla_012_provider_business_fk
@@ -238,73 +238,73 @@ model Provider {
 /// onboarding step. Stores which capabilities interest the provider and any
 /// free-text "other needs". Separate from entitlements and permissions.
 model ProviderDiscovery {
-  id              String   @id @default(cuid())
-  providerId      String   @unique
+  id            String   @id @default(cuid())
+  providerId    String   @unique
   // JSON array of selected capability keys: e.g. ["reports", "website", "ai", "booking", "crm", "automation"]
-  selectedGoals   Json?
+  selectedGoals Json?
   // Optional free-text response for "anything else you'd like DriveBook to help with"
-  otherNeeds      String?
+  otherNeeds    String?
   // Whether the provider skipped discovery (to allow completing later)
-  skipped         Boolean  @default(false)
-  submittedAt     DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  skipped       Boolean  @default(false)
+  submittedAt   DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
-  provider        Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
 
   @@index([providerId])
 }
 
 model TwilioPhoneNumber {
-  id           String    @id @default(cuid())
-  sid          String    @unique
-  phoneNumber  String    @unique
+  id           String  @id @default(cuid())
+  sid          String  @unique
+  phoneNumber  String  @unique
   friendlyName String?
   areaCode     String?
 
   /// Pool status: AVAILABLE | ASSIGNED | PROVISIONING | FAILED | QUARANTINE
-  status       String    @default("AVAILABLE")
+  status String @default("AVAILABLE")
 
   /// Twilio Account SID that owns this number (shared DriveBook subaccount).
   /// Null for numbers entered manually from the Twilio console.
-  accountSid   String?
+  accountSid String?
 
   /// Vapi phone-number ID (PhoneNumber.id in the Vapi API).
   /// Set after the number is registered in Vapi and linked to an assistant.
-  vapiPhoneNumberId     String?   @unique
+  vapiPhoneNumberId String? @unique
 
   /// Provisioning lifecycle: MANUAL | PROVISIONING | PROVISIONED | VAPI_LINKED | FAILED | RELEASED
-  provisioningStatus    String    @default("MANUAL")
+  provisioningStatus String @default("MANUAL")
 
   /// Last error from Twilio or Vapi provisioning or health-check attempt.
-  provisioningError     String?
+  provisioningError String?
 
   /// When this number was purchased via the Twilio API. Null for manual entries.
-  purchasedAt           DateTime? @db.Timestamptz(6)
+  purchasedAt DateTime? @db.Timestamptz(6)
 
   /// Timestamp of the last successful operational health verification.
-  lastVerifiedAt        DateTime? @db.Timestamptz(6)
+  lastVerifiedAt DateTime? @db.Timestamptz(6)
 
   /// True when the number is held in quarantine pending admin review.
   /// Quarantined numbers cannot be assigned.
-  isQuarantined         Boolean   @default(false)
+  isQuarantined Boolean @default(false)
 
   /// Lifetime count of inbound calls this line answered via assistant
   /// resolution (successful assistant-request responses only). Basis for
   /// admin usage visibility and the anomaly highlight.
-  answeredCalls         Int       @default(0)
+  answeredCalls Int @default(0)
 
   /// Timestamp of the most recent successfully resolved inbound call.
-  lastCallAt            DateTime? @db.Timestamptz(6)
+  lastCallAt DateTime? @db.Timestamptz(6)
 
-  assignedTo   String?   @unique
-  assignedAt   DateTime? @db.Timestamptz(6)
-  assignedBy   String?
-  releasedAt   DateTime? @db.Timestamptz(6)
-  releasedBy   String?
-  notes        String?
-  createdAt    DateTime  @default(now()) @db.Timestamptz(6)
-  updatedAt    DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
-  provider     Provider? @relation("AssignedToProvider", fields: [assignedTo], references: [id], onUpdate: NoAction)
+  assignedTo String?   @unique
+  assignedAt DateTime? @db.Timestamptz(6)
+  assignedBy String?
+  releasedAt DateTime? @db.Timestamptz(6)
+  releasedBy String?
+  notes      String?
+  createdAt  DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt  DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+  provider   Provider? @relation("AssignedToProvider", fields: [assignedTo], references: [id], onUpdate: NoAction)
 
   @@index([status])
   @@index([provisioningStatus])
@@ -317,28 +317,28 @@ model TwilioPhoneNumber {
 /// denormalised mirror for the driving dashboard only — do not write to them
 /// directly for assignment decisions.
 model ProviderVoiceLine {
-  id                String    @id @default(cuid())
-  providerId        String    @unique
+  id         String @id @default(cuid())
+  providerId String @unique
 
   /// E.164 phone number — mirrored from TwilioPhoneNumber.phoneNumber on assignment.
-  phoneNumber       String?
+  phoneNumber String?
 
   /// Twilio PN... SID — mirrored from TwilioPhoneNumber.sid.
-  voiceLineSid      String?
+  voiceLineSid String?
 
   /// NONE | ACTIVE | SUSPENDED
-  voiceLineStatus   String    @default("NONE")
+  voiceLineStatus String @default("NONE")
 
   /// Vapi phone-number ID — mirrored from TwilioPhoneNumber.vapiPhoneNumberId.
   vapiPhoneNumberId String?
 
   /// When this number was most recently assigned to this provider.
-  assignedAt        DateTime? @db.Timestamptz(6)
+  assignedAt DateTime? @db.Timestamptz(6)
 
-  createdAt         DateTime  @default(now()) @db.Timestamptz(6)
-  updatedAt         DateTime  @updatedAt @db.Timestamptz(6)
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @db.Timestamptz(6)
 
-  provider          Provider  @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
 
   @@index([voiceLineStatus])
 }
@@ -393,87 +393,87 @@ model PlatformRateChange {
 }
 
 model Booking {
-  id                    String    @id @default(cuid())
-  providerId            String
-  customerId            String?
-  customerName          String?
-  customerPhone         String?
-  bookingType           String?
-  status                String    @default("PENDING")
-  startTime             DateTime?
-  endTime               DateTime?
-  duration              Float?    // Minutes
-  price                 Decimal   @default(0) @db.Decimal(12, 2)
-  platformFee           Decimal   @default(0) @db.Decimal(12, 2)
-  providerPayout        Decimal   @default(0) @db.Decimal(12, 2)
-  commissionRate        Decimal   @default(0) @db.Decimal(5, 4)
-  isPaid                Boolean   @default(false)
-  paidAt                DateTime?
-  paymentCaptured       Boolean   @default(false)
-  paymentCapturedAt     DateTime?
-  paymentIntentId       String?
-  pickupAddress         String?
-  pickupLatitude        Float?
-  pickupLongitude       Float?
-  dropoffAddress        String?
-  dropoffLatitude       Float?
-  dropoffLongitude      Float?
-  notes                 String?
-  isFirstBooking        Boolean   @default(false)
-  isPackageBooking      Boolean   @default(false)
-  parentBookingId       String?
-  packageHours          Decimal?  @db.Decimal(8, 2)
-  packageHoursUsed      Decimal   @default(0) @db.Decimal(8, 2)
-  packageHoursRemaining Decimal?  @db.Decimal(8, 2)
-  packageTotalPaid      Decimal?  @db.Decimal(12, 2)
-  packageExpiryDate     DateTime?
-  packageStatus         String?
-  createdBy             String?
-  originalStartTime     DateTime?
-  isNonRefundable       Boolean   @default(false)
-  rescheduledFrom       Json?
-  rescheduleCount       Int       @default(0)
-  deletedAt             DateTime?
-  deletedBy             String?
-  noShowParty           String?
-  googleCalendarEventId String?
-  customerRating        Int?
-  customerReview        String?
-  reviewGivenAt         DateTime?
-  createdAt             DateTime  @default(now())
-  updatedAt             DateTime  @updatedAt
-  customerEmail         String?
-  lockedDiscountPct     Decimal?  @db.Decimal(5, 2)
+  id                     String    @id @default(cuid())
+  providerId             String
+  customerId             String?
+  customerName           String?
+  customerPhone          String?
+  bookingType            String?
+  status                 String    @default("PENDING")
+  startTime              DateTime?
+  endTime                DateTime?
+  duration               Float? // Minutes
+  price                  Decimal   @default(0) @db.Decimal(12, 2)
+  platformFee            Decimal   @default(0) @db.Decimal(12, 2)
+  providerPayout         Decimal   @default(0) @db.Decimal(12, 2)
+  commissionRate         Decimal   @default(0) @db.Decimal(5, 4)
+  isPaid                 Boolean   @default(false)
+  paidAt                 DateTime?
+  paymentCaptured        Boolean   @default(false)
+  paymentCapturedAt      DateTime?
+  paymentIntentId        String?
+  pickupAddress          String?
+  pickupLatitude         Float?
+  pickupLongitude        Float?
+  dropoffAddress         String?
+  dropoffLatitude        Float?
+  dropoffLongitude       Float?
+  notes                  String?
+  isFirstBooking         Boolean   @default(false)
+  isPackageBooking       Boolean   @default(false)
+  parentBookingId        String?
+  packageHours           Decimal?  @db.Decimal(8, 2)
+  packageHoursUsed       Decimal   @default(0) @db.Decimal(8, 2)
+  packageHoursRemaining  Decimal?  @db.Decimal(8, 2)
+  packageTotalPaid       Decimal?  @db.Decimal(12, 2)
+  packageExpiryDate      DateTime?
+  packageStatus          String?
+  createdBy              String?
+  originalStartTime      DateTime?
+  isNonRefundable        Boolean   @default(false)
+  rescheduledFrom        Json?
+  rescheduleCount        Int       @default(0)
+  deletedAt              DateTime?
+  deletedBy              String?
+  noShowParty            String?
+  googleCalendarEventId  String?
+  customerRating         Int?
+  customerReview         String?
+  reviewGivenAt          DateTime?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+  customerEmail          String?
+  lockedDiscountPct      Decimal?  @db.Decimal(5, 2)
   // H-01 FIX: minimum qualifying hours for the discount tier locked at purchase time.
   // Used during partial-refund calculation to determine whether remaining hours still
   // qualify for the original discount.  Null on legacy rows → discount retained
   // unconditionally (documented compatibility rule in PACKAGE-ACCOUNTING-POLICY.md §4).
-  lockedDiscountMinHours Decimal? @db.Decimal(8, 2)
-  lockedHourlyRate      Decimal?  @db.Decimal(10, 2)
-  offlineAmountPaid     Decimal?  @db.Decimal(12, 2)
-  offlinePaymentMethod  String?
-  source                String    @default("platform")
-  cancelledAt           DateTime?
-  actualDuration        Int?
-  checkInBy             String?
-  checkInLocation       String?
-  checkInPhoto          String?
-  checkInTime           DateTime?
-  checkOutBy            String?
-  checkOutLocation      String?
-  checkOutPhoto         String?
-  checkOutTime          DateTime?
-  smsCheckOutSent       Boolean   @default(false)
+  lockedDiscountMinHours Decimal?  @db.Decimal(8, 2)
+  lockedHourlyRate       Decimal?  @db.Decimal(10, 2)
+  offlineAmountPaid      Decimal?  @db.Decimal(12, 2)
+  offlinePaymentMethod   String?
+  source                 String    @default("platform")
+  cancelledAt            DateTime?
+  actualDuration         Int?
+  checkInBy              String?
+  checkInLocation        String?
+  checkInPhoto           String?
+  checkInTime            DateTime?
+  checkOutBy             String?
+  checkOutLocation       String?
+  checkOutPhoto          String?
+  checkOutTime           DateTime?
+  smsCheckOutSent        Boolean   @default(false)
 
   // Package cancellation approval workflow (PKG-3)
   cancellationStatus      String?
   cancellationRequestedAt DateTime?
   cancellationRequestedBy String?
-  cancellationReason      String?       @db.Text
+  cancellationReason      String?                 @db.Text
   adminReviewedAt         DateTime?
   adminReviewedBy         String?
-  adminReviewNote         String?       @db.Text
-  adminOverrideAmount     Decimal?      @db.Decimal(10, 2)
+  adminReviewNote         String?                 @db.Text
+  adminOverrideAmount     Decimal?                @db.Decimal(10, 2)
   stripeRefundId          String?
   paymentToken            String?
   timezone                String?
@@ -481,14 +481,14 @@ model Booking {
   // These are populated when bookingMode='request' (plumber, electrician, etc.)
   // startTime/endTime are null until the provider confirms a time in the quote.
   serviceId               String? // FK to BusinessService.id (which service was requested)
-  requestDescription      String?       @db.Text // customer's description of the job
+  requestDescription      String?                 @db.Text // customer's description of the job
   requestedAt             DateTime? // when the customer submitted the request
   preferredDate           String? // customer's preferred date range (free text or ISO date)
   siteAddress             String? // where the job needs to happen (may differ from pickup)
   siteAddressLat          Float?
   siteAddressLng          Float?
-  customer                Customer?     @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  provider                Provider      @relation(fields: [providerId], references: [id])
+  customer                Customer?               @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  provider                Provider                @relation(fields: [providerId], references: [id])
   transactions            Transaction[]
   lifecycleProofs         BookingLifecycleProof[]
   quotes                  Quote[]
@@ -537,6 +537,11 @@ model Transaction {
   updatedAt             DateTime            @updatedAt
   payoutTransactions    PayoutTransaction[]
   booking               Booking?            @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  // CRIT-2 F-02 Adapt projection link: the core FinancialOperation is the
+  // authoritative refund history; this nullable unique link ties a child REFUND
+  // projection row to its owning operation. No stripeRefundId scalar exists.
+  financialOperationId  String?             @unique
+  financialOperation    FinancialOperation? @relation("RefundProjection", fields: [financialOperationId], references: [id])
 }
 
 model ClientWallet {
@@ -550,24 +555,24 @@ model ClientWallet {
 }
 
 model WalletTransaction {
-  id          String       @id @default(cuid())
-  walletId    String
-  amount      Decimal      @db.Decimal(12, 2)
-  type        String
-  description String?
-  status      String       @default("PENDING")
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
-  metadata    Json?
-  bookingId   String?
+  id                 String            @id @default(cuid())
+  walletId           String
+  amount             Decimal           @db.Decimal(12, 2)
+  type               String
+  description        String?
+  status             String            @default("PENDING")
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+  metadata           Json?
+  bookingId          String?
   // Per-purchase expiry: set at payment confirmation for CREDIT transactions.
   // Null = no expiry (DEBIT, PLATFORM_SUBSIDY, pre-policy legacy CREDITs).
-  expiresAt   DateTime?
-  wallet      ClientWallet @relation(fields: [walletId], references: [id], onDelete: Cascade)
-  pdaBookings PDATestBooking[]
-  pdaLedgerEntries FinancialLedger[]
-  originalPdaRefunds PDARefund[] @relation("PDARefundOriginalDebit")
-  pdaRefundCredits PDARefund[] @relation("PDARefundWalletCredit")
+  expiresAt          DateTime?
+  wallet             ClientWallet      @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  pdaBookings        PDATestBooking[]
+  pdaLedgerEntries   FinancialLedger[]
+  originalPdaRefunds PDARefund[]       @relation("PDARefundOriginalDebit")
+  pdaRefundCredits   PDARefund[]       @relation("PDARefundWalletCredit")
 
   @@index([walletId, expiresAt])
 }
@@ -663,35 +668,35 @@ model AuditLog {
 }
 
 model Payout {
-  id               String              @id @default(cuid())
-  providerId       String
-  status           String              @default("PENDING")
-  grossAmount      Decimal             @db.Decimal(12, 2)
-  taxWithheld      Decimal             @default(0) @db.Decimal(12, 2)
-  gstAmount        Decimal             @default(0) @db.Decimal(12, 2)
-  netAmount        Decimal             @db.Decimal(12, 2)
-  payoutMethod     String
-  stripeAccountId  String?
-  stripeTransferId String?
-  bankReference    String?
-  sentAt           DateTime?
-  sentBy           String?
-  confirmedAt      DateTime?
-  confirmedBy      String?
-  idempotencyKey   String              @unique
-  failureReason    String?
-  holdReason       String?
-  retryCount       Int                 @default(0)
-  approvedBy       String?
-  approvedAt       DateTime?
-  paidAt           DateTime?
-  payoutRef        String              @unique
+  id                     String              @id @default(cuid())
+  providerId             String
+  status                 String              @default("PENDING")
+  grossAmount            Decimal             @db.Decimal(12, 2)
+  taxWithheld            Decimal             @default(0) @db.Decimal(12, 2)
+  gstAmount              Decimal             @default(0) @db.Decimal(12, 2)
+  netAmount              Decimal             @db.Decimal(12, 2)
+  payoutMethod           String
+  stripeAccountId        String?
+  stripeTransferId       String?
+  bankReference          String?
+  sentAt                 DateTime?
+  sentBy                 String?
+  confirmedAt            DateTime?
+  confirmedBy            String?
+  idempotencyKey         String              @unique
+  failureReason          String?
+  holdReason             String?
+  retryCount             Int                 @default(0)
+  approvedBy             String?
+  approvedAt             DateTime?
+  paidAt                 DateTime?
+  payoutRef              String              @unique
   // PH5-SCH-22a Phase 1: Durable balance reservation
   // reservedAt is set atomically with status=PROCESSING. Funds are locked in
   // PlatformLedger.totalPayoutReserved until the payout is PAID or FAILED.
-  reservedAt       DateTime?
-  reservedAmount   Decimal?            @db.Decimal(12, 2)
-  reservationId    String?             @unique
+  reservedAt             DateTime?
+  reservedAmount         Decimal?            @db.Decimal(12, 2)
+  reservationId          String?             @unique
   // PH5-SCH-22a Phase 1: Recovery claim lease
   // Prevents concurrent recovery workers from both reaching Stripe.
   // recoveryClaimToken identifies the owning worker.
@@ -699,9 +704,9 @@ model Payout {
   // These fields are independent of reservationId (the financial reservation identity).
   recoveryClaimToken     String?
   recoveryClaimExpiresAt DateTime?
-  createdAt        DateTime            @default(now())
-  updatedAt        DateTime            @updatedAt
-  transactions     PayoutTransaction[]
+  createdAt              DateTime            @default(now())
+  updatedAt              DateTime            @updatedAt
+  transactions           PayoutTransaction[]
 }
 
 model PayoutTransaction {
@@ -710,40 +715,40 @@ model PayoutTransaction {
   transactionId String
   payout        Payout      @relation(fields: [payoutId], references: [id], onDelete: Cascade)
   transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
-  
+
   @@unique([transactionId])
   @@index([payoutId])
 }
 
 model StripeBankPayout {
-  id                  String    @id @default(cuid())
-  stripePayoutId      String    @unique  // po_...
-  stripeAccountId     String               // acct_... (connected account)
-  status              String               // 'pending' | 'in_transit' | 'paid' | 'failed' | 'canceled'
-  amount              Int                  // Amount in cents
-  currency            String    @default("AUD")
-  arrivalDate         DateTime?            // Expected arrival date
-  automatic           Boolean   @default(true)
-  method              String?              // 'standard' | 'instant'
-  type                String?              // 'bank_account' | 'card'
-  
+  id              String    @id @default(cuid())
+  stripePayoutId  String    @unique // po_...
+  stripeAccountId String // acct_... (connected account)
+  status          String // 'pending' | 'in_transit' | 'paid' | 'failed' | 'canceled'
+  amount          Int // Amount in cents
+  currency        String    @default("AUD")
+  arrivalDate     DateTime? // Expected arrival date
+  automatic       Boolean   @default(true)
+  method          String? // 'standard' | 'instant'
+  type            String? // 'bank_account' | 'card'
+
   // Timestamps
-  createdAt           DateTime  @default(now())
-  paidAt              DateTime?
-  failedAt            DateTime?
-  canceledAt          DateTime?
-  
+  createdAt  DateTime  @default(now())
+  paidAt     DateTime?
+  failedAt   DateTime?
+  canceledAt DateTime?
+
   // Failure information
-  failureCode         String?
-  failureMessage      String?
-  
+  failureCode    String?
+  failureMessage String?
+
   // Balance transaction metadata (contains transfer IDs)
   balanceTransactionId String?
-  metadata            Json?                // Store Stripe metadata and balance transaction details
-  
+  metadata             Json? // Store Stripe metadata and balance transaction details
+
   // Relations to DriveBook payouts (via transfer IDs in metadata)
   // No direct foreign key - linked via stripeTransferId matching
-  
+
   @@index([stripeAccountId])
   @@index([stripePayoutId])
   @@index([status])
@@ -751,39 +756,39 @@ model StripeBankPayout {
 }
 
 model StripeTransferReversal {
-  id                      String    @id @default(cuid())
-  stripeReversalId        String    @unique  // trr_... (Stripe transfer_reversal ID)
-  stripeTransferId        String               // tr_... (original transfer that was reversed)
-  stripeAccountId         String?              // Destination connected account
-  
+  id               String  @id @default(cuid())
+  stripeReversalId String  @unique // trr_... (Stripe transfer_reversal ID)
+  stripeTransferId String // tr_... (original transfer that was reversed)
+  stripeAccountId  String? // Destination connected account
+
   // Reversal details
-  amount                  Int                  // Amount reversed in cents (can be partial)
-  currency                String    @default("AUD")
-  
+  amount   Int // Amount reversed in cents (can be partial)
+  currency String @default("AUD")
+
   // Reversal type and reason
-  reversalType            String?              // 'refund' | 'dispute' | 'reversal'
-  reason                  String?              // Stripe-provided reason
-  description             String?
-  
+  reversalType String? // 'refund' | 'dispute' | 'reversal'
+  reason       String? // Stripe-provided reason
+  description  String?
+
   // Timestamps
-  createdAt               DateTime  @default(now())
-  reversedAt              DateTime             // When reversal occurred
-  
+  createdAt  DateTime @default(now())
+  reversedAt DateTime // When reversal occurred
+
   // Linked records
-  balanceTransactionId    String?
-  sourceTransactionId     String?              // Original balance transaction being reversed
-  
+  balanceTransactionId String?
+  sourceTransactionId  String? // Original balance transaction being reversed
+
   // Financial reconciliation
-  payoutId                String?              // DriveBook Payout affected
+  payoutId                String? // DriveBook Payout affected
   ledgerAdjustmentApplied Boolean   @default(false)
   adminReviewed           Boolean   @default(false)
   adminReviewedBy         String?
   adminReviewedAt         DateTime?
   adminNotes              String?
-  
+
   // Metadata
-  metadata                Json?
-  
+  metadata Json?
+
   @@index([stripeTransferId])
   @@index([stripeReversalId])
   @@index([payoutId])
@@ -792,18 +797,18 @@ model StripeTransferReversal {
 }
 
 model PlatformLedger {
-  id               String   @id @default(cuid())
-  key              String   @unique @default("default")
-  totalCollected   Decimal  @default(0) @db.Decimal(12, 2)
-  totalReserved    Decimal  @default(0) @db.Decimal(12, 2)
-  totalPaidOut     Decimal  @default(0) @db.Decimal(12, 2)
-  totalRefunded    Decimal  @default(0) @db.Decimal(12, 2)
-  totalTaxWithheld Decimal  @default(0) @db.Decimal(12, 2)
+  id                  String   @id @default(cuid())
+  key                 String   @unique @default("default")
+  totalCollected      Decimal  @default(0) @db.Decimal(12, 2)
+  totalReserved       Decimal  @default(0) @db.Decimal(12, 2)
+  totalPaidOut        Decimal  @default(0) @db.Decimal(12, 2)
+  totalRefunded       Decimal  @default(0) @db.Decimal(12, 2)
+  totalTaxWithheld    Decimal  @default(0) @db.Decimal(12, 2)
   // PH5-SCH-22a Phase 1: sum of netAmount for all PROCESSING payouts with an
   // active reservation. Subtracted from availableBalance before any new
   // reservation can be granted, preventing concurrent over-spend.
-  totalPayoutReserved Decimal @default(0) @db.Decimal(12, 2)
-  updatedAt        DateTime @updatedAt
+  totalPayoutReserved Decimal  @default(0) @db.Decimal(12, 2)
+  updatedAt           DateTime @updatedAt
 }
 
 model LedgerEntry {
@@ -867,7 +872,7 @@ model PlatformSettings {
   // 20261212000000_add_saas_payments_flag). Flipping paymentMode to PLATFORM
   // never enables live SaaS payments by itself; only this flag does, after the
   // Phases B/C/E gates pass.
-  saasPaymentsEnabled         Boolean @default(false)
+  saasPaymentsEnabled         Boolean  @default(false)
 }
 
 // Atomic mutex for the daily reconciliation cron.
@@ -875,10 +880,10 @@ model PlatformSettings {
 // The row is created at the start and deleted at the end (or when expired).
 // Using INSERT ... ON CONFLICT ensures only one concurrent run proceeds.
 model CronLock {
-  key         String   @id                   // 'reconciliation', 'weekly-payouts', etc.
-  lockedAt    DateTime @default(now())
-  expiresAt   DateTime                        // staleness guard: auto-expire after 2h
-  lockedBy    String                          // request id for debugging
+  key       String   @id // 'reconciliation', 'weekly-payouts', etc.
+  lockedAt  DateTime @default(now())
+  expiresAt DateTime // staleness guard: auto-expire after 2h
+  lockedBy  String // request id for debugging
 }
 
 model ReconciliationReport {
@@ -975,31 +980,31 @@ model PDAConfigTestCentre {
 }
 
 model PDATestBooking {
-  id              String        @id @default(cuid())
-  providerId      String
-  customerId      String
-  configId        String
-  testCentreId    String
-  walletTransactionId String?
-  testDate        DateTime
-  testTime        String
-  price           Decimal       @db.Decimal(12, 2)
-  discountPercent Decimal?      @db.Decimal(5, 2)
-  status          String        @default("PENDING")
-  financialStatus String        @default("PENDING")
-  currency        String        @default("AUD")
-  result          String?
-  createdAt       DateTime      @default(now())
-  updatedAt       DateTime      @updatedAt
-  notes           String?
-  parentBookingId String?
-  customer        Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  config          PDATestConfig @relation(fields: [configId], references: [id], onDelete: Cascade)
-  provider        Provider      @relation(fields: [providerId], references: [id], onDelete: Cascade)
-  testCentre      TestCentre    @relation(fields: [testCentreId], references: [id])
-  walletTransaction WalletTransaction? @relation(fields: [walletTransactionId], references: [id], onDelete: Restrict)
+  id                     String             @id @default(cuid())
+  providerId             String
+  customerId             String
+  configId               String
+  testCentreId           String
+  walletTransactionId    String?
+  testDate               DateTime
+  testTime               String
+  price                  Decimal            @db.Decimal(12, 2)
+  discountPercent        Decimal?           @db.Decimal(5, 2)
+  status                 String             @default("PENDING")
+  financialStatus        String             @default("PENDING")
+  currency               String             @default("AUD")
+  result                 String?
+  createdAt              DateTime           @default(now())
+  updatedAt              DateTime           @updatedAt
+  notes                  String?
+  parentBookingId        String?
+  customer               Customer           @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  config                 PDATestConfig      @relation(fields: [configId], references: [id], onDelete: Cascade)
+  provider               Provider           @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  testCentre             TestCentre         @relation(fields: [testCentreId], references: [id])
+  walletTransaction      WalletTransaction? @relation(fields: [walletTransactionId], references: [id], onDelete: Restrict)
   financialLedgerEntries FinancialLedger[]
-  refunds         PDARefund[]
+  refunds                PDARefund[]
 
   @@index([providerId, testDate])
   @@index([customerId])
@@ -1011,20 +1016,20 @@ model PDATestBooking {
 }
 
 model PDARefund {
-  id                       String           @id @default(cuid())
-  idempotencyKey           String           @unique
-  pdaBookingId             String
+  id                          String             @id @default(cuid())
+  idempotencyKey              String             @unique
+  pdaBookingId                String
   originalWalletTransactionId String
-  refundWalletTransactionId   String?          @unique
-  amount                   Decimal          @db.Decimal(12, 2)
-  currency                 String           @default("AUD")
-  reason                   String?
-  status                   String           @default("PENDING")
-  createdAt                DateTime         @default(now())
-  pdaBooking               PDATestBooking   @relation(fields: [pdaBookingId], references: [id], onDelete: Restrict)
-  originalWalletTransaction WalletTransaction @relation("PDARefundOriginalDebit", fields: [originalWalletTransactionId], references: [id], onDelete: Restrict)
-  refundWalletTransaction   WalletTransaction? @relation("PDARefundWalletCredit", fields: [refundWalletTransactionId], references: [id], onDelete: Restrict)
-  financialLedgerEntries    FinancialLedger[]
+  refundWalletTransactionId   String?            @unique
+  amount                      Decimal            @db.Decimal(12, 2)
+  currency                    String             @default("AUD")
+  reason                      String?
+  status                      String             @default("PENDING")
+  createdAt                   DateTime           @default(now())
+  pdaBooking                  PDATestBooking     @relation(fields: [pdaBookingId], references: [id], onDelete: Restrict)
+  originalWalletTransaction   WalletTransaction  @relation("PDARefundOriginalDebit", fields: [originalWalletTransactionId], references: [id], onDelete: Restrict)
+  refundWalletTransaction     WalletTransaction? @relation("PDARefundWalletCredit", fields: [refundWalletTransactionId], references: [id], onDelete: Restrict)
+  financialLedgerEntries      FinancialLedger[]
 
   @@index([pdaBookingId, createdAt])
   @@index([originalWalletTransactionId])
@@ -1169,31 +1174,31 @@ model TaskNote {
 }
 
 model FinancialLedger {
-  id             String   @id @default(cuid())
-  debitAccount   String
-  creditAccount  String
-  amount         Decimal  @db.Decimal(12, 2)
-  description    String
-  idempotencyKey String   @unique
-  bookingId      String?
-  pdaBookingId   String?
-  pdaRefundId    String?
+  id                  String             @id @default(cuid())
+  debitAccount        String
+  creditAccount       String
+  amount              Decimal            @db.Decimal(12, 2)
+  description         String
+  idempotencyKey      String             @unique
+  bookingId           String?
+  pdaBookingId        String?
+  pdaRefundId         String?
   walletTransactionId String?
-  customerId     String?
-  transactionId  String?
-  payoutId       String?
-  userId         String?
-  providerId     String?
-  entryType      String   @default("GENERAL")
-  status         String   @default("POSTED")
-  currency       String   @default("AUD")
-  metadata       Json?
-  createdBy      String   @default("SYSTEM")
-  createdAt      DateTime @default(now())
-  pdaBooking     PDATestBooking? @relation(fields: [pdaBookingId], references: [id], onDelete: Restrict)
-  pdaRefund      PDARefund? @relation(fields: [pdaRefundId], references: [id], onDelete: Restrict)
-  walletTransaction WalletTransaction? @relation(fields: [walletTransactionId], references: [id], onDelete: Restrict)
-  customer       Customer? @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  customerId          String?
+  transactionId       String?
+  payoutId            String?
+  userId              String?
+  providerId          String?
+  entryType           String             @default("GENERAL")
+  status              String             @default("POSTED")
+  currency            String             @default("AUD")
+  metadata            Json?
+  createdBy           String             @default("SYSTEM")
+  createdAt           DateTime           @default(now())
+  pdaBooking          PDATestBooking?    @relation(fields: [pdaBookingId], references: [id], onDelete: Restrict)
+  pdaRefund           PDARefund?         @relation(fields: [pdaRefundId], references: [id], onDelete: Restrict)
+  walletTransaction   WalletTransaction? @relation(fields: [walletTransactionId], references: [id], onDelete: Restrict)
+  customer            Customer?          @relation(fields: [customerId], references: [id], onDelete: Restrict)
 
   @@index([bookingId])
   @@index([pdaBookingId])
@@ -1448,7 +1453,7 @@ model BusinessBranding {
 model SlugRegistry {
   id        String   @id @default(cuid())
   slug      String   @unique
-  ownerType String   // 'provider' | 'businessBranding'
+  ownerType String // 'provider' | 'businessBranding'
   ownerId   String
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1714,9 +1719,9 @@ model VoiceCallback {
   callbackNumber String
   reason         String
   preferredTime  String?
-  createdAt      DateTime @default(now())
+  createdAt      DateTime  @default(now())
   handledAt      DateTime?
-  provider       Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  provider       Provider  @relation(fields: [providerId], references: [id], onDelete: Cascade)
 
   @@id([providerId, callId])
   @@index([providerId, createdAt])
@@ -1725,20 +1730,20 @@ model VoiceCallback {
 /// Durable, wallet-specific queue for Stripe payment events that cannot yet be
 /// safely posted. The stable source key is not a WalletTransaction constraint.
 model WalletPaymentReconciliationHold {
-  id                String   @id @default(cuid())
+  id                String                    @id @default(cuid())
   sourceType        String
   sourceId          String
-  checkoutSessionId String?  @unique
+  checkoutSessionId String?                   @unique
   paymentIntentId   String?
   userId            String?
   walletId          String?
   amountMinor       BigInt?
   currency          String?
   reason            String
-  status            String   @default("PENDING")
+  status            String                    @default("PENDING")
   snapshot          Json
-  attemptCount      Int      @default(0)
-  nextAttemptAt     DateTime @default(now())
+  attemptCount      Int                       @default(0)
+  nextAttemptAt     DateTime                  @default(now())
   leaseToken        String?
   leaseExpiresAt    DateTime?
   lastAttemptAt     DateTime?
@@ -1749,8 +1754,8 @@ model WalletPaymentReconciliationHold {
   reviewedAt        DateTime?
   resolvedAt        DateTime?
   resolvedMetadata  Json?
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  createdAt         DateTime                  @default(now())
+  updatedAt         DateTime                  @updatedAt
   reviewHistory     WalletPaymentHoldReview[]
 
   @@unique([sourceType, sourceId])
@@ -1763,15 +1768,363 @@ model WalletPaymentReconciliationHold {
 /// Application services only create rows; the forward migration prevents
 /// UPDATE/DELETE at the database boundary via trigger.
 model WalletPaymentHoldReview {
-  id             String   @id @default(cuid())
+  id             String                          @id @default(cuid())
   holdId         String
   reviewerUserId String
   action         String
   reason         String
   fromStatus     String
   toStatus       String
-  createdAt      DateTime @default(now())
+  createdAt      DateTime                        @default(now())
   hold           WalletPaymentReconciliationHold @relation(fields: [holdId], references: [id], onDelete: Restrict)
 
   @@index([holdId, createdAt])
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// CRIT-2 Core Financial Contract — Revision 2.1.2 (ratified)
+//
+// Industry-neutral core mechanisms per DRIVEBOOK-ARCH-001. These models carry
+// no wallet, commission, booking, or vertical-policy semantics. Amounts are
+// integer minor units (BigInt). Statuses are constrained strings with CHECK
+// enforcement added in the guarded migration; the fail-closed registries make
+// unknown domains, operation types, and caller scopes inadmissible.
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Registered vertical domain catalogue (fail-closed admission source).
+model FinancialDomainRegistry {
+  sourceDomain                String   @id
+  enabled                     Boolean  @default(true)
+  permittedOperationTypes     Json     @default("[]")
+  permittedCallerScopes       Json     @default("[]")
+  mandatoryConsumers          Json     @default("[]")
+  mandatoryConsumerSetVersion Int      @default(1)
+  policyVersion               String   @default("1")
+  createdAt                   DateTime @default(now())
+  updatedAt                   DateTime @updatedAt
+}
+
+/// Registered authorization contexts for financial callers.
+model FinancialCallerScope {
+  callerScope String   @id
+  enabled     Boolean  @default(true)
+  description String?
+  createdAt   DateTime @default(now())
+}
+
+/// Canonical processor scope key component registry is derived, not stored as
+/// a closed enum; anchors store the composed key plus its parts.
+model FinancialAnchor {
+  id                     String   @id @default(cuid())
+  processorScopeKey      String
+  processor              String
+  platformAccount        String
+  connectedAccount       String?
+  environment            String
+  adapterId              String
+  adapterVersion         String
+  paymentReferenceType   String
+  paymentReferenceId     String
+  currency               String
+  currencyExponent       Int
+  currencyExponentSource String?
+  currencyRuleVersion    String?
+  capturedMinorUnits     BigInt   @default(0)
+  historyStatus          String   @default("UNRECONCILED")
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  captures           FinancialCapture[]
+  fundingAllocations FinancialFundingAllocation[]
+  exposures          AnchorUnresolvedExposure[]
+  refundReservations PaymentRefundReservation[]
+  operations         FinancialOperation[]
+  externalOutcomes   ExternalProcessorOutcome[]
+
+  @@unique([processorScopeKey, paymentReferenceType, paymentReferenceId])
+  @@index([historyStatus])
+}
+
+/// Append-only confirmed capture ledger; captured sums are the only refundable basis.
+model FinancialCapture {
+  id                            String          @id @default(cuid())
+  anchorId                      String
+  processorScopeKey             String
+  processorCaptureReferenceType String
+  processorCaptureReferenceId   String
+  amountMinorUnits              BigInt
+  currency                      String
+  captureStatus                 String          @default("CONFIRMED")
+  capturedAt                    DateTime        @default(now())
+  evidenceReference             String?
+  anchor                        FinancialAnchor @relation(fields: [anchorId], references: [id], onDelete: Restrict)
+
+  fundingAllocations FinancialFundingAllocation[]
+
+  @@unique([processorScopeKey, processorCaptureReferenceType, processorCaptureReferenceId])
+  @@unique([anchorId, processorCaptureReferenceType, processorCaptureReferenceId])
+}
+
+/// Immutable original funding basis: capture → funding source relationship.
+model FinancialFundingAllocation {
+  id                          String           @id @default(cuid())
+  anchorId                    String
+  captureId                   String
+  sourceDomain                String
+  tenantBusinessId            String
+  fundingSourceType           String
+  fundingSourceReference      String
+  allocatedCapturedMinorUnits BigInt
+  currency                    String
+  currencyExponent            Int
+  allocationStatus            String           @default("ACTIVE")
+  createdAt                   DateTime         @default(now())
+  anchor                      FinancialAnchor  @relation(fields: [anchorId], references: [id], onDelete: Restrict)
+  capture                     FinancialCapture @relation(fields: [captureId], references: [id], onDelete: Restrict)
+
+  refundAllocations FinancialRefundAllocation[]
+  reservations      PaymentRefundReservation[]
+
+  @@unique([captureId, fundingSourceType, fundingSourceReference])
+}
+
+/// Append-only refund attribution: operation → original funding allocation.
+model FinancialRefundAllocation {
+  id                      String                     @id @default(cuid())
+  financialOperationId    String
+  fundingAllocationId     String
+  principalMinorUnits     BigInt
+  currency                String
+  currencyExponent        Int
+  allocationOutcomeStatus String                     @default("ADMITTED")
+  createdAt               DateTime                   @default(now())
+  financialOperation      FinancialOperation         @relation(fields: [financialOperationId], references: [id], onDelete: Restrict)
+  fundingAllocation       FinancialFundingAllocation @relation(fields: [fundingAllocationId], references: [id], onDelete: Restrict)
+
+  @@unique([financialOperationId, fundingAllocationId])
+  @@index([fundingAllocationId, allocationOutcomeStatus])
+}
+
+/// Core payment-refund reservation; participates in captured-funds capacity caps.
+/// Rows attach to funding allocations where attributed; a single ANCHOR-level
+/// row is permitted per operation only where attribution is unavailable.
+model PaymentRefundReservation {
+  id                  String                      @id @default(cuid())
+  operationId         String
+  anchorId            String
+  fundingAllocationId String?
+  reservationLevel    String                      @default("ALLOCATION")
+  amountMinorUnits    BigInt
+  currency            String
+  reservationStatus   String                      @default("ACTIVE")
+  createdAt           DateTime                    @default(now())
+  consumedAt          DateTime?
+  releasedAt          DateTime?
+  financialOperation  FinancialOperation          @relation(fields: [operationId], references: [id], onDelete: Restrict)
+  anchor              FinancialAnchor             @relation(fields: [anchorId], references: [id], onDelete: Restrict)
+  fundingAllocation   FinancialFundingAllocation? @relation(fields: [fundingAllocationId], references: [id], onDelete: Restrict)
+
+  @@unique([operationId, fundingAllocationId])
+}
+
+/// Vertical compensation reservation: core-persisted, vertical-owned policy.
+model VerticalCompensationReservation {
+  id                    String             @id @default(cuid())
+  sourceDomain          String
+  tenantBusinessId      String
+  operationId           String
+  owningResourceType    String
+  owningResourceId      String
+  amountMinorUnits      BigInt
+  currency              String
+  reservationStatus     String             @default("ACTIVE")
+  verticalPolicyVersion String
+  createdAt             DateTime           @default(now())
+  resolvedAt            DateTime?
+  financialOperation    FinancialOperation @relation(fields: [operationId], references: [id], onDelete: Restrict)
+
+  @@unique([operationId])
+}
+
+/// Anchor-level unresolved exposure: counted once, worst-case source constraint.
+model AnchorUnresolvedExposure {
+  id                        String          @id @default(cuid())
+  anchorId                  String
+  amountMinorUnits          BigInt
+  currency                  String
+  currencyExponent          Int
+  observedEvidenceReference String
+  exposureStatus            String          @default("ACTIVE")
+  createdAt                 DateTime        @default(now())
+  resolvedAt                DateTime?
+  dispositionReference      String?
+  anchor                    FinancialAnchor @relation(fields: [anchorId], references: [id], onDelete: Restrict)
+
+  @@index([anchorId, exposureStatus])
+}
+
+/// Common operation envelope; typed extensions carry kind-specific fields.
+model FinancialOperation {
+  id                          String                           @id @default(cuid())
+  operationGroupId            String?
+  parentOperationId           String?
+  sourceDomain                String
+  tenantBusinessId            String
+  originatingOperationType    String
+  originatingOperationId      String
+  callerScope                 String
+  idempotencyKey              String
+  requestFingerprint          String
+  actorType                   String
+  actorId                     String
+  kind                        String
+  anchorId                    String?
+  amountMinorUnits            BigInt
+  currency                    String
+  currencyExponent            Int
+  operationStatus             String                           @default("PENDING")
+  reconciliationStatus        String                           @default("OPEN")
+  policyVersion               String
+  mandatoryConsumerSetVersion Int                              @default(1)
+  mandatoryConsumers          Json                             @default("[]")
+  eventSchemaVersion          String                           @default("1")
+  admissionSequence           Int?
+  processorStatus             String?
+  failureReason               String?
+  resolvedAt                  DateTime?
+  createdAt                   DateTime                         @default(now())
+  updatedAt                   DateTime                         @updatedAt
+  anchor                      FinancialAnchor?                 @relation(fields: [anchorId], references: [id])
+  parent                      FinancialOperation?              @relation("OperationLink", fields: [parentOperationId], references: [id])
+  children                    FinancialOperation[]             @relation("OperationLink")
+  refundExtension             RefundOperationExtension?
+  postingExtension            PostingAdjustmentExtension?
+  attempts                    OperationAttempt[]
+  refundAllocations           FinancialRefundAllocation[]
+  paymentReservations         PaymentRefundReservation[]
+  compensationReservation     VerticalCompensationReservation?
+  processorReferences         ProcessorReference[]
+  outboxEvents                FinancialOutboxEvent[]
+  acknowledgements            VerticalOutcomeAcknowledgement[]
+  refundProjection            Transaction?                     @relation("RefundProjection")
+
+  @@unique([sourceDomain, tenantBusinessId, callerScope, idempotencyKey])
+  @@unique([anchorId, admissionSequence])
+  @@index([operationStatus, createdAt])
+  @@index([sourceDomain, originatingOperationType, originatingOperationId])
+}
+
+/// Refund-specific typed extension.
+model RefundOperationExtension {
+  id                     String             @id @default(cuid())
+  operationId            String             @unique
+  principalMinorUnits    BigInt
+  reason                 String?
+  captureAllocations     Json               @default("[]")
+  connectInstructions    Json               @default("[]")
+  verticalAllocationRefs Json               @default("[]")
+  processorRequestAttrs  Json               @default("{}")
+  createdAt              DateTime           @default(now())
+  operation              FinancialOperation @relation(fields: [operationId], references: [id], onDelete: Cascade)
+}
+
+/// Generic posting/adjustment typed extension (no processor anchor required).
+model PostingAdjustmentExtension {
+  id                       String             @id @default(cuid())
+  operationId              String             @unique
+  postingPurpose           String
+  originalPostingReference String?
+  adjustmentReason         String
+  adjustmentType           String
+  verticalAccountRefs      Json               @default("[]")
+  authorizationReference   String?
+  createdAt                DateTime           @default(now())
+  operation                FinancialOperation @relation(fields: [operationId], references: [id], onDelete: Cascade)
+}
+
+/// Durable processor attempts with guarded, unique lifecycle identity.
+model OperationAttempt {
+  id                      String             @id @default(cuid())
+  operationId             String
+  attemptNumber           Int
+  processorIdempotencyKey String             @unique
+  attemptStatus           String             @default("PREPARED")
+  startedAt               DateTime           @default(now())
+  dispatchMarkerAt        DateTime?
+  finishedAt              DateTime?
+  errorClass              String?
+  processorOutcomeRef     String?
+  createdAt               DateTime           @default(now())
+  operation               FinancialOperation @relation(fields: [operationId], references: [id], onDelete: Cascade)
+
+  @@unique([operationId, attemptNumber])
+}
+
+/// Normalized processor references; uniqueness prevents double adoption.
+model ProcessorReference {
+  id                  String             @id @default(cuid())
+  operationId         String
+  attemptId           String?
+  processorScopeKey   String
+  processorObjectType String
+  processorObjectId   String
+  adoptionStatus      String             @default("CREATED")
+  observedAt          DateTime?
+  adoptedAt           DateTime?
+  evidenceReference   String?
+  createdAt           DateTime           @default(now())
+  operation           FinancialOperation @relation(fields: [operationId], references: [id], onDelete: Cascade)
+
+  @@unique([processorScopeKey, processorObjectType, processorObjectId])
+}
+
+/// Unmatched external processor outcomes: observations, never auto-attached.
+model ExternalProcessorOutcome {
+  id                  String           @id @default(cuid())
+  anchorId            String?
+  processorScopeKey   String
+  processorObjectType String
+  processorObjectId   String
+  amountMinorUnits    BigInt?
+  currency            String?
+  metadata            Json?
+  sourceEventIdentity String?
+  observedAt          DateTime         @default(now())
+  reconciliationState String           @default("UNMATCHED")
+  adoptedOperationId  String?
+  anchor              FinancialAnchor? @relation(fields: [anchorId], references: [id])
+
+  @@unique([processorScopeKey, processorObjectType, processorObjectId])
+}
+
+/// Transactional-outbox outcome events (at-least-once, idempotent by eventId).
+model FinancialOutboxEvent {
+  id             String             @id @default(cuid())
+  eventId        String             @unique
+  schemaVersion  String
+  operationId    String
+  payload        Json
+  deliveryStatus String             @default("PENDING")
+  createdAt      DateTime           @default(now())
+  deliveredAt    DateTime?
+  deadLetteredAt DateTime?
+  operation      FinancialOperation @relation(fields: [operationId], references: [id], onDelete: Cascade)
+
+  @@index([deliveryStatus, createdAt])
+}
+
+/// Vertical consumer acknowledgements; only mandatory consumers gate reconciliation.
+model VerticalOutcomeAcknowledgement {
+  id                String             @id @default(cuid())
+  eventId           String
+  operationId       String
+  consumerIdentity  String
+  sourceDomain      String
+  result            String
+  postingReference  String?
+  evidenceReference String?
+  processedAt       DateTime           @default(now())
+  operation         FinancialOperation @relation(fields: [operationId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, consumerIdentity])
 }

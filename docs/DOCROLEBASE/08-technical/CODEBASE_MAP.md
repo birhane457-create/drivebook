@@ -543,3 +543,10 @@ Every confirmed booking must store:
 | Host-aware sitemap / robots | `app/sitemap.ts`, `app/robots.ts` |
 | Authenticated SaaS terms acceptance | `app/api/instructor/saas-terms/route.ts` |
 | Tradie form payload helpers | `lib/registration/tradies-form.ts` |
+
+## CRIT-2 Core Financial Models and Services
+
+- `prisma/schema.prisma` — FinancialDomainRegistry, FinancialCallerScope, FinancialAnchor, FinancialCapture, FinancialFundingAllocation, FinancialRefundAllocation, PaymentRefundReservation, VerticalCompensationReservation, AnchorUnresolvedExposure, FinancialOperation (+RefundOperationExtension, PostingAdjustmentExtension), OperationAttempt, ProcessorReference, ExternalProcessorOutcome, FinancialOutboxEvent, VerticalOutcomeAcknowledgement; `Transaction.financialOperationId` projection link.
+- `lib/core-financial/` — registry, fingerprint, admission, attempts, terminal, adoption, events, driving-issues, refund-worker.
+- `lib/driving-financial/` — refund-policy, projection, outcome-consumer.
+- Guarded migration: `prisma/migrations/20261226000000_crit2_core_financial_contract/migration.sql`.

@@ -1230,6 +1230,53 @@ export async function approveCancellation(
   // from silently running on a hypothetical DIRECT booking after a phase-2 rollout.
   const { assertPlatformPaymentMode } = await import('@/lib/utils/account')
   assertPlatformPaymentMode(booking.provider ?? {})
+
+  // CRIT-2 core admission path (flag-gated). When enabled, the durable
+  // FinancialOperation is the refund authority; booking state still commits,
+  // wallet compensation and ledger effects await vertical acknowledgement.
+  try {
+    const { issueDrivingRefundOperation } = await import('@/lib/core-financial/driving-issues')
+    const coreIssue = await issueDrivingRefundOperation(prisma, {
+      originatingOperationType: 'cancellation_approval',
+      originatingOperationId: bookingId,
+      callerScope: 'admin_route',
+      actorType: 'ADMIN',
+      actorId: adminId,
+      tenantBusinessId: (booking.provider as any)?.businessId ?? booking.providerId,
+      paymentIntentId,
+      capturedMajorUnits: Number((booking as any).packageTotalPaid ?? booking.price ?? 0),
+      refundMajorUnits: refundAmount,
+      bookingId,
+      reason: adminNote || 'Admin-approved cancellation refund',
+      idempotencyKey: `approve-cancel-${bookingId}-${Math.round(refundAmount * 100)}`,
+    })
+    if (coreIssue.enabled) {
+      const operationId = 'operationId' in coreIssue.result ? (coreIssue.result as any).operationId : null
+      const updatedCore = await prisma.$transaction(async (tx: any) => {
+        await tx.booking.update({
+          where: { id: bookingId },
+          data: {
+            status: 'CANCELLED',
+            cancelledAt: new Date(),
+            cancellationStatus: 'APPROVED',
+            adminReviewedAt: new Date(),
+            adminReviewedBy: adminId,
+            adminReviewNote: adminNote || null,
+            adminOverrideAmount: overrideAmount || null,
+          },
+        })
+        return tx.booking.findUnique({ where: { id: bookingId } })
+      })
+      return {
+        booking: updatedCore,
+        refundAmount,
+        stripeRefundId: '',
+        operationId,
+      }
+    }
+  } catch (coreErr: any) {
+    console.error('[BookingService] core admission failed; falling back to legacy issuer:', coreErr?.code ?? coreErr?.message)
+  }
   
   let stripeRefund: any
   let walletDebitId: string | null = null
@@ -1469,6 +1516,10 @@ export async function rejectCancellation(
  * Cancel a booking with refund calculation.
  * Refund policy is read from PlatformSettings — no hardcoded values.
  */
+function callerScopeForActor(actorRole: string): 'admin_route' | 'public_route' {
+  return actorRole === 'ADMIN' ? 'admin_route' : 'public_route'
+}
+
 export async function cancelBooking(
   bookingId: string,
   actorId: string,
@@ -1544,6 +1595,51 @@ export async function cancelBooking(
 
   let stripeRefund: any = null
   if (refundAmount > 0 && isCardPaid) {
+    // CRIT-2 core admission path (flag-gated): durable operation authority with
+    // wallet/ledger effects deferred to vertical acknowledgement.
+    try {
+      const { issueDrivingRefundOperation } = await import('@/lib/core-financial/driving-issues')
+      const coreIssue = await issueDrivingRefundOperation(prisma, {
+        originatingOperationType: 'booking_cancellation',
+        originatingOperationId: bookingId,
+        callerScope: callerScopeForActor(actorRole),
+        actorType: actorRole === 'ADMIN' ? 'ADMIN' : 'USER',
+        actorId,
+        tenantBusinessId: (booking.provider as any)?.businessId ?? booking.providerId,
+        paymentIntentId: booking.paymentIntentId,
+        capturedMajorUnits: Number(booking.price ?? 0),
+        refundMajorUnits: refundAmount,
+        bookingId,
+        reason: reason || 'Card-paid booking cancellation',
+        idempotencyKey: `cancel-refund-${bookingId}-${Math.round(refundAmount * 100)}`,
+      })
+      if (coreIssue.enabled) {
+        const operationId = 'operationId' in coreIssue.result ? (coreIssue.result as any).operationId : null
+        const updatedCore = await prisma.$transaction(async (tx: any) => {
+          await tx.booking.updateMany({
+            where: { id: bookingId, status: { notIn: ['CANCELLED', 'COMPLETED', 'EXPIRED', 'NO_SHOW'] } },
+            data: {
+              status: 'CANCELLED',
+              notes: `${booking.notes || ''}\n\nCancelled via core financial operation. Refund: ${refundPercentage}% ($${refundAmount.toFixed(2)})`.trim(),
+            },
+          })
+          await (tx as any).transaction.updateMany({
+            where: { bookingId, status: { notIn: ['CANCELLED'] }, type: { notIn: ['REFUND'] } },
+            data: { status: 'CANCELLED' },
+          })
+          return tx.booking.findUnique({ where: { id: bookingId } })
+        })
+        return {
+          booking: updatedCore,
+          refundAmount,
+          refundPercentage,
+          stripeRefundId: null,
+          operationId,
+        }
+      }
+    } catch (coreErr: any) {
+      console.error('[BookingService] core admission failed; falling back to legacy issuer:', coreErr?.code ?? coreErr?.message)
+    }
     const { stripe } = await import('@/lib/services/stripe')
     // Phase F requirement 4: amount-suffixed idempotency key so a distinct
     // later partial refund cannot be deduplicated into an earlier object.

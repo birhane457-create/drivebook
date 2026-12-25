@@ -162,6 +162,20 @@ export async function GET(req: NextRequest) {
     });
 
     // --- Refunded transactions (filtered range) ---
+    let coreRefundOperations: Record<string, unknown> = { available: false }
+    try {
+      const groups = await (prisma as any).financialOperation.groupBy({
+        by: ['operationStatus'],
+        _count: { _all: true },
+        where: { kind: 'refund' },
+      })
+      const counts: Record<string, number> = {}
+      for (const g of groups as any[]) counts[g.operationStatus] = g._count?._all ?? 0
+      coreRefundOperations = { available: true, counts }
+    } catch (coreErr) {
+      console.error('Core refund operation summary unavailable:', coreErr)
+    }
+
     const refundedTransactions = await (prisma as any).transaction.findMany({
       where: { status: 'REFUNDED', createdAt: dateFilter },
       take: 50,
@@ -207,6 +221,7 @@ export async function GET(req: NextRequest) {
       totalRefunds: refundedAgg._sum.amount || 0,
       refundCount: refundedAgg._count?.id || 0,
       pendingRefunds: pendingRefundCount,
+      coreRefundOperations,
 
       totalTransactions: totalCompletedLessons,
       topInstructors,

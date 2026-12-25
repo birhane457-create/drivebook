@@ -3,6 +3,8 @@
 **Governing Law:** Western Australia  
 **File:** `app/api/bookings/[id]/cancel/route.ts`
 
+> **Core financial operations:** refunds are executed through the ratified CRIT-2 core contract. `FinancialOperation` records (admitted atomically with each issuer's state transition under per-anchor serialization) are the authoritative refund history; attempts carry processor idempotency keys `refund-{operationId}-a{n}` with UNKNOWN handling and exact-identity adoption from processor metadata. Issuer cutover and worker execution are flag-gated (`CRIT2_CORE_REFUNDS_ENABLED`, `CRIT2_WORKER_ENABLED`) and remain inactive pending separate authorization. Legacy `Transaction` rows of type REFUND are derived projections linked by `financialOperationId`; original BOOKING_PAYMENT rows derive REFUNDED status only when confirmed refund allocations equal their funding allocation exactly, with excess flagged as an integrity error. Marketplace commission reversal and wallet restoration remain Driving-vertical policies applied through durable outcome events and acknowledgement, never inside core terminal transitions. See `docs/CRIT2_CORE_FINANCIAL_CONTRACT.md`.
+
 > **Scope:** This doc covers the refund policy rules, legal requirements, and ledger impact.  
 > For the full cancellation implementation (atomic transactions, post-payout adjustments, audit logging), see [`REFUND_ADJUSTMENTS.md`](./REFUND_ADJUSTMENTS.md).
 

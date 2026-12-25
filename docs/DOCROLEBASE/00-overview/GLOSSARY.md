@@ -199,3 +199,13 @@ Terms used throughout DriveBook documentation and codebase.
 - Tradie registration: canonical page `/register/tradies` and endpoint `POST /api/register/tradies` on the marketplace domain; the server forces `businessModel=SAAS` and accepts only plumber, electrician, beauty and tax industries.
 - Shared registration pipeline: `performRegistration` plus one shared pre-parse rate-limit bucket (`register` namespace) consumed by both registration endpoints.
 - SaaS terms consent: server-published `SAAS_TERMS_VERSION` recorded on acceptance; unpublished terms leave `commercialAgreementStatus=PENDING`, completable later via `recordSaasTermsAcceptance`.
+
+## CRIT-2 Core Financial Terms
+
+- **FinancialOperation** — domain-tagged durable financial operation envelope; authoritative refund history.
+- **FinancialAnchor** — processor-scoped payment reference with confirmed captured funds and history status.
+- **Funding allocation** — immutable capture-to-funding-source basis; **refund allocation** — append-only operation-to-basis attribution.
+- **Payment refund reservation** — core capacity hold against captured funds; **vertical compensation reservation** — vertical-owned liability hold outside processor caps.
+- **Anchor unresolved exposure** — single-count anchor-level hold for unattributed external outcomes; constrains each source worst-case.
+- **Processor reference / external outcome** — exclusive adopted identity versus unmatched observation records.
+- **Outbox outcome event / vertical acknowledgement** — durable event delivery and mandatory-consumer reconciliation predicate.

@@ -44,7 +44,8 @@ export async function POST(
       success: true,
       booking: result.booking,
       refundAmount: result.refundAmount,
-      stripeRefundId: result.stripeRefundId,
+      stripeRefundId: result.stripeRefundId || null,
+      coreOperationId: (result as any).operationId ?? null,
       message: `Cancellation approved. Refunded $${result.refundAmount.toFixed(2)} to customer.`,
     })
   } catch (error: any) {

@@ -7,6 +7,7 @@ import { smsService } from '@/lib/services/sms';
 import { recordFullRefund } from '@/lib/services/ledger-operations';
 import { checkPermission } from '@/lib/rbac/checkPermission';
 import { PERM } from '@/lib/rbac/permissions';
+import { issueDrivingRefundOperation } from '@/lib/core-financial/driving-issues';
 
 export const dynamic = 'force-dynamic';
 
@@ -87,7 +88,7 @@ export async function POST(
         type: 'REFUND',
         metadata: { path: ['originalTransactionId'], equals: transactionId },
       },
-      select: { id: true, amount: true, status: true, stripeRefundId: true, createdAt: true, metadata: true },
+      select: { id: true, amount: true, status: true, createdAt: true, metadata: true },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
 
@@ -96,6 +97,11 @@ export async function POST(
     // key BEFORE enforcing transaction status. A REFUNDED transaction (fully
     // consumed) must still replay a previously committed partial using its key.
     if (callerIdempotencyKey) {
+      // F-02a normalization: stripeRefundId is metadata-carried (legacy writer)
+      // or resolved through the linked core FinancialOperation.
+      for (const row of priorRefundRows as any[]) {
+        (row as any).stripeRefundId = (row as any).metadata?.stripeRefundId ?? null
+      }
       const keyMatchRow = priorRefundRows.find(
         (r: any) => r.metadata?.callerIdempotencyKey === callerIdempotencyKey
       )
@@ -134,15 +140,17 @@ export async function POST(
     } else {
       // Fallback: amount-match on the latest row only (backward compat — no key).
       const latestRefundRow = priorRefundRows[priorRefundRows.length - 1]
+      ;(latestRefundRow as any).stripeRefundId = (latestRefundRow as any).metadata?.stripeRefundId ?? null
       const requestedCents = amount != null ? Math.round(Number(amount) * 100) : null
       const centsEqual = (row: any, cents: number) =>
         Math.round(Math.abs(Number(row?.amount ?? 0)) * 100) === cents
-      if (requestedCents !== null && latestRefundRow?.stripeRefundId && centsEqual(latestRefundRow, requestedCents)) {
+      const latestRefundId: string | null = latestRefundRow?.metadata?.stripeRefundId ?? null
+      if (requestedCents !== null && latestRefundId && centsEqual(latestRefundRow, requestedCents)) {
         return NextResponse.json({
           success: true,
           replay: true,
           refund: {
-            refundId: latestRefundRow.stripeRefundId,
+            refundId: latestRefundId,
             amount: Math.abs(Number(latestRefundRow.amount ?? 0)),
             status: 'succeeded',
           },
@@ -235,7 +243,7 @@ export async function POST(
         type: 'REFUND',
         metadata: { path: ['originalTransactionId'], equals: transactionId },
       },
-      select: { id: true, amount: true, status: true, stripeRefundId: true, createdAt: true, metadata: true },
+      select: { id: true, amount: true, status: true, createdAt: true, metadata: true },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
     // F-REVIEW-01: no catch — a failure here means we cannot safely proceed.
@@ -291,6 +299,58 @@ export async function POST(
 
     // Use the fresh amount and sequence for all subsequent operations.
     const refundAmount = freshRefundAmount;
+
+    // CRIT-2 core admission path (flag-gated). When enabled, the durable
+    // FinancialOperation becomes the refund authority: no direct Stripe call,
+    // no projection-side terminal writes, and the REFUNDING claim is released
+    // pending worker execution and vertical acknowledgement.
+    let coreOperationId: string | null = null
+    try {
+      const providerForTenant = await (prisma as any).provider.findUnique({
+        where: { id: transaction.providerId },
+        select: { businessId: true },
+      })
+      const coreIssue = await issueDrivingRefundOperation(prisma, {
+        originatingOperationType: 'admin_transaction_refund',
+        originatingOperationId: transactionId,
+        callerScope: 'admin_route',
+        actorType: 'ADMIN',
+        actorId: session!.user!.id,
+        tenantBusinessId: providerForTenant?.businessId ?? transaction.providerId,
+        paymentIntentId: transaction.stripePaymentIntentId,
+        chargeReferenceId: null,
+        capturedMajorUnits: Number(transaction.amount ?? 0),
+        refundMajorUnits: refundAmount,
+        originalTransactionId: transactionId,
+        bookingId: transaction.bookingId ?? null,
+        reason: reason || 'Admin refund',
+        idempotencyKey: callerIdempotencyKey
+          ? `admin-refund-${transactionId}-${callerIdempotencyKey}`
+          : `admin-refund-${transactionId}-${refundSeq}-${Math.round(refundAmount * 100)}`,
+      })
+      if (coreIssue.enabled) {
+        coreOperationId =
+          coreIssue.result.status === 'admitted' || coreIssue.result.status === 'replay' || coreIssue.result.status === 'manual_capacity'
+            ? coreIssue.result.operationId
+            : null
+        await (prisma as any).transaction.updateMany({
+          where: { id: transactionId, status: 'REFUNDING' },
+          data: { status: 'COMPLETED' },
+        }).catch((e: unknown) => console.error('[REFUND] core path claim release failed:', e))
+        return NextResponse.json({
+          success: true,
+          coreOperation: {
+            id: coreOperationId,
+            state: coreIssue.result.status,
+          },
+          refund: { amount: refundAmount, status: 'pending_core_operation' },
+          message: 'Refund admitted to the core financial operation service; execution follows worker activation.',
+        })
+      }
+    } catch (coreErr: any) {
+      console.error('[REFUND] core admission failed; falling back to legacy issuer:', coreErr?.code ?? coreErr?.message)
+    }
+
     const rawRefundResult = await stripe.refunds.create(
       {
         payment_intent: transaction.stripePaymentIntentId,
@@ -318,10 +378,13 @@ export async function POST(
           platformFee: 0,
           providerPayout: 0,
           status: 'COMPLETED',
-          stripeRefundId: refund.refundId,
           description: reason || 'Refund processed by admin',
           metadata: {
             originalTransactionId: transactionId,
+            // F-02a: processor refund identity is metadata-carried; the linked
+            // core operation (when present) is the authoritative history.
+            stripeRefundId: refund.refundId,
+            ...(coreOperationId ? { financialOperationId: coreOperationId } : {}),
             deductFromInstructor: deductFromInstructor || false,
             // Phase F: replay/caps metadata
             requestedAmount: refundAmount,

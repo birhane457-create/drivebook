@@ -200,11 +200,37 @@ export async function POST(
     let stripeRefundError: string | null = null
     let walletCreditIssued = false
 
+    let coreSkipStripe = false
+    let coreOperationId: string | null = null
+    try {
+      const { issueDrivingRefundOperation } = await import('@/lib/core-financial/driving-issues')
+      const coreIssue = await issueDrivingRefundOperation(prisma, {
+        originatingOperationType: 'booking_cancellation',
+        originatingOperationId: params.id,
+        callerScope: 'public_route',
+        actorType: 'SERVICE',
+        actorId: 'voice_agent',
+        tenantBusinessId: (booking.provider as any)?.businessId ?? booking.providerId,
+        paymentIntentId,
+        capturedMajorUnits: Number(booking.price ?? 0),
+        refundMajorUnits: refundAmount,
+        bookingId: params.id,
+        reason: data.reason || 'Voice-agent cancellation',
+        idempotencyKey: `cancel-refund-${params.id}-${Math.round(refundAmount * 100)}`,
+      })
+      if (coreIssue.enabled) {
+        coreSkipStripe = true
+        coreOperationId = 'operationId' in coreIssue.result ? (coreIssue.result as any).operationId : null
+      }
+    } catch (coreErr: any) {
+      console.error('[public-cancel] core admission failed; using legacy issuer:', coreErr?.code ?? coreErr?.message)
+    }
+
     if (refundAmount > 0 && booking.isPaid) {
       // Look up the PaymentIntent on the booking
       const paymentIntentId = (booking as any).paymentIntentId as string | null
 
-      if (paymentIntentId && stripe) {
+      if (!coreSkipStripe && paymentIntentId && stripe) {
         try {
           // Refund the appropriate amount in cents
           const refundAmountCents = Math.round(refundAmount * 100)
@@ -299,6 +325,7 @@ export async function POST(
         amount: refundAmount,
         stripeRefundId,
         walletCreditIssued,
+        coreOperationId,
         // Tell AI if refund failed so it can advise the caller
         requiresManualAction: refundAmount > 0 && booking.isPaid && !stripeRefundId && !walletCreditIssued,
         error: stripeRefundError,

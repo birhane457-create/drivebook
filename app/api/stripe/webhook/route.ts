@@ -435,6 +435,34 @@ async function handleCheckoutCompleted(
             //   outer webhook handler returns a non-200 status → Stripe retries.
             //   No WebhookEvent was committed, so the next retry can attempt again.
             let blockRefund: Awaited<ReturnType<typeof stripe.refunds.create>>;
+            // CRIT-2 core admission path (flag-gated): durable operation instead
+            // of a direct Stripe rejection refund.
+            try {
+              const { issueDrivingRefundOperation } = await import('@/lib/core-financial/driving-issues')
+              const coreIssue = await issueDrivingRefundOperation(prisma, {
+                originatingOperationType: 'checkout_rejection',
+                originatingOperationId: checkoutSession.id,
+                callerScope: 'webhook_service',
+                actorType: 'SERVICE',
+                actorId: 'stripe_webhook',
+                tenantBusinessId: providerId ?? 'checkout',
+                paymentIntentId: paymentIntentId as string,
+                capturedMajorUnits: amountPaid,
+                refundMajorUnits: amountPaid,
+                reason: isPrepaid ? 'prepaid_card_not_supported' : 'required_3ds_authentication_failed',
+                idempotencyKey: `checkout-refund-block-${checkoutSession.id}`,
+              })
+              if (coreIssue.enabled) {
+                await recordWebhookEvent(prisma, idempotencyKey, 'checkout.session.completed', checkoutSession.id, {
+                  type: 'wallet_credit_blocked_core_pending',
+                  userId,
+                  coreOperationId: 'operationId' in coreIssue.result ? (coreIssue.result as any).operationId : null,
+                })
+                return
+              }
+            } catch (coreErr: any) {
+              logger.error('[3DS-BLOCK] core admission failed; using legacy refund issuer', { error: coreErr?.message })
+            }
             try {
               blockRefund = await stripe.refunds.create(
                 {
@@ -1558,7 +1586,32 @@ async function handleBookingPaymentSuccess(
       // If this throws, the catch block below returns non-200 → Stripe retries.
       // No DB state is written yet so the retry is safe to attempt Stripe again.
       let expiredRefund: Awaited<ReturnType<typeof stripe.refunds.create>>;
+      // CRIT-2 core admission path (flag-gated): durable expired-payment refund
+      // operation replaces the direct Stripe auto-refund issuer.
+      let coreExpiredSkip = false
       try {
+        const { issueDrivingRefundOperation } = await import('@/lib/core-financial/driving-issues')
+        const coreIssue = await issueDrivingRefundOperation(prisma, {
+          originatingOperationType: 'expired_payment',
+          originatingOperationId: expiredBookingId,
+          callerScope: 'webhook_service',
+          actorType: 'SERVICE',
+          actorId: 'stripe_webhook',
+          tenantBusinessId: providerId ?? expiredBookingId,
+          paymentIntentId: expiredPaymentIntentId,
+          capturedMajorUnits: Number((err as any).amountPaid ?? 0),
+          refundMajorUnits: Number((err as any).amountPaid ?? 0),
+          bookingId: expiredBookingId,
+          reason: 'Booking expired before payment confirmed',
+          idempotencyKey: `expired-booking-refund-${expiredBookingId}-${expiredPaymentIntentId}`,
+        })
+        if (coreIssue.enabled) coreExpiredSkip = true
+      } catch (coreErr: any) {
+        logger.error('[expired-refund] core admission failed; using legacy issuer', { error: coreErr?.message })
+      }
+      if (coreExpiredSkip) {
+        expiredRefund = { id: `core-pending-${expiredBookingId}`, status: 'pending' } as any
+      } else try {
         expiredRefund = await stripe.refunds.create({
           payment_intent: expiredPaymentIntentId,
           reason: 'duplicate', // closest Stripe reason code

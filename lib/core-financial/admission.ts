@@ -1,0 +1,521 @@
+import { computeRequestFingerprint } from './fingerprint'
+import { resolveAdmissionContext } from './registry'
+import { finError, FinancialContractError } from './errors'
+
+export type AnchorInput = {
+  processorScopeKey: string
+  processor: string
+  platformAccount: string
+  connectedAccount?: string | null
+  environment: 'TEST' | 'LIVE'
+  adapterId: string
+  adapterVersion: string
+  paymentReferenceType: string
+  paymentReferenceId: string
+  currency: string
+  currencyExponent: number
+  currencyExponentSource?: string | null
+  currencyRuleVersion?: string | null
+}
+
+export type CaptureInput = {
+  processorCaptureReferenceType: string
+  processorCaptureReferenceId: string
+  amountMinorUnits: bigint
+  currency: string
+  captureStatus?: string
+  evidenceReference?: string | null
+}
+
+export type FundingAllocationInput = {
+  captureReferenceId: string
+  sourceDomain: string
+  tenantBusinessId: string
+  fundingSourceType: string
+  fundingSourceReference: string
+  allocatedMinorUnits: bigint
+}
+
+export type CompensationInput = {
+  owningResourceType: string
+  owningResourceId: string
+  amountMinorUnits: bigint
+  verticalPolicyVersion: string
+}
+
+export type AdmissionInput = {
+  sourceDomain: string
+  tenantBusinessId: string
+  originatingOperationType: string
+  originatingOperationId: string
+  callerScope: string
+  idempotencyKey: string
+  actorType: 'USER' | 'ADMIN' | 'SYSTEM' | 'SERVICE'
+  actorId: string
+  kind: 'refund' | 'posting_adjustment'
+  amountMinorUnits: bigint
+  currency: string
+  currencyExponent: number
+  anchor?: AnchorInput
+  captures?: CaptureInput[]
+  fundingAllocations?: FundingAllocationInput[]
+  compensation?: CompensationInput | null
+  reason?: string | null
+  connectInstructions?: unknown[]
+  verticalAllocationRefs?: unknown[]
+  processorRequestAttrs?: Record<string, unknown>
+  parentOperationId?: string | null
+  operationGroupId?: string | null
+}
+
+export type AdmissionResult =
+  | { status: 'admitted'; operationId: string; admissionSequence: number; anchorId: string | null }
+  | { status: 'replay'; operationId: string; operationStatus: string }
+  | { status: 'manual_capacity'; operationId: string }
+
+async function bigintValue(db: any, sql: any, ...params: any[]): Promise<bigint> {
+  const rows = await db.$queryRawUnsafe?.(sql, ...params)
+  void rows
+  return 0n
+}
+void bigintValue
+
+async function sumRaw(tx: any, sql: string, params: unknown[]): Promise<bigint> {
+  const rows: any[] = await tx.$queryRawUnsafe(sql, ...params)
+  const value = rows?.[0]?.sum
+  if (value === null || value === undefined) return 0n
+  return BigInt(value)
+}
+
+/**
+ * Contract admission (Revision 2.1.2):
+ *  - fail-closed registry resolution;
+ *  - permanent application idempotency with immutable fingerprint conflict;
+ *  - anchor + funding-allocation serialization (anchor row lock, then
+ *    allocation locks in allocationId order);
+ *  - dual-level capacity invariant including active reservations and active
+ *    anchor unresolved exposures;
+ *  - atomic quad-commit of operation, typed extension, payment-refund
+ *    reservation(s), and the vertical-owned compensation reservation;
+ *  - over-capacity requests admitted to MANUAL with the requested amount
+ *    retained and no reservation, blocking further admission pending
+ *    disposition.
+ */
+export async function admitFinancialOperation(db: any, input: AdmissionInput): Promise<AdmissionResult> {
+  const registry = await resolveAdmissionContext(db, input)
+
+  const fingerprintRequest = {
+    sourceDomain: input.sourceDomain,
+    tenantBusinessId: input.tenantBusinessId,
+    originatingOperationType: input.originatingOperationType,
+    originatingOperationId: input.originatingOperationId,
+    kind: input.kind,
+    amountMinorUnits: String(input.amountMinorUnits),
+    currency: input.currency,
+    currencyExponent: input.currencyExponent,
+    anchor: input.anchor ?? null,
+    captures: (input.captures ?? []).map(c => ({
+      t: c.processorCaptureReferenceType,
+      id: c.processorCaptureReferenceId,
+      amt: String(c.amountMinorUnits),
+      cur: c.currency,
+    })),
+    fundingAllocations: (input.fundingAllocations ?? []).map(a => ({
+      capture: a.captureReferenceId,
+      type: a.fundingSourceType,
+      ref: a.fundingSourceReference,
+      amt: String(a.allocatedMinorUnits),
+    })),
+    compensation: input.compensation
+      ? {
+          resourceType: input.compensation.owningResourceType,
+          resourceId: input.compensation.owningResourceId,
+          amt: String(input.compensation.amountMinorUnits),
+        }
+      : null,
+    connectInstructions: input.connectInstructions ?? [],
+    policyVersion: registry.policyVersion,
+  }
+  const fingerprint = computeRequestFingerprint(fingerprintRequest)
+
+  const existingWhere = {
+    sourceDomain: input.sourceDomain,
+    tenantBusinessId: input.tenantBusinessId,
+    callerScope: input.callerScope,
+    idempotencyKey: input.idempotencyKey,
+  }
+  const existing = await db.financialOperation.findFirst({ where: existingWhere })
+  if (existing) {
+    if (existing.requestFingerprint === fingerprint) {
+      return { status: 'replay', operationId: existing.id, operationStatus: existing.operationStatus }
+    }
+    throw finError(
+      'FIN_IDEMPOTENCY_CONFLICT',
+      'Idempotency key was reused with a different request fingerprint',
+      409,
+    )
+  }
+
+  return db.$transaction(async (tx: any) => {
+    // Idempotency race guard: the unique index protects us; on collision we
+    // re-read and apply the same replay/conflict rule.
+    let operationId: string
+    let admissionSequence = 0
+    let anchorId: string | null = null
+
+    if (input.anchor) {
+      const a = input.anchor
+      let anchor = await tx.financialAnchor.findUnique({
+        where: {
+          processorScopeKey_paymentReferenceType_paymentReferenceId: {
+            processorScopeKey: a.processorScopeKey,
+            paymentReferenceType: a.paymentReferenceType,
+            paymentReferenceId: a.paymentReferenceId,
+          },
+        },
+      })
+      if (!anchor) {
+        anchor = await tx.financialAnchor.create({
+          data: {
+            processorScopeKey: a.processorScopeKey,
+            processor: a.processor,
+            platformAccount: a.platformAccount,
+            connectedAccount: a.connectedAccount ?? null,
+            environment: a.environment,
+            adapterId: a.adapterId,
+            adapterVersion: a.adapterVersion,
+            paymentReferenceType: a.paymentReferenceType,
+            paymentReferenceId: a.paymentReferenceId,
+            currency: a.currency,
+            currencyExponent: a.currencyExponent,
+            currencyExponentSource: a.currencyExponentSource ?? null,
+            currencyRuleVersion: a.currencyRuleVersion ?? null,
+            historyStatus: 'UNRECONCILED',
+          },
+        })
+      }
+      anchorId = anchor.id
+      await tx.$queryRawUnsafe('SELECT "id" FROM "FinancialAnchor" WHERE "id" = $1 FOR UPDATE', anchor.id)
+
+      // Resolve captures (upsert by scope identity).
+      const captureIds: Record<string, string> = {}
+      for (const c of input.captures ?? []) {
+        let cap = await tx.financialCapture.findUnique({
+          where: {
+            processorScopeKey_processorCaptureReferenceType_processorCaptureReferenceId: {
+              processorScopeKey: a.processorScopeKey,
+              processorCaptureReferenceType: c.processorCaptureReferenceType,
+              processorCaptureReferenceId: c.processorCaptureReferenceId,
+            },
+          },
+        })
+        if (!cap) {
+          cap = await tx.financialCapture.create({
+            data: {
+              anchorId: anchor.id,
+              processorScopeKey: a.processorScopeKey,
+              processorCaptureReferenceType: c.processorCaptureReferenceType,
+              processorCaptureReferenceId: c.processorCaptureReferenceId,
+              amountMinorUnits: c.amountMinorUnits,
+              currency: c.currency,
+              captureStatus: c.captureStatus ?? 'CONFIRMED',
+              evidenceReference: c.evidenceReference ?? null,
+            },
+          })
+        }
+        captureIds[c.processorCaptureReferenceId] = cap.id
+      }
+
+      // Maintain the anchor's captured basis as the confirmed capture sum.
+      const captureSum = (input.captures ?? []).reduce((s, c) => s + c.amountMinorUnits, 0n)
+      await tx.financialAnchor.update({ where: { id: anchor.id }, data: { capturedMinorUnits: captureSum } })
+
+      // Funding allocations (immutable basis) with per-capture integrity check.
+      const allocationRows: { id: string; allocated: bigint; captureId: string }[] = []
+      for (const fa of input.fundingAllocations ?? []) {
+        const captureId = captureIds[fa.captureReferenceId]
+        if (!captureId) {
+          throw finError('FIN_FUNDING_ALLOCATION_INTEGRITY', 'Funding allocation references an unknown capture', 422)
+        }
+        let row = await tx.financialFundingAllocation.findUnique({
+          where: {
+            captureId_fundingSourceType_fundingSourceReference: {
+              captureId,
+              fundingSourceType: fa.fundingSourceType,
+              fundingSourceReference: fa.fundingSourceReference,
+            },
+          },
+        })
+        if (!row) {
+          row = await tx.financialFundingAllocation.create({
+            data: {
+              anchorId: anchor.id,
+              captureId,
+              sourceDomain: fa.sourceDomain,
+              tenantBusinessId: fa.tenantBusinessId,
+              fundingSourceType: fa.fundingSourceType,
+              fundingSourceReference: fa.fundingSourceReference,
+              allocatedCapturedMinorUnits: fa.allocatedMinorUnits,
+              currency: input.currency,
+              currencyExponent: input.currencyExponent,
+              allocationStatus: 'ACTIVE',
+            },
+          })
+        }
+        allocationRows.push({ id: row.id, allocated: BigInt(row.allocatedCapturedMinorUnits), captureId })
+      }
+
+      // Structural invariant: allocations sum exactly to each capture amount.
+      const perCapture = new Map<string, bigint>()
+      for (const row of allocationRows) {
+        perCapture.set(row.captureId, (perCapture.get(row.captureId) ?? 0n) + row.allocated)
+      }
+      for (const c of input.captures ?? []) {
+        const capId = captureIds[c.processorCaptureReferenceId]
+        const allocated = perCapture.get(capId) ?? 0n
+        if (allocated !== c.amountMinorUnits) {
+          await tx.financialAnchor.update({ where: { id: anchor.id }, data: { historyStatus: 'BLOCKED' } })
+          await tx.financialFundingAllocation.updateMany({
+            where: { captureId: capId },
+            data: { allocationStatus: 'INTEGRITY_ERROR' },
+          })
+          throw finError(
+            'FIN_FUNDING_ALLOCATION_INTEGRITY',
+            'Funding allocations do not sum exactly to the captured amount',
+            422,
+          )
+        }
+      }
+
+      // Allocation locks in stable id order, after the anchor lock.
+      for (const id of [...allocationRows].sort((x, y) => (x.id < y.id ? -1 : 1)).map(r => r.id)) {
+        await tx.$queryRawUnsafe('SELECT "id" FROM "FinancialFundingAllocation" WHERE "id" = $1 FOR UPDATE', id)
+      }
+
+      // Dual-level capacity (confirmed refunds + active reservations + exposures).
+      const allocationIdList = allocationRows.map(r => `'${r.id}'`).join(',')
+      const confirmedPerSources = await sumRaw(
+        tx,
+        `SELECT COALESCE(SUM("principalMinorUnits"),0) AS sum FROM "FinancialRefundAllocation"
+          WHERE "allocationOutcomeStatus" = 'CONFIRMED' AND "fundingAllocationId" IN (${allocationIdList})`,
+        [],
+      )
+      const activeResPerSources = await sumRaw(
+        tx,
+        `SELECT COALESCE(SUM("amountMinorUnits"),0) AS sum FROM "PaymentRefundReservation"
+          WHERE "reservationStatus" = 'ACTIVE' AND "fundingAllocationId" IN (${allocationIdList})`,
+        [],
+      )
+      const anchorAggregateActive = await sumRaw(
+        tx,
+        `SELECT COALESCE(SUM("amountMinorUnits"),0) AS sum FROM "PaymentRefundReservation"
+          WHERE "reservationStatus" = 'ACTIVE' AND "anchorId" = $1`,
+        [anchor.id],
+      )
+      const anchorConfirmed = await sumRaw(
+        tx,
+        `SELECT COALESCE(SUM(ra."principalMinorUnits"),0) AS sum
+           FROM "FinancialRefundAllocation" ra
+           JOIN "FinancialFundingAllocation" fa ON fa."id" = ra."fundingAllocationId"
+           WHERE ra."allocationOutcomeStatus" = 'CONFIRMED' AND fa."anchorId" = $1`,
+        [anchor.id],
+      )
+      const exposureActive = await sumRaw(
+        tx,
+        `SELECT COALESCE(SUM("amountMinorUnits"),0) AS sum FROM "AnchorUnresolvedExposure"
+          WHERE "exposureStatus" <> 'RESOLVED' AND "anchorId" = $1`,
+        [anchor.id],
+      )
+      const capturedAnchor = BigInt(
+        (await tx.financialAnchor.findUnique({ where: { id: anchor.id }, select: { capturedMinorUnits: true } }))?.capturedMinorUnits ?? 0,
+      )
+
+      const allocationTotal = allocationRows.reduce((s, r) => s + r.allocated, 0n)
+      const anchorAvailable = capturedAnchor - anchorConfirmed - anchorAggregateActive - exposureActive
+      const sourceAvailable = allocationTotal - confirmedPerSources - activeResPerSources - exposureActive
+
+      const seqRow = await tx.$queryRawUnsafe(
+        `SELECT COALESCE(MAX("admissionSequence"),0)+1 AS seq FROM "FinancialOperation" WHERE "anchorId" = $1`,
+        anchor.id,
+      )
+      admissionSequence = Number(seqRow?.[0]?.seq ?? 1)
+
+      if (input.amountMinorUnits > anchorAvailable || input.amountMinorUnits > sourceAvailable) {
+        const manual = await tx.financialOperation.create({
+          data: {
+            sourceDomain: input.sourceDomain,
+            tenantBusinessId: input.tenantBusinessId,
+            originatingOperationType: input.originatingOperationType,
+            originatingOperationId: input.originatingOperationId,
+            callerScope: input.callerScope,
+            idempotencyKey: input.idempotencyKey,
+            requestFingerprint: fingerprint,
+            actorType: input.actorType,
+            actorId: input.actorId,
+            kind: input.kind,
+            anchorId: anchor.id,
+            amountMinorUnits: input.amountMinorUnits,
+            currency: input.currency,
+            currencyExponent: input.currencyExponent,
+            operationStatus: 'MANUAL',
+            reconciliationStatus: 'BLOCKED',
+            policyVersion: registry.policyVersion,
+            mandatoryConsumerSetVersion: registry.mandatoryConsumerSetVersion,
+            mandatoryConsumers: registry.mandatoryConsumers,
+            failureReason: 'CAPACITY_EXCEEDED_MANUAL',
+          },
+        })
+        return { status: 'manual_capacity', operationId: manual.id }
+      }
+
+      try {
+        operationId = await createOperation(tx, input, fingerprint, registry, anchor.id, admissionSequence, allocationRows)
+      } catch (err: any) {
+        if (String(err?.code ?? '').includes('P2002')) {
+          const raced = await db.financialOperation.findFirst({ where: existingWhere })
+          if (raced && raced.requestFingerprint === fingerprint) {
+            return { status: 'replay', operationId: raced.id, operationStatus: raced.operationStatus }
+          }
+          throw finError('FIN_IDEMPOTENCY_CONFLICT', 'Idempotency key was reused with a different request fingerprint', 409)
+        }
+        throw err
+      }
+
+      // Refund attribution rows (ADMITTED) and per-allocation reservations.
+      if (input.kind === 'refund') {
+        const totalAllocation = allocationTotal
+        const remaining = input.amountMinorUnits
+        let left = remaining
+        for (const row of allocationRows) {
+          const slice = row === allocationRows[allocationRows.length - 1] ? left : (row.allocated * remaining) / totalAllocation
+          await tx.financialRefundAllocation.create({
+            data: {
+              financialOperationId: operationId,
+              fundingAllocationId: row.id,
+              principalMinorUnits: slice,
+              currency: input.currency,
+              currencyExponent: input.currencyExponent,
+              allocationOutcomeStatus: 'ADMITTED',
+            },
+          })
+          await tx.paymentRefundReservation.create({
+            data: {
+              operationId,
+              anchorId: anchor.id,
+              fundingAllocationId: row.id,
+              reservationLevel: 'ALLOCATION',
+              amountMinorUnits: slice,
+              currency: input.currency,
+              reservationStatus: 'ACTIVE',
+            },
+          })
+          left -= slice
+        }
+        if (allocationRows.length === 0) {
+          await tx.paymentRefundReservation.create({
+            data: {
+              operationId,
+              anchorId: anchor.id,
+              fundingAllocationId: null,
+              reservationLevel: 'ANCHOR',
+              amountMinorUnits: input.amountMinorUnits,
+              currency: input.currency,
+              reservationStatus: 'ACTIVE',
+            },
+          })
+        }
+      }
+
+      return { status: 'admitted', operationId, admissionSequence, anchorId: anchor.id }
+    }
+
+    // Posting/adjustment path: no anchor, no processor reservation.
+    operationId = await createOperation(tx, input, fingerprint, registry, null, null, [])
+    return { status: 'admitted', operationId, admissionSequence: 0, anchorId: null }
+  })
+}
+
+async function createOperation(
+  tx: any,
+  input: AdmissionInput,
+  fingerprint: string,
+  registry: Awaited<ReturnType<typeof resolveAdmissionContext>>,
+  anchorId: string | null,
+  admissionSequence: number | null,
+  _allocationRows: unknown[],
+): Promise<string> {
+  const created = await tx.financialOperation.create({
+    data: {
+      parentOperationId: input.parentOperationId ?? null,
+      operationGroupId: input.operationGroupId ?? null,
+      sourceDomain: input.sourceDomain,
+      tenantBusinessId: input.tenantBusinessId,
+      originatingOperationType: input.originatingOperationType,
+      originatingOperationId: input.originatingOperationId,
+      callerScope: input.callerScope,
+      idempotencyKey: input.idempotencyKey,
+      requestFingerprint: fingerprint,
+      actorType: input.actorType,
+      actorId: input.actorId,
+      kind: input.kind,
+      anchorId,
+      amountMinorUnits: input.amountMinorUnits,
+      currency: input.currency,
+      currencyExponent: input.currencyExponent,
+      operationStatus: 'PENDING',
+      reconciliationStatus: 'OPEN',
+      policyVersion: registry.policyVersion,
+      mandatoryConsumerSetVersion: registry.mandatoryConsumerSetVersion,
+      mandatoryConsumers: registry.mandatoryConsumers,
+      ...(admissionSequence !== null ? { admissionSequence } : {}),
+    },
+  })
+  const opId = created.id as string
+  if (input.kind === 'refund') {
+    await tx.refundOperationExtension.create({
+      data: {
+        operationId: opId,
+        principalMinorUnits: input.amountMinorUnits,
+        reason: input.reason ?? null,
+        captureAllocations: (input.captures ?? []).map(c => ({
+          type: c.processorCaptureReferenceType,
+          id: c.processorCaptureReferenceId,
+          amountMinorUnits: String(c.amountMinorUnits),
+        })),
+        connectInstructions: input.connectInstructions ?? [],
+        verticalAllocationRefs: input.verticalAllocationRefs ?? [],
+        processorRequestAttrs: input.processorRequestAttrs ?? {},
+      },
+    })
+  } else {
+    await tx.postingAdjustmentExtension.create({
+      data: {
+        operationId: opId,
+        postingPurpose: String((input.processorRequestAttrs as any)?.postingPurpose ?? 'adjustment'),
+        originalPostingReference: ((input.processorRequestAttrs as any)?.originalPostingReference as string) ?? null,
+        adjustmentReason: String((input.processorRequestAttrs as any)?.adjustmentReason ?? 'unspecified'),
+        adjustmentType: String((input.processorRequestAttrs as any)?.adjustmentType ?? 'correction'),
+        verticalAccountRefs: input.verticalAllocationRefs ?? [],
+        authorizationReference: ((input.processorRequestAttrs as any)?.authorizationReference as string) ?? null,
+      },
+    })
+  }
+  if (input.compensation) {
+    await tx.verticalCompensationReservation.create({
+      data: {
+        sourceDomain: input.sourceDomain,
+        tenantBusinessId: input.tenantBusinessId,
+        operationId: opId,
+        owningResourceType: input.compensation.owningResourceType,
+        owningResourceId: input.compensation.owningResourceId,
+        amountMinorUnits: input.compensation.amountMinorUnits,
+        currency: input.currency,
+        reservationStatus: 'ACTIVE',
+        verticalPolicyVersion: input.compensation.verticalPolicyVersion,
+      },
+    })
+  }
+  return opId
+}
+
+export { FinancialContractError }
