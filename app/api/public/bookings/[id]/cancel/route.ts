@@ -24,6 +24,7 @@ import {
   consumeCustomerBookingLifecycleProof,
 } from '@/lib/booking/verification'
 import { authorizeFinalReceptionistProvider } from '@/lib/voice/final-receptionist-authorization'
+import { acquireAuthLock } from '@/lib/db/advisory-lock'
 
 export const dynamic = 'force-dynamic'
 
@@ -127,6 +128,29 @@ export async function POST(
         if (!currentBooking) {
           throw Object.assign(new Error('Booking not found'), { code: 'BOOKING_NOT_FOUND', status: 404 })
         }
+
+        // CRIT-1: Read Provider.businessId inside the transaction (plain SELECT, no FOR UPDATE).
+        // businessId null means no Business record — authorization will fail anyway; abort early.
+        const providerMeta = await tx.provider.findUnique({
+          where: { id: currentBooking.providerId },
+          select: { businessId: true },
+        })
+        if (!providerMeta) {
+          throw Object.assign(new Error('Provider not found'), { code: 'LIFECYCLE_AUTHORIZATION_FAILED', status: 403 })
+        }
+        if (providerMeta.businessId === null) {
+          throw Object.assign(
+            new Error('The provider account is not fully configured for this action.'),
+            { code: 'LIFECYCLE_AUTHORIZATION_FAILED', status: 403 }
+          )
+        }
+
+        // CRIT-1: Acquire advisory locks (business first, then provider) before any
+        // authorization re-read or mutation. Must precede all FOR UPDATE row locks.
+        await acquireAuthLock(tx, {
+          businessId: providerMeta.businessId,
+          providerId: currentBooking.providerId,
+        })
 
         const authorization = await authorizeFinalReceptionistProvider(req, currentBooking, 'cancel', tx)
         if (!authorization.ok) {

@@ -21,6 +21,7 @@ import Stripe from 'stripe';
 import { Prisma } from '@prisma/client';
 import { getDisplayName } from '@/lib/utils/account';
 import { DEFAULT_TIMEZONE } from '@/lib/utils/timezone';
+import { acquireAuthLock } from '@/lib/db/advisory-lock';
 
 
 export const dynamic = 'force-dynamic';
@@ -732,6 +733,14 @@ async function handleCheckoutCompleted(
           providerId,
           customerId: customer
         });
+
+        // CRIT-1: Advisory lock before authorization field mutations
+        // Plain SELECT for businessId (no FOR UPDATE) — businessId is immutable
+        const providerMeta = await tx.provider.findUnique({
+          where: { id: providerId },
+          select: { businessId: true },
+        });
+        await acquireAuthLock(tx, { businessId: providerMeta?.businessId, providerId });
     
         const tier = metadata?.tier;
         const billingCycle = metadata?.billingCycle ?? 'monthly';
@@ -2285,6 +2294,13 @@ async function handleSubscriptionUpdatedLegacy(
           tier,
           status
         });
+
+        // CRIT-1: Advisory lock before authorization field mutations
+        const providerMeta2 = await tx.provider.findUnique({
+          where: { id: providerId },
+          select: { businessId: true },
+        });
+        await acquireAuthLock(tx, { businessId: providerMeta2?.businessId, providerId });
     
         // Update instructor
         await tx.provider.update({
@@ -2482,6 +2498,13 @@ async function handleSubscriptionCancelled(
         await recordWebhookEvent(tx, idempotencyKey, 'subscription.cancelled', subscription.id, {
           providerId
         });
+
+        // CRIT-1: Advisory lock before authorization field mutations
+        const providerMeta3 = await tx.provider.findUnique({
+          where: { id: providerId },
+          select: { businessId: true },
+        });
+        await acquireAuthLock(tx, { businessId: providerMeta3?.businessId, providerId });
     
         await tx.provider.update({
           where: { id: providerId },
@@ -2602,6 +2625,15 @@ async function handleInvoicePaymentSucceeded(
 
         // Step 2: Apply Provider-first locking (Rev 7 architecture)
         const { lockProviderAndSubscription } = await import('@/lib/services/subscription-lifecycle');
+
+        // CRIT-1: Advisory lock before lockProviderAndSubscription (FOR UPDATE)
+        // Plain SELECT for businessId using the providerId from the pre-check
+        const providerMeta4 = await tx.provider.findUnique({
+          where: { id: preCheckSubscription.providerId },
+          select: { businessId: true },
+        });
+        await acquireAuthLock(tx, { businessId: providerMeta4?.businessId, providerId: preCheckSubscription.providerId });
+
         const { provider, currentSubscriptions, subscription: lockedSubscription } = await lockProviderAndSubscription(
           tx,
           preCheckSubscription.stripeCustomerId,
@@ -2736,6 +2768,14 @@ async function handleInvoicePaymentFailed(
 
         // Step 2: Provider-first locking (SUB-06-A Rev 7 architecture)
         const { lockProviderAndSubscription } = await import('@/lib/services/subscription-lifecycle');
+
+        // CRIT-1: Advisory lock before lockProviderAndSubscription (FOR UPDATE)
+        const providerMeta5 = await tx.provider.findUnique({
+          where: { id: preCheckSubscription.providerId },
+          select: { businessId: true },
+        });
+        await acquireAuthLock(tx, { businessId: providerMeta5?.businessId, providerId: preCheckSubscription.providerId });
+
         const { provider, currentSubscriptions, subscription: lockedSubscription } = 
           await lockProviderAndSubscription(
             tx,

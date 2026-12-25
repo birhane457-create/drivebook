@@ -6,6 +6,7 @@ import { notifyDocumentExpiring } from '@/lib/services/notifications';
 import { requirePermission } from '@/lib/auth/requireRole';
 import { PERM } from '@/lib/rbac/permissions';
 import { mergeDrivingProfile } from '@/lib/extensions/driving/providerProfile';
+import { acquireAuthLock } from '@/lib/db/advisory-lock';
 export const dynamic = 'force-dynamic';
 
 function docStatus(expiry: string | null, docUrl: string | null) {
@@ -101,9 +102,20 @@ export async function POST(req: NextRequest) {
     const { action, providerId } = await req.json();
 
     if (action === 'deactivate') {
-      await (prisma as any).provider.update({
-        where: { id: providerId },
-        data: { isActive: false },
+      await prisma.$transaction(async (tx) => {
+        // Step 1: Plain SELECT to read businessId (no FOR UPDATE)
+        const provider = await (tx as any).provider.findUnique({
+          where: { id: providerId },
+          select: { businessId: true },
+        });
+        if (!provider) throw Object.assign(new Error('Provider not found'), { status: 404 });
+        // Step 2: Advisory lock — business first, then provider
+        await acquireAuthLock(tx, { businessId: provider.businessId, providerId });
+        // Step 3: Mutation
+        await (tx as any).provider.update({
+          where: { id: providerId },
+          data: { isActive: false },
+        });
       });
       return NextResponse.json({ success: true });
     }
@@ -180,7 +192,18 @@ export async function POST(req: NextRequest) {
           docStatus((exp as any).wwcCheckExpiry || null, i.wwcCheckDoc).status,
         ];
         if (statuses.every(s => s === 'expired')) {
-          await (prisma as any).provider.update({ where: { id: i.id }, data: { isActive: false } });
+          await prisma.$transaction(async (tx) => {
+            // Step 1: Plain SELECT for businessId (no FOR UPDATE)
+            const provider = await (tx as any).provider.findUnique({
+              where: { id: i.id },
+              select: { businessId: true },
+            });
+            if (!provider) return;
+            // Step 2: Advisory lock — business first, then provider
+            await acquireAuthLock(tx, { businessId: provider.businessId, providerId: i.id });
+            // Step 3: Mutation
+            await (tx as any).provider.update({ where: { id: i.id }, data: { isActive: false } });
+          });
           deactivated++;
         }
       }

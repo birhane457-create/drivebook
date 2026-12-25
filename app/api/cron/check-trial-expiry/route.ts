@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { pingCronHealth, failCronHealth } from '@/lib/services/cron-health';
+import { acquireAuthLock } from '@/lib/db/advisory-lock';
 
 export const dynamic = 'force-dynamic';
 
@@ -61,21 +62,31 @@ export async function GET(req: NextRequest) {
     for (const trial of expiredTrials) {
       try {
         // SUB-06-A + SUB-12-A COMBINED FIX:
-        // 1. Provider FOR UPDATE lock (SUB-06-A: serialize with webhooks)
-        // 2. CAS-guarded Subscription update (SUB-12-A: atomic trial → expired conversion)
-        // 3. Provider mutation only if CAS succeeded (both patterns cooperating)
+        // 1. Advisory lock (CRIT-1): serialize with all authorization writers
+        // 2. Provider FOR UPDATE lock (SUB-06-A): serialize with webhooks
+        // 3. CAS-guarded Subscription update (SUB-12-A): atomic trial → expired conversion
+        // 4. Provider mutation only if CAS succeeded (both patterns cooperating)
         //
         // Race protection:
-        // - Provider lock serializes with concurrent webhook handlers
+        // - Advisory lock serializes with concurrent lifecycle mutations and webhook handlers
+        // - Provider lock serializes with concurrent webhook handlers (row-level)
         // - CAS guard detects if webhook already converted TRIAL → ACTIVE
         // - Provider mutation skipped if CAS fails (no overwrite)
         //
-        // Pattern: Provider FOR UPDATE → CAS updateMany → conditional Provider mutation
+        // Pattern: advisory lock → Provider FOR UPDATE → CAS updateMany → conditional Provider mutation
         const result = await prisma.$transaction(async (tx) => {
-          // Step 1: Lock Provider FOR UPDATE — actual PostgreSQL SELECT ... FOR UPDATE
+          // Step 1: Plain SELECT for businessId (no FOR UPDATE)
+          const providerMeta = await tx.provider.findUnique({
+            where: { id: trial.providerId },
+            select: { businessId: true },
+          });
+          // Step 2: Advisory lock — business first (if set), then provider
+          // Null businessId: acquire provider lock only (no business records to protect)
+          await acquireAuthLock(tx, { businessId: providerMeta?.businessId, providerId: trial.providerId });
+
+          // Step 3: FOR UPDATE row lock (existing SUB-06-A pattern)
           // Uses lockProvider() which issues $queryRaw SELECT ... FOR UPDATE
           // This serializes with concurrent webhook handlers that also lock Provider first
-          const { lockProvider } = await import('@/lib/services/subscription-lifecycle');
           const lockedProvider = await lockProvider(tx, trial.providerId);
 
           if (!lockedProvider) {

@@ -8,6 +8,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { z } from 'zod'
+import { acquireAuthLock } from '@/lib/db/advisory-lock'
 
 const faqEntry = z.object({
   question: z.string().min(1).max(200),
@@ -82,29 +83,41 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ error: 'Validation failed', details: parsed.error.flatten() }, { status: 400 })
     }
 
-    const bizId = provider.businessId
-    const config = await (prisma as any).businessAIConfig.upsert({
-      where: { businessId: bizId },
-      create: { businessId: bizId, ...parsed.data },
-      update: parsed.data,
-    })
-
-    // Ensure BusinessCapabilities row exists with aiReceptionist and voiceLine enabled.
-    // This record gates the CONFIGURED_NO_LINE → ACTIVE status transition.
-    // We upsert so re-saving config never overwrites capabilities an admin may have set.
-    await (prisma as any).businessCapabilities.upsert({
-      where: { businessId: bizId },
-      create: {
-        businessId: bizId,
-        aiReceptionist: true,
-        voiceLine: true,
-      },
-      update: {
-        // Only enable — never disable via config save.
-        // Admin can disable capabilities separately if needed.
-        aiReceptionist: true,
-        voiceLine: true,
-      },
+    let config: any
+    await prisma.$transaction(async (tx) => {
+      // Step 1: Plain SELECT for businessId inside the transaction
+      const txProvider = await tx.provider.findUnique({
+        where: { id: session!.user!.providerId },
+        select: { businessId: true },
+      })
+      if (!txProvider) throw Object.assign(new Error('Provider not found'), { status: 404 })
+      if (!txProvider.businessId) {
+        throw Object.assign(
+          new Error('Provider has no canonical business identity'),
+          { status: 409 }
+        )
+      }
+      const bizId = txProvider.businessId
+      // Step 2: Advisory lock — business only (no provider lock for business-scoped writers)
+      await acquireAuthLock(tx, { businessId: bizId })
+      // Step 3: Writes
+      config = await (tx as any).businessAIConfig.upsert({
+        where: { businessId: bizId },
+        create: { businessId: bizId, ...parsed.data },
+        update: parsed.data,
+      })
+      await (tx as any).businessCapabilities.upsert({
+        where: { businessId: bizId },
+        create: {
+          businessId: bizId,
+          aiReceptionist: true,
+          voiceLine: true,
+        },
+        update: {
+          aiReceptionist: true,
+          voiceLine: true,
+        },
+      })
     })
 
     return NextResponse.json({ success: true, aiConfig: config })

@@ -8,6 +8,7 @@ import { requirePermission } from '@/lib/auth/requireRole';
 import { PERM } from '@/lib/rbac/permissions';
 import { enqueueNotification, drainRetryQueueAsync } from '@/lib/services/notificationRetry';
 import { writeAuditLog } from '@/lib/services/audit';
+import { acquireAuthLock } from '@/lib/db/advisory-lock';
 
 export const dynamic = 'force-dynamic';
 // FIXED: Add input validation
@@ -34,6 +35,16 @@ export async function POST(
 
     // AUDIT-05 fix: Provider state mutation + audit log atomic
     const instructor = await prisma.$transaction(async (tx) => {
+      // CRIT-1: Plain SELECT for businessId before advisory lock (no FOR UPDATE).
+      const providerMeta = await tx.provider.findUnique({
+        where: { id: params.id },
+        select: { businessId: true },
+      })
+      // CRIT-1: Acquire advisory locks (business first, then provider).
+      await acquireAuthLock(tx, {
+        businessId: providerMeta?.businessId ?? null,
+        providerId: params.id,
+      })
       // Get current state
       const currentInstructor = await tx.provider.findUnique({
         where: { id: params.id },

@@ -10,6 +10,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { z } from 'zod'
+import { acquireAuthLock } from '@/lib/db/advisory-lock'
 
 const capabilitiesSchema = z.object({
   onlineBooking:        z.boolean().optional(),
@@ -84,11 +85,29 @@ export async function PUT(req: NextRequest) {
       }
     }
 
-    const bizId = `biz_${session!.user!.providerId}`
-    const capabilities = await (prisma as any).businessCapabilities.upsert({
-      where: { businessId: bizId },
-      create: { businessId: bizId, ...data },
-      update: data,
+    let capabilities: any
+    await prisma.$transaction(async (tx) => {
+      // Step 1: Plain SELECT for businessId from the transaction client
+      const provider = await tx.provider.findUnique({
+        where: { id: session!.user!.providerId },
+        select: { businessId: true },
+      })
+      if (!provider) throw Object.assign(new Error('Provider not found'), { status: 404 })
+      if (!provider.businessId) {
+        throw Object.assign(
+          new Error('Provider has no canonical business identity'),
+          { status: 409 }
+        )
+      }
+      const bizId = provider.businessId
+      // Step 2: Advisory lock — business only
+      await acquireAuthLock(tx, { businessId: bizId })
+      // Step 3: Write
+      capabilities = await (tx as any).businessCapabilities.upsert({
+        where: { businessId: bizId },
+        create: { businessId: bizId, ...data },
+        update: data,
+      })
     })
 
     return NextResponse.json({ success: true, capabilities })

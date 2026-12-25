@@ -15,6 +15,7 @@ import { logger } from '@/lib/logger';
 import { requirePermission } from '@/lib/auth/requireRole';
 import { PERM } from '@/lib/rbac/permissions';
 import Stripe from 'stripe';
+import { acquireAuthLock } from '@/lib/db/advisory-lock';
 
 export const dynamic = 'force-dynamic';
 
@@ -237,6 +238,16 @@ export async function POST(
         const { lockProvider } = await import('@/lib/services/subscription-lifecycle');
 
         await prisma.$transaction(async (tx) => {
+          // CRIT-1 Step 1: Plain SELECT for businessId before advisory lock (no FOR UPDATE).
+          const providerMeta = await tx.provider.findUnique({
+            where: { id: params.id },
+            select: { businessId: true },
+          })
+          // CRIT-1 Step 2: Advisory locks (business first, then provider) before FOR UPDATE.
+          await acquireAuthLock(tx, {
+            businessId: providerMeta?.businessId ?? null,
+            providerId: params.id,
+          })
           // Step 2a: Lock Provider FOR UPDATE (actual PostgreSQL row lock via $queryRaw)
           const lockedProvider = await lockProvider(tx, params.id);
 
