@@ -60,9 +60,13 @@ The provider remains responsible for responding to the request. No booking, paym
 
 Run against the assigned real instructor line, capturing transcripts/recordings where authorized, assistant-request logs with gate reasons, usage-counter deltas, and the callback record from step 3.
 
+**Deployment parity (prerequisite):** record the deployed hybrid service's revision or commit hash and confirm it contains the `requestCallback` dispatch mapping and the phone tool policy with `requestCallback` on the provider-scoped allowlist. The app side under test must be the build containing commit `71fac81f3` or later. Do not run the checklist against a hybrid revision predating the callback policy change.
+
+**Consent evidence:** for step 3, retain the transcript or recording segment showing the caller confirming their name, callback number, quote reason, and agreement to be contacted before the assistant invoked `requestCallback`. Consent is verified by comparing that segment's timestamp against the `VoiceCallback` row (`phone:{callId}` key) and the `VOICE_CALLBACK_REQUESTED` audit entry; prompt-level confirmation alone is not accepted as consent evidence.
+
 1. Greeting uses the provider's configured greeting; FAQ answers come only from configured FAQ/business description.
 2. Availability question is answered from the live availability tool, not opening hours.
-3. Quote/callback request: assistant confirms name, number, reason, consent; call ends with a non-confirmation phrasing; `VoiceCallback` row exists keyed `phone:{callId}`; a repeat invocation does not create a second row.
+3. Quote/callback request: assistant confirms name, number, reason, consent; call ends with a non-confirmation phrasing; `VoiceCallback` row exists keyed `phone:{callId}`; a repeat invocation does not create a second row; consent evidence captured per the paragraph above.
 4. Booking and payment requests are refused and redirected to the approved channel; no booking or payment claim is spoken.
 5. A suspended or ineligible line's call falls to the general DriveBook line (assistant-request returns 404 for that number).
 6. Calling a second provider's line yields only that provider's context; no cross-provider information appears.
