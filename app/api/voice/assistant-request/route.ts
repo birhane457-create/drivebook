@@ -94,8 +94,9 @@ function buildSystemPrompt(cfg: {
 // ── Executable receptionist tools ─────────────────────────────────────────────
 //
 // These schemas are filtered through a shared fail-closed phone policy before
-// being exposed to Vapi. Booking mutations, customer/payment detail reads and
-// callback persistence stay unavailable until their Core contracts are ready.
+// being exposed to Vapi. Booking mutations and customer/payment detail reads
+// stay unavailable on the phone channel; the provider-scoped callback tool
+// lodges a follow-up request the provider must answer.
 
 interface VapiFunctionTool {
   type: 'function'
@@ -119,7 +120,7 @@ function tool(name: string, description: string, properties: Record<string, unkn
 
 const REQUEST_CALLBACK_TOOL: VapiFunctionTool = tool(
   'requestCallback',
-  'Lodge a callback request after confirming the caller\'s details. Report success only when the result contains saved: true.',
+  'Lodge a callback or quote request. First confirm the caller\'s name, the number to call back, and the reason (including any quote details), and obtain their explicit agreement to be contacted. Report success only when the result contains saved: true. Never claim that a quote, booking, callback, or payment has been confirmed; the provider will follow up.',
   {
     callerName: { type: 'string', maxLength: 120 },
     callbackNumber: { type: 'string', description: 'The confirmed number to call back.' },
@@ -322,7 +323,7 @@ export async function POST(req: NextRequest) {
     description: aiConfig.businessDescription ?? null,
     openingHours: aiConfig.openingHours ?? null,
     faq: faqEntries,
-  }) + '\n\nPhone action safety: You may answer general business questions from this supplied context. Do not look up individual bookings or payment details, create or change bookings, or claim that a callback was recorded. Those phone actions are currently unavailable. Direct the caller to the provider’s approved customer channel for those requests.'
+  }) + '\n\nPhone action safety: You may answer general business questions from this supplied context, and you may lodge a callback or quote request by confirming the caller\'s name, contact number, reason, and their agreement to be contacted. Do not look up individual bookings or payment details, create or change bookings, or claim that any booking, payment, quote, or callback has been confirmed. Booking and payment requests must be directed to the provider’s approved customer channel.'
 
   const firstMessage =
     aiConfig.greetingScript?.trim() ||
@@ -359,7 +360,7 @@ export async function POST(req: NextRequest) {
       analysisPlan: {
         summaryPlan: {
           messages: [
-            { role: 'system', content: 'Answer general business questions from the supplied provider context. Individual booking and payment lookups, booking changes, and callback persistence are unavailable by phone.' },
+            { role: 'system', content: 'Answer general business questions from the supplied provider context. Callback and quote requests may be lodged after confirming the caller\'s details and consent. Individual booking and payment lookups, booking changes, and confirmation claims are unavailable by phone.' },
           ],
         },
       },

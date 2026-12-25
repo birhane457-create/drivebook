@@ -10,8 +10,8 @@ import {
 } from '../phone-tool-policy.js'
 
 describe('phone tool safety policy', () => {
-  it('keeps booking mutations and callback persistence disabled even with a trusted line', () => {
-    for (const name of ['createBooking', 'cancelBooking', 'rescheduleBooking', 'requestCallback']) {
+  it('keeps booking mutations disabled even with a trusted line', () => {
+    for (const name of ['createBooking', 'cancelBooking', 'rescheduleBooking']) {
       expect(getPhoneToolDecision(name, 'provider-1')).toMatchObject({ allowed: false, code: 'PHONE_TOOL_DISABLED' })
     }
   })
@@ -61,6 +61,48 @@ describe('phone tool safety policy', () => {
       instructorId: 'trusted-provider',
       date: '2026-12-24',
     })
+  })
+
+  it('allows the provider-scoped callback tool only with a trusted line and scrubs model identity', () => {
+    expect(getPhoneToolDecision('requestCallback', null)).toMatchObject({
+      allowed: false,
+      code: 'TRUSTED_PROVIDER_CONTEXT_REQUIRED',
+    })
+    expect(getPhoneToolDecision('requestCallback', 'trusted-provider')).toMatchObject({ allowed: true })
+
+    const result = preparePhoneToolCall('requestCallback', {
+      providerId: 'model-provider',
+      callerName: 'Jane',
+      callbackNumber: '+61 8 9400 0000',
+      reason: 'Quote for 10 lesson package',
+    }, 'trusted-provider')
+
+    expect(result.allowed).toBe(true)
+    expect(result.args).toEqual({
+      providerId: 'trusted-provider',
+      instructorId: 'trusted-provider',
+      callerName: 'Jane',
+      callbackNumber: '+61 8 9400 0000',
+      reason: 'Quote for 10 lesson package',
+    })
+  })
+
+  it('filters assistant manifests down to the provider-scoped phone toolset', () => {
+    const manifest = [
+      'requestCallback',
+      'createBooking',
+      'lookupBookings',
+      'cancelBooking',
+      'rescheduleBooking',
+      'getPaymentStatus',
+      'getCancellationPolicy',
+      'getAvailableSlots',
+    ].map(name => ({ type: 'function' as const, function: { name } }))
+
+    expect(filterPhoneToolManifest(manifest, null)).toEqual([])
+
+    const exposed = filterPhoneToolManifest(manifest, 'trusted-provider')
+    expect(exposed.map(t => t.function.name)).toEqual(['requestCallback', 'getAvailableSlots'])
   })
 
   it('filters disabled tools out of assistant manifests', () => {

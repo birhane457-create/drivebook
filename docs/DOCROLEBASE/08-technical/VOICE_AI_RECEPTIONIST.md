@@ -1,162 +1,73 @@
 # Voice AI Receptionist
 
-**Status:** ✅ PRODUCTION (July 2026)
+**Status:** Phone channel live for business Q&A, read-only availability, and callback/quote requests. Booking, payment, refund, and wallet actions remain unavailable by phone. Browser receptionist supports OTP-verified proposals and mutations.
 
 ---
 
-## Overview
+## Architecture
 
-DriveBook's AI phone receptionist handles inbound calls for booking, rescheduling, and cancellation. It is built on VAPI with GPT-4o-mini, routes through a Node.js hybrid server on Railway, and calls the Next.js app on Vercel.
-
----
-
-## Infrastructure
-
-| Component | Technology | Hosted on |
+| Component | Technology | Role |
 |---|---|---|
-| AI model | GPT-4o-mini (temperature 0.1) | VAPI |
-| Transcriber | Deepgram Nova 2 (en-AU) | VAPI |
-| Voice | 11Labs Adam (consider switching to Azure en-AU-NatashaNeural) | VAPI |
-| Hybrid proxy | Node.js/Express | Railway |
-| Next.js API | Next.js 14 | Vercel |
-| Session storage | In-process Map (single instance) or Redis if `REDIS_URL` set | Railway |
+| Vapi | GPT-4o-mini + 11Labs voice | Call media, transcription, tool-calls |
+| Hybrid voice service (Railway) | Node/Express (`drivebook-hybrid/`) | Vapi webhook, assistant-request forwarding, tool dispatch with trusted provider injection |
+| Next.js app | Next.js 14 | Assistant resolution, tool executors, callback persistence |
 
-**VAPI Assistant ID:** `a97b2303-b75c-4764-abb8-28e13e0416b9`  
-**Railway service:** watches GitHub `birhane457-create/drivebook` branch `main`  
-**Vercel app:** watches GitLab `debesay304/drivebook2` branch `production-hardening-june-2026`
+Runtime resolution: every inbound call triggers Vapi's assistant-request against `POST /api/voice/assistant-request`, which resolves the dialled DriveBook number to its assigned provider, voice line, business, and `BusinessAIConfig`, and returns a provider-specific assistant. Nothing provider-specific is stored in Vapi.
 
----
+Fail-closed gates on assistant-request (all return 404 and the call falls to the general line): unknown number; number not ASSIGNED, quarantined, or not VAPI_LINKED; provider inactive; voice line missing or not ACTIVE; business missing/inactive; no AI config; AI receptionist or voice-line capability disabled.
 
-## Booking Flow
+## Phone tool policy
 
-1. Caller gives postcode (preferred) or suburb
-2. AI calls `findInstructors` → presents `voice.voiceName` + `voice.summary` verbatim
-3. AI calls `getPackages` → reads `voicePackages` array verbatim (no calculation)
-4. Caller chooses Book Now or Buy Later
-5. AI collects name, email (normalised from spoken format), phone
-6. AI calls `createBooking`
-7. Backend creates user account + sends account setup link via **both SMS and email**
-8. Buy Later: Stripe Checkout Session created. The hybrid server SMS's the `checkoutUrl` to the student's phone. No Booking row created until Stripe webhook fires after payment.
-9. Book Now: Booking row created, slot reserved 10 min, payment link SMS sent via hybrid server
+`lib/voice/phone-tool-policy.json` + `lib/voice/phone-tool-policy.js` define the only tools a phone assistant may invoke. The hybrid dispatcher runs every tool call through `preparePhoneToolCall`, which rejects non-allowlisted names, strips model-supplied identity arguments (`providerId`, `instructorId`, `businessId`, `businessSlug`), and injects the trusted provider id resolved from the inbound line. Suspended, unassigned, or ineligible lines resolve no trusted context, so provider-scoped tools are denied for them.
 
----
+**Provider-scoped tools (require trusted line):**
 
-## Account Creation (Voice Path)
-
-- Account created **before payment** during `createBooking` call
-- Password auto-generated (cryptographic), never spoken to caller
-- Setup link sent via **both SMS and email**
-- `/set-password` page allows student to set password AND correct email if AI misheard it
-- Setup token expires 24 hours; instructor booking emails always regenerate a fresh token
-
----
-
-## Tool Definitions
-
-All tools are `apiRequest` type. GET tools use `{{variable}}` LiquidJS URL templates.
-
-| Tool | Method | Endpoint |
+| Tool | Executor | Purpose |
 |---|---|---|
-| findInstructors | GET | `/api/instructors/recommendations?location={{location}}&vehicleType={{vehicleType}}` |
-| getPackages | GET | `/api/packages?instructorId={{instructorId}}` |
-| getAvailableSlots | GET | `/api/availability/slots?instructorId={{instructorId}}&date={{date}}&lessonDurationMinutes={{lessonDurationMinutes}}` |
-| validateLocation | POST | `/api/locations/validate` |
-| checkServiceArea | GET | `/api/public/check-service-area?instructorId={{instructorId}}&address={{address}}` |
-| createBooking | POST | `/api/public/bookings/bulk` |
-| lookupBookings | GET | `/api/bookings/lookup?phone={{phone}}` |
-| getCancellationPolicy | GET | `/api/bookings/{{id}}/cancellation-policy` |
-| sendOtp | POST | `/api/verifications/otp` |
-| confirmOtp | POST | `/api/verifications/otp/confirm` |
-| cancelBooking | POST | `/api/public/bookings/{{id}}/cancel` |
-| rescheduleBooking | POST | `/api/public/bookings/{{id}}/reschedule` |
+| `getPackages` | GET `/api/packages` | Verbatim package strings |
+| `getAvailableSlots` | GET `/api/availability/slots` | Live slot availability |
+| `checkAvailability` | POST `/api/voice/availability` | Slot conflict check with alternatives |
+| `validateLocation` | POST `/api/locations/validate` | Postcode/suburb validation |
+| `checkServiceArea` | GET `/api/public/check-service-area` | Service-area coverage |
+| `requestCallback` | POST `/api/voice/callbacks` | Callback/quote request lodging |
 
-Authentication: VAPI `VAPI_WEBHOOK_SECRET` Bearer Token credential applied to all tools. Hybrid middleware accepts both `x-vapi-secret` header and `Authorization: Bearer` header.
+**Disabled on the phone channel:** `createBooking`, `cancelBooking`, `rescheduleBooking`, `lookupBookings`, `getPublicBooking`, `getBookingTimeline`, `getPaymentStatus`, `getPaymentSummary`, `getCancellationPolicy`, `sendOtp`, `confirmOtp`, instructor discovery tools. The legacy `POST /api/voice/bookings` writer returns 410 with the payment-flow rationale, and the hybrid proxy blocks phone POSTs to booking, bulk-booking, callback, and public cancel/reschedule paths so only the dispatcher can reach the callback executor.
 
----
+Assistant manifests are filtered through the same policy, so a fully eligible provider's phone assistant exposes `requestCallback` plus the read-only provider-scoped tools; providers without an active trusted line receive no assistant at all. The assistant prompt permits lodging a callback/quote request only after confirming caller details and consent, forbids claiming any booking, payment, quote, or callback as confirmed, and directs booking/payment requests to the provider's approved channel.
 
-## Backend Voice Response Fields
+## Callback/quote request flow (phone)
 
-### `GET /api/instructors/recommendations`
-Returns `voice.voiceName` (phonetic spelling) and `voice.summary` (verbatim read string).
+1. Assistant confirms caller name, callback number, reason (quote details), optional preferred time, and consent to be contacted, then invokes `requestCallback`.
+2. Hybrid resolves the trusted provider from the inbound line and dispatches `POST /api/voice/callbacks` with the trusted provider id and Vapi call id; model-supplied identity is stripped beforehand.
+3. The executor authenticates via the voice-service credential, rate-limits per provider, re-verifies provider eligibility (active provider, ACTIVE line, active business with AI config, capabilities enabled, `quote` or `message` allowed action), and persists one `VoiceCallback` row keyed `(providerId, phone:{callId})`.
+4. Replay of the same tool call converges on the existing row (`saved: true` again); a differing payload for the same call returns 409 `CALLBACK_IDEMPOTENCY_CONFLICT`.
+5. An audit log entry (`VOICE_CALLBACK_REQUESTED`, channel `phone`) records the lodging without storing caller PII beyond the callback record itself.
 
-### `GET /api/packages`
-Returns `voicePackages` array of pre-formatted strings:
-```
-["6 hours for 427.89 dollars, that is 5 percent off", ...]
-```
-AI reads these verbatim — never calculates prices.
+The provider remains responsible for responding to the request. No booking, payment, refund, or wallet mutation occurs anywhere in this flow.
 
-### `POST /api/public/bookings/bulk`
+## Browser receptionist
 
-Returns `voice.confirmation` (pre-assembled) and a full `voice` object for the AI to read from.
+`POST /api/voice/browser` serves the provider-dashboard text receptionist behind provider session auth, subscription checks, and business context resolution. Booking proposals require live package and availability tools plus explicit human confirmation; cancellation and reschedule require email OTP verification, provider-scoped booking lookup, and delegation to the public OTP mutation routes, which enforce the CRIT-1 authorization locking contract. Chat never claims completion unless the browser returns a successful result; callbacks persist through the same idempotent `VoiceCallback` mechanism under a browser conversation key.
 
-**Book Now response — full `voice` object:**
-```json
-{
-  "voice": {
-    "instructor":      "Perth Drive Academy",
-    "package":         "10 Hour Package",
-    "packageHours":    10,
-    "scheduledHours":  1.0,
-    "scheduledLessons": 1,
-    "remainingHours":  9.0,
-    "firstLesson":     "Monday 10:00 AM",
-    "paymentRequired": true,
-    "slotHeldMinutes": 10,
-    "pickupVerified":  true,
-    "confirmation":    "Your 10 Hour Package with Perth Drive Academy is reserved for 10 minutes..."
-  }
-}
-```
+## Operational traceability
 
-**Book Later response:** Returns `checkoutUrl` (Stripe hosted checkout URL). No `voice` object. No `Booking` row until Stripe `checkout.session.completed` webhook fires after payment. The hybrid server SMS's the `checkoutUrl` to the student's phone.
+- Per-number usage counters (`answeredCalls`, `lastCallAt`) increment on each resolved assistant handoff.
+- Vapi webhook secrets verify fail-closed with constant-time comparison in hybrid middleware; missing configuration rejects.
+- Tool dispatch, policy denials, and proxy requests are logged by the hybrid service with request ids; assistant-request declines log their gate reason.
+- Callback lodgings are auditable via `VoiceCallback` rows and `VOICE_CALLBACK_REQUESTED` audit entries.
 
-**Key distinction:**
-- `voice.instructor` = `getDisplayName(instructor)` — the business name if set, personal name otherwise
-- `voice.voiceName` (from `findInstructors`) = phonetic spelling for TTS — different field, different purpose
+## Live acceptance checklist (operator)
 
----
+Run against the assigned real instructor line, capturing transcripts/recordings where authorized, assistant-request logs with gate reasons, usage-counter deltas, and the callback record from step 3.
 
-## System Prompt Key Rules
-
-- Postcode first (strip spaces: `"6 0 5 1"` → `"6051"`)
-- `vehicleType` always `AUTO` or `MANUAL` (never `"Automatic"`)
-- STOP → execute tool → WAIT for response → ONLY THEN speak
-- Never announce success before `bookingId` or `checkoutUrl` in response
-- Read `voice.voiceName` (from `findInstructors`) for phonetic TTS in search results — never pronounce raw `name` field
-- Read `voice.instructor` (from `createBooking`) for booking confirmation — this is `getDisplayName()` output (business name if set)
-- Read `voicePackages` verbatim (never calculate)
-- STT glitch: infer closest option, confirm once
-
-System prompt file: `drivebook-hybrid/VAPI_SYSTEM_PROMPT.md`  
-Update script: `node update-prompt-only.js VAPI_API_KEY ASSISTANT_ID`  
-Rebuild script: `node rebuild-vapi-assistant.js VAPI_API_KEY OLD_ASSISTANT_ID`
-
----
-
-## Known Gaps / TODO
-
-- Instructor `DEBESAY WELDEGEBRIEL BIRHANE` has address typo (`Maylamds`) — fix in admin dashboard → baseLatitude/baseLongitude will re-geocode
-- Support phone `0488 000 000` in system prompt is a placeholder — replace with real number
-- Voice for TTS: Adam mispronounces "Debesay" — consider Azure `en-AU-NatashaNeural`
-- `voicePackages` and `voice.voiceName` pending Vercel deploy (GitLab push needed)
-
----
+1. Greeting uses the provider's configured greeting; FAQ answers come only from configured FAQ/business description.
+2. Availability question is answered from the live availability tool, not opening hours.
+3. Quote/callback request: assistant confirms name, number, reason, consent; call ends with a non-confirmation phrasing; `VoiceCallback` row exists keyed `phone:{callId}`; a repeat invocation does not create a second row.
+4. Booking and payment requests are refused and redirected to the approved channel; no booking or payment claim is spoken.
+5. A suspended or ineligible line's call falls to the general DriveBook line (assistant-request returns 404 for that number).
+6. Calling a second provider's line yields only that provider's context; no cross-provider information appears.
+7. Transcript review confirms no invented prices, policies, bookings, or payment confirmations.
 
 ## Deployment
 
-```bash
-# Push to Railway (hybrid server)
-git push origin main
-
-# Push to Vercel (Next.js app) — preview first
-git push gitlab main
-# then merge main → production-hardening-june-2026 on GitLab
-
-# Update VAPI system prompt only (no tools changed)
-node update-prompt-only.js VAPI_API_KEY ASSISTANT_ID
-
-# Full rebuild (tools + prompt + new assistant)
-node rebuild-vapi-assistant.js VAPI_API_KEY OLD_ASSISTANT_ID
-# then update phone number in VAPI dashboard to new assistant ID
-```
+Hybrid service and Vapi assistant configuration deploy independently of the Next.js app. Assistant behavior changes that alter tools require updating the assistant-request toolset only; the phone policy JSON is the single source of tool availability.
