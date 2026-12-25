@@ -361,7 +361,18 @@ export async function POST(
         const { lockProvider: lockProviderForOverride } = await import('@/lib/services/subscription-lifecycle');
 
         await prisma.$transaction(async (tx) => {
-          // Step 1: Lock Provider FOR UPDATE (actual PostgreSQL row lock via $queryRaw)
+          // CRIT-1 Step 1: Plain SELECT for businessId before advisory lock (no FOR UPDATE).
+          // businessId is immutable; reading it before the row lock is safe.
+          const providerMetaOverride = await tx.provider.findUnique({
+            where: { id: params.id },
+            select: { businessId: true },
+          })
+          // CRIT-1 Step 2: Advisory locks (business first, then provider) before FOR UPDATE.
+          await acquireAuthLock(tx, {
+            businessId: providerMetaOverride?.businessId ?? null,
+            providerId: params.id,
+          })
+          // Step 1 (original): Lock Provider FOR UPDATE (actual PostgreSQL row lock via $queryRaw)
           const lockedProvider = await lockProviderForOverride(tx, params.id);
 
           if (!lockedProvider) {

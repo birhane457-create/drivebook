@@ -2054,6 +2054,19 @@ async function handleSubscriptionEvent(
           stripeCustomerId,
         });
 
+        // CRIT-1: Advisory lock before processSubscriptionEvent (which calls lockProviderAndSubscription → FOR UPDATE).
+        // Plain SELECT for businessId and providerId using stripeCustomerId (immutable Stripe identity).
+        const providerMetaSub = await tx.provider.findFirst({
+          where: { stripeCustomerId },
+          select: { id: true, businessId: true },
+        });
+        if (providerMetaSub) {
+          await acquireAuthLock(tx, {
+            businessId: providerMetaSub.businessId ?? null,
+            providerId: providerMetaSub.id,
+          });
+        }
+
         // Process subscription event with Rev 7 architecture
         const { processSubscriptionEvent } = await import('@/lib/services/subscription-lifecycle');
         const result = await processSubscriptionEvent(tx, event, stripeCustomerId);

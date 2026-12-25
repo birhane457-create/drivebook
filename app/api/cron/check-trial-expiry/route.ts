@@ -87,6 +87,7 @@ export async function GET(req: NextRequest) {
           // Step 3: FOR UPDATE row lock (existing SUB-06-A pattern)
           // Uses lockProvider() which issues $queryRaw SELECT ... FOR UPDATE
           // This serializes with concurrent webhook handlers that also lock Provider first
+          const { lockProvider } = await import('@/lib/services/subscription-lifecycle');
           const lockedProvider = await lockProvider(tx, trial.providerId);
 
           if (!lockedProvider) {
