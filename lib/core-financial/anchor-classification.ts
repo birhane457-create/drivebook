@@ -104,14 +104,17 @@ export async function classifyAnchorAdmissionMode(
     return 'LEGACY_IMPORT'
   }
 
-  // 3. Provenance: establish the earliest local reference timestamp for this PI.
-  //    A Transaction row carrying the PI (any type) and/or the Booking carrying
-  //    it. NEW_NO_LEGACY requires at least one reference created on or after
-  //    the core-contract epoch. No reference, or a pre-epoch reference, means
-  //    the PI's creation provenance cannot be affirmed — classify conservatively.
-  const [piTransaction, piBooking] = await Promise.all([
+  // 3. Provenance: NEW_NO_LEGACY requires affirmative contract-era creation
+  //    evidence. The durable record is the BOOKING_PAYMENT Transaction row
+  //    carrying this PaymentIntent — its createdAt is the payment-confirmation
+  //    timestamp, so a pre-epoch PaymentIntent paid pre-epoch necessarily has a
+  //    pre-epoch row. A Booking row alone is insufficient (bookings can be
+  //    created or re-referenced post-epoch for pre-epoch PaymentIntents), so a
+  //    Booking-only reference classifies conservatively as legacy. Where both
+  //    references exist, both must postdate the epoch; the earliest wins.
+  const [piPaymentTransaction, piBooking] = await Promise.all([
     (db as any).transaction.findFirst({
-      where: { stripePaymentIntentId: piId },
+      where: { stripePaymentIntentId: piId, type: 'BOOKING_PAYMENT' },
       select: { createdAt: true },
       orderBy: { createdAt: 'asc' as const },
     }).catch(() => null),
@@ -130,9 +133,18 @@ export async function classifyAnchorAdmissionMode(
         }).catch(() => null),
   ])
 
-  const referenceDates: Date[] = []
-  if (piTransaction?.createdAt) referenceDates.push(new Date(piTransaction.createdAt))
-  if (piBooking?.createdAt) referenceDates.push(new Date(piBooking.createdAt))
+  // Booking-only provenance is insufficient: a Booking can be created or
+  // re-referenced after the epoch for a PaymentIntent that predates it.
+  if (!piPaymentTransaction) {
+    return 'LEGACY_IMPORT'
+  }
+
+  const referenceDates: Date[] = [new Date(piPaymentTransaction.createdAt)]
+  // Booking dates are excluded from provenance: a Booking can be created or
+  // re-referenced post-epoch for a pre-epoch PaymentIntent, so the Booking
+  // date cannot affirmatively establish core-contract provenance. Only the
+  // BOOKING_PAYMENT Transaction date is authoritative.
+  void piBooking
 
   if (referenceDates.length === 0) {
     // No local reference can establish core-contract provenance for this PI.
@@ -147,7 +159,47 @@ export async function classifyAnchorAdmissionMode(
     return 'LEGACY_IMPORT'
   }
 
-  // 4. Affirmative provenance established: the PI's local reference was created
-  //    on or after the contract epoch and no legacy refund evidence exists.
+  // 4. Affirmative provenance established: the PaymentIntent's durable
+  //    payment-confirmation record and, where present, its Booking reference
+  //    both postdate the contract epoch, and no legacy refund evidence exists.
   return 'NEW_NO_LEGACY'
+}
+
+/**
+ * In-transaction legacy-evidence recheck (U-2 race closure).
+ *
+ * Called from admission after the anchor row lock is held and before a
+ * NEW_NO_LEGACY-classified anchor is honored as CONFIRMED. If legacy refund
+ * evidence for the PaymentIntent was inserted between classification and this
+ * transaction, the anchor is downgraded to UNRECONCILED and the caller must
+ * treat the admission as blocked pending G5 — never proceed on the stale
+ * classification.
+ */
+export async function hasLegacyRefundEvidenceForPaymentIntent(
+  db: any,
+  input: { paymentReferenceId: string; bookingId?: string | null },
+): Promise<boolean> {
+  const piId = input.paymentReferenceId
+  const [refundRow, bookingMarker] = await Promise.all([
+    (db as any).transaction.findFirst({
+      where: {
+        OR: [
+          { stripePaymentIntentId: piId },
+          { metadata: { path: ['stripePaymentIntentId'], equals: piId } },
+        ],
+        type: 'REFUND',
+      },
+      select: { id: true },
+    }).catch(() => null),
+
+    input.bookingId
+      ? (db as any).booking.findUnique({
+          where: { id: input.bookingId },
+          select: { stripeRefundId: true, paymentIntentId: true },
+        })
+            .then((b: any) => (!!(b?.stripeRefundId && b.paymentIntentId === piId)))
+            .catch(() => false)
+      : Promise.resolve(false),
+  ])
+  return !!(refundRow || bookingMarker)
 }

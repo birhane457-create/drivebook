@@ -241,6 +241,50 @@ export async function admitFinancialOperation(db: any, input: AdmissionInput): P
       anchorId = anchor.id
       await tx.$queryRawUnsafe('SELECT "id" FROM "FinancialAnchor" WHERE "id" = $1 FOR UPDATE', anchor.id)
 
+      // U-2 race closure: legacy refund evidence inserted between classification
+      // and this locked transaction must downgrade a NEW_NO_LEGACY-classified
+      // anchor to UNRECONCILED and block admission pending G5. The evidence
+      // recheck runs inside the transaction, after the row lock, so a committed
+      // competing insert is visible here and cannot be missed.
+      if (
+        anchor.historyStatus === 'CONFIRMED' &&
+        (a.admissionMode ?? 'LEGACY_IMPORT') === 'NEW_NO_LEGACY'
+      ) {
+        const { hasLegacyRefundEvidenceForPaymentIntent } = await import('./anchor-classification')
+        const legacyEvidence = await hasLegacyRefundEvidenceForPaymentIntent(tx, {
+          paymentReferenceId: a.paymentReferenceId,
+          bookingId: input.fundingAllocations?.[0]?.fundingSourceReference ?? null,
+        })
+        if (legacyEvidence) {
+          await tx.financialAnchor.update({ where: { id: anchor.id }, data: { historyStatus: 'UNRECONCILED' } })
+          const blocked = await tx.financialOperation.create({
+            data: {
+              sourceDomain: input.sourceDomain,
+              tenantBusinessId: input.tenantBusinessId,
+              originatingOperationType: input.originatingOperationType,
+              originatingOperationId: input.originatingOperationId,
+              callerScope: input.callerScope,
+              idempotencyKey: input.idempotencyKey,
+              requestFingerprint: fingerprint,
+              actorType: input.actorType,
+              actorId: input.actorId,
+              kind: input.kind,
+              anchorId: anchor.id,
+              amountMinorUnits: input.amountMinorUnits,
+              currency: input.currency,
+              currencyExponent: input.currencyExponent,
+              operationStatus: 'MANUAL',
+              reconciliationStatus: 'BLOCKED',
+              policyVersion: registry.policyVersion,
+              mandatoryConsumerSetVersion: registry.mandatoryConsumerSetVersion,
+              mandatoryConsumers: registry.mandatoryConsumers,
+              failureReason: 'LEGACY_EVIDENCE_RACE_BLOCKED',
+            },
+          })
+          return { status: 'manual_capacity', operationId: blocked.id }
+        }
+      }
+
       // Resolve captures (upsert by scope identity).
       const captureIds: Record<string, string> = {}
       for (const c of input.captures ?? []) {

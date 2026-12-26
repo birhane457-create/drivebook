@@ -1,12 +1,12 @@
 /**
  * Third-stage U-2 verification: anchor provenance classification unit tests.
- * Proves that absence of local legacy records cannot misclassify an older
- * PaymentIntent as NEW_NO_LEGACY, and that affirmative post-epoch provenance
- * is required for the CONFIRMED fast path.
+ * Updated in fourth stage to cover the BOOKING_PAYMENT-only provenance rule,
+ * the booking-only-insufficient case, and the evidence-race detection path.
  */
 import { describe, expect, it } from 'vitest'
 import {
   classifyAnchorAdmissionMode,
+  hasLegacyRefundEvidenceForPaymentIntent,
   CORE_FINANCIAL_CONTRACT_EPOCH_MS,
 } from '../anchor-classification'
 
@@ -17,7 +17,7 @@ function dbWith(fixtures: {
   anchor?: any
   refundRow?: any
   bookingRow?: any
-  piTransaction?: any
+  piPaymentTransaction?: any
   externalOutcome?: any
 }) {
   return {
@@ -27,7 +27,8 @@ function dbWith(fixtures: {
     transaction: {
       async findFirst({ where }: any) {
         if (where?.type === 'REFUND') return fixtures.refundRow ?? null
-        return fixtures.piTransaction ?? null
+        if (where?.type === 'BOOKING_PAYMENT') return fixtures.piPaymentTransaction ?? null
+        return null
       },
     },
     booking: {
@@ -42,72 +43,110 @@ function dbWith(fixtures: {
 
 describe('anchor provenance classification', () => {
   it('returns EXISTING_CONFIRMED for an anchor already CONFIRMED', async () => {
-    const db = dbWith({ anchor: { historyStatus: 'CONFIRMED' } })
-    const r = await classifyAnchorAdmissionMode(db, {
+    const r = await classifyAnchorAdmissionMode(dbWith({ anchor: { historyStatus: 'CONFIRMED' } }), {
       processorScopeKey: 's', paymentReferenceType: 'payment_intent', paymentReferenceId: 'pi_1',
     })
     expect(r).toBe('EXISTING_CONFIRMED')
   })
 
   it('returns LEGACY_IMPORT for an existing anchor that is not CONFIRMED', async () => {
-    const db = dbWith({ anchor: { historyStatus: 'UNRECONCILED' } })
-    const r = await classifyAnchorAdmissionMode(db, {
+    const r = await classifyAnchorAdmissionMode(dbWith({ anchor: { historyStatus: 'UNRECONCILED' } }), {
       processorScopeKey: 's', paymentReferenceType: 'payment_intent', paymentReferenceId: 'pi_1',
     })
     expect(r).toBe('LEGACY_IMPORT')
   })
 
-  it('classifies a post-epoch referenced PI with no legacy evidence as NEW_NO_LEGACY', async () => {
-    const db = dbWith({ piTransaction: { createdAt: POST_EPOCH } })
-    const r = await classifyAnchorAdmissionMode(db, {
-      processorScopeKey: 's', paymentReferenceType: 'payment_intent', paymentReferenceId: 'pi_new',
-    })
+  it('classifies a post-epoch BOOKING_PAYMENT-confirmed PI with no legacy evidence as NEW_NO_LEGACY', async () => {
+    const r = await classifyAnchorAdmissionMode(
+      dbWith({ piPaymentTransaction: { createdAt: POST_EPOCH } }),
+      { processorScopeKey: 's', paymentReferenceType: 'payment_intent', paymentReferenceId: 'pi_new' },
+    )
     expect(r).toBe('NEW_NO_LEGACY')
   })
 
-  it('classifies a pre-epoch referenced PI as LEGACY_IMPORT even with zero refund rows', async () => {
-    // The decisive third-stage check: an older, never-refunded PaymentIntent
-    // must NOT slip through as NEW_NO_LEGACY.
-    const db = dbWith({ piTransaction: { createdAt: PRE_EPOCH } })
-    const r = await classifyAnchorAdmissionMode(db, {
-      processorScopeKey: 's', paymentReferenceType: 'payment_intent', paymentReferenceId: 'pi_old',
-    })
+  it('classifies a pre-epoch BOOKING_PAYMENT-confirmed PI as LEGACY_IMPORT even with zero refund rows', async () => {
+    // Decisive: an older PaymentIntent confirmed before the epoch is legacy
+    // regardless of whether it has ever been refunded.
+    const r = await classifyAnchorAdmissionMode(
+      dbWith({ piPaymentTransaction: { createdAt: PRE_EPOCH } }),
+      { processorScopeKey: 's', paymentReferenceType: 'payment_intent', paymentReferenceId: 'pi_old' },
+    )
+    expect(r).toBe('LEGACY_IMPORT')
+  })
+
+  it('classifies a PI with no BOOKING_PAYMENT record at all as LEGACY_IMPORT', async () => {
+    // A PI first locally referenced only via a Booking row (no payment
+    // confirmation record) has insufficient provenance for NEW_NO_LEGACY.
+    const r = await classifyAnchorAdmissionMode(
+      dbWith({ bookingRow: { paymentIntentId: 'pi_bk', stripeRefundId: null, createdAt: POST_EPOCH } }),
+      { processorScopeKey: 's', paymentReferenceType: 'payment_intent', paymentReferenceId: 'pi_bk' },
+    )
     expect(r).toBe('LEGACY_IMPORT')
   })
 
   it('classifies a PI with no local reference at all as LEGACY_IMPORT (unknown provenance)', async () => {
-    const db = dbWith({})
-    const r = await classifyAnchorAdmissionMode(db, {
+    const r = await classifyAnchorAdmissionMode(dbWith({}), {
       processorScopeKey: 's', paymentReferenceType: 'payment_intent', paymentReferenceId: 'pi_ghost',
     })
     expect(r).toBe('LEGACY_IMPORT')
   })
 
   it('classifies a PI with legacy refund-row evidence as LEGACY_IMPORT regardless of reference dates', async () => {
-    const db = dbWith({ refundRow: { id: 'ref', createdAt: PRE_EPOCH }, piTransaction: { createdAt: POST_EPOCH } })
-    const r = await classifyAnchorAdmissionMode(db, {
-      processorScopeKey: 's', paymentReferenceType: 'payment_intent', paymentReferenceId: 'pi_ref',
-    })
+    const r = await classifyAnchorAdmissionMode(
+      dbWith({ refundRow: { id: 'ref' }, piPaymentTransaction: { createdAt: POST_EPOCH } }),
+      { processorScopeKey: 's', paymentReferenceType: 'payment_intent', paymentReferenceId: 'pi_ref' },
+    )
     expect(r).toBe('LEGACY_IMPORT')
   })
 
   it('classifies a PI with an external-outcome observation naming it as LEGACY_IMPORT', async () => {
-    const db = dbWith({ externalOutcome: { id: 'obs' }, piTransaction: { createdAt: POST_EPOCH } })
-    const r = await classifyAnchorAdmissionMode(db, {
-      processorScopeKey: 's', paymentReferenceType: 'payment_intent', paymentReferenceId: 'pi_obs',
-    })
+    const r = await classifyAnchorAdmissionMode(
+      dbWith({ externalOutcome: { id: 'obs' }, piPaymentTransaction: { createdAt: POST_EPOCH } }),
+      { processorScopeKey: 's', paymentReferenceType: 'payment_intent', paymentReferenceId: 'pi_obs' },
+    )
     expect(r).toBe('LEGACY_IMPORT')
   })
 
-  it('uses the earliest reference date when Transaction and Booking dates differ', async () => {
-    // Booking post-epoch but Transaction pre-epoch → earliest wins → legacy.
-    const db = dbWith({
-      piTransaction: { createdAt: PRE_EPOCH },
-      bookingRow: { paymentIntentId: 'pi_mix', stripeRefundId: null, createdAt: POST_EPOCH },
-    })
-    const r = await classifyAnchorAdmissionMode(db, {
-      processorScopeKey: 's', paymentReferenceType: 'payment_intent', paymentReferenceId: 'pi_mix',
-    })
-    expect(r).toBe('LEGACY_IMPORT')
+  it('when only Booking reference is pre-epoch and BOOKING_PAYMENT is post-epoch, BOOKING_PAYMENT date governs', async () => {
+    // The classifier uses only the BOOKING_PAYMENT record for provenance.
+    // A pre-epoch Booking is not counted in the date determination.
+    const r = await classifyAnchorAdmissionMode(
+      dbWith({
+        piPaymentTransaction: { createdAt: POST_EPOCH },
+        // bookingRow has a stripeRefundId = null so it carries no refund evidence.
+        // Its createdAt is pre-epoch but that is not counted in provenance.
+        bookingRow: { paymentIntentId: 'pi_bk2', stripeRefundId: null, createdAt: new Date(CORE_FINANCIAL_CONTRACT_EPOCH_MS - 1_000) },
+      }),
+      { processorScopeKey: 's', paymentReferenceType: 'payment_intent', paymentReferenceId: 'pi_bk2' },
+    )
+    // Post-epoch BOOKING_PAYMENT confirms the PI.
+    expect(r).toBe('NEW_NO_LEGACY')
+  })
+})
+
+describe('legacy refund evidence recheck (evidence-race detection)', () => {
+  const baseDb = dbWith({})
+
+  it('returns false when no refund evidence exists', async () => {
+    const r = await hasLegacyRefundEvidenceForPaymentIntent(baseDb, { paymentReferenceId: 'pi_clean' })
+    expect(r).toBe(false)
+  })
+
+  it('returns true when a REFUND transaction exists for the PI', async () => {
+    const db = dbWith({ refundRow: { id: 'ref' } })
+    const r = await hasLegacyRefundEvidenceForPaymentIntent(db, { paymentReferenceId: 'pi_1' })
+    expect(r).toBe(true)
+  })
+
+  it('returns true when a Booking carries a stripeRefundId for the PI', async () => {
+    const db = dbWith({ bookingRow: { stripeRefundId: 're_1', paymentIntentId: 'pi_1' } })
+    const r = await hasLegacyRefundEvidenceForPaymentIntent(db, { paymentReferenceId: 'pi_1', bookingId: 'booking-1' })
+    expect(r).toBe(true)
+  })
+
+  it('returns false when a Booking exists but its stripeRefundId is null', async () => {
+    const db = dbWith({ bookingRow: { stripeRefundId: null, paymentIntentId: 'pi_1' } })
+    const r = await hasLegacyRefundEvidenceForPaymentIntent(db, { paymentReferenceId: 'pi_1', bookingId: 'booking-1' })
+    expect(r).toBe(false)
   })
 })

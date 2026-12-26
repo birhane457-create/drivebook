@@ -17,6 +17,9 @@ export function makeFakeDb(fixtures: {
   exposureRows?: any[]
   acknowledgementRows?: any[]
   compensationRows?: any[]
+  refundEvidenceRace?: any
+  bookingMarkerRace?: any
+  piPaymentTransaction?: any
   sums?: {
     confirmedAllocation?: string
     activeReservation?: string
@@ -67,6 +70,20 @@ export function makeFakeDb(fixtures: {
       if (sql.includes('COALESCE(SUM("principalMinorUnits")')) return [{ sum: fixtures.sums?.confirmedAllocation ?? '0' }]
       if (sql.includes('MAX("attemptNumber")')) return [{ n: 1 }]
       return []
+    },
+    transaction: {
+      async findFirst({ where }: any) {
+        if (where?.type === 'REFUND') return fixtures.refundEvidenceRace ?? fixtures.refundRow ?? null
+        if (where?.type === 'BOOKING_PAYMENT') return fixtures.piPaymentTransaction ?? fixtures.piTransaction ?? null
+        return fixtures.piTransaction ?? null
+      },
+    },
+    booking: {
+      async findUnique({ where }: any) {
+        if (fixtures.bookingMarkerRace !== undefined) return fixtures.bookingMarkerRace
+        return fixtures.bookingRow ?? null
+      },
+      async findFirst() { return fixtures.bookingRow ?? null },
     },
     financialDomainRegistry: {
       async findUnique({ where }: any) {

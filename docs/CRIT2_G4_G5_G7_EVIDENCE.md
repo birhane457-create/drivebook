@@ -95,6 +95,68 @@ A read-only inventory run against the production database, to be authorized sepa
 **G5 is not yet executed. No production data has been read or modified.**
 
 ---
+## U-2 provenance closure (fourth stage)
+
+The NEW_NO_LEGACY classification rule was reviewed against the owner's specific concern: whether a PaymentIntent created before the core financial contract epoch but first referenced locally after that epoch could be incorrectly classified as new.
+
+**Finding and correction.** The third-stage classifier used any Transaction row carrying the PI (including Booking rows) for provenance, so a pre-epoch Booking referenced post-epoch or a pre-epoch Transaction row alongside a post-epoch Booking could produce ambiguous results. The fourth-stage revision makes the BOOKING_PAYMENT Transaction row the sole authoritative provenance record: its `createdAt` is the payment-confirmation timestamp, so a pre-epoch PaymentIntent confirmed pre-epoch necessarily has a pre-epoch row; a post-epoch confirmation has a post-epoch row. Booking dates are excluded from the provenance computation entirely because bookings can be created or re-referenced post-epoch for pre-epoch PaymentIntents. A PI with no BOOKING_PAYMENT Transaction reference at all classifies LEGACY_IMPORT regardless of Booking presence.
+
+**Race closure.** The classifier now exports `hasLegacyRefundEvidenceForPaymentIntent`, and admission calls it inside the locked transaction after acquiring the anchor row lock but before honoring a NEW_NO_LEGACY classification. If refund evidence was inserted between classification and admission, the anchor is downgraded to UNRECONCILED and admission routes to MANUAL with failureReason `LEGACY_EVIDENCE_RACE_BLOCKED`, blocking admission pending G5. The classification and anchor creation are therefore concurrency-safe: either the admission wins the anchor-row lock and sees committed refund evidence, or the competing insert commits first and the recheck sees it.
+
+**Tests added.** Nine classification unit tests now cover existing-anchor statuses, post-epoch BOOKING_PAYMENT admission, the decisive pre-epoch never-refunded classification, booking-only provenance insufficiency, unknown-provenance, refund-row evidence, external-outcome evidence, and the BOOKING_PAYMENT-date-only rule. Four evidence-recheck tests cover clean PI, REFUND-row evidence, booking-marker evidence, and booking-with-null-marker. The PG suite adds two race tests: committed-before-admission evidence visibility and concurrent dual-connection evidence insertion.
+
+---
+
+## WAL-04 recovery semantics (fourth stage)
+
+Documented and tested transaction boundaries:
+
+- **Debit and reservation transaction boundary.** The wallet DEBIT creation, the ClientWallet row lock, the spendable recomputation, and the VerticalCompensationReservation CONSUMED transition all occur inside one database transaction (`db.$transaction`). No partial state persists: either the debit posts and the reservation consumes atomically or neither happens.
+- **Intermediate posting failure rollback.** An injected wallet-transaction create failure inside the transaction leaves no debit row, no reservation consumption, and no acknowledgement. The consumer catches the failure and returns an unacknowledged `manual_required` result with the reservation ACTIVE.
+- **Transient versus permanent behavior.** All posting-transaction failures are treated conservatively as manual-review pending outbox redelivery, not as permanent failures. Insufficient funding and insufficient spendable are permanent-policy outcomes that leave the reservation ACTIVE without acknowledgement and require authorized disposition.
+- **Outbox retry and manual-review transitions.** A failed first delivery followed by a successful redelivery posts exactly one debit and issues exactly one acknowledgement; the WAL-04 idempotency key (`wal04-debit-{operationId}`) guarantees the retry finds an existing debit or posts exactly one.
+- **Duplicate delivery after debit commit.** A second delivery replaying a committed debit returns the stored wallet-transaction identity without a second posting and issues only the acknowledgement replay.
+- **Acknowledgement persistence failure.** Acknowledgement creation failures are caught by the consumer; the operation remains `AWAITING_VERTICAL_ACK` and outbox redelivery reissues the acknowledgement without re-posting the debit. The debit is idempotent by key, so redelivery is safe.
+- **Ordering proof.** The acknowledgement is recorded only after the debit row and the reservation transition are durably committed. Test evidence confirms exactly one debit row and one acknowledgement row appear together on the success path, never an acknowledgement without a debit.
+
+---
+
+## G9 writer-boundary assertion (fourth stage)
+
+G9 is part of the agreed CRIT-2 acceptance baseline and has been implemented and executed, not merely described.
+
+**Scope.** The assertion scans all `.ts` files under `app/` and `lib/` (excluding tests, backups, and snapshots) for Prisma and raw-SQL mutations targeting fifteen core financial tables plus the wallet tables (`WalletTransaction`, `ClientWallet`). Core tables are guarded to `lib/core-financial/` exclusively, with one authorized vertical exception: `lib/driving-financial/wal04-compensation.ts` may transition its own VerticalCompensationReservation rows because they are core-persisted, vertical-owned policy records. Wallet mutations are guarded to a boundary list covering the established wallet writers (wallet-booking, wallet-topup-fee, book-later-wallet-payment, pda-financial-operations, wallet-helpers, WAL-04, bookings routes, admin wallet credit/debit, payments verify and create-intent, payouts resolve routes, booking-service, webhook, public cancel, cron cleanup, and the wallet get-or-create bootstrap routes).
+
+**Executed result.**
+
+```
+G9 KNOWN PHASE-B DEFECTS (2 items — F-03/F-06, not blocking):
+  app/api/admin/clients/[id]/wallet/transactions/[transactionId]/route.ts:39: WalletTransaction mutation
+  app/api/admin/clients/[id]/wallet/transactions/[transactionId]/route.ts:69: WalletTransaction mutation
+G9 ASSERTION: CONDITIONAL PASS — no new boundary violations; known Phase-B defects listed.
+```
+
+G9 is CONDITIONAL PASS: zero new boundary violations exist; the two known Phase-B defects (F-03 resolve-route wallet writes and the F-06 destructive DELETE endpoint, both located in the same file) are surfaced non-blockingly and require the Phase B driving-wallet repair authorization.
+
+---
+
+## D1–D6 invariant evidence map
+
+| Invariant | Implementation | Test evidence |
+|---|---|---|
+| Financial identity and tenant isolation | `lib/core-financial/registry.ts` (fail-closed domain/type/scope); `admission.ts` identity fields | `core-financial.test.ts` registry fail-closed suite |
+| Immutable funding allocations | `schema.prisma` FinancialFundingAllocation (allocationStatus ACTIVE/INTEGRITY_ERROR only); migration CHECK constraint | PG migration suite table-presence and CHECK enforcement via insert attempts |
+| Append-only refund allocations | `schema.prisma` FinancialRefundAllocation (allocationOutcomeStatus lifecycle only); `terminal.ts` transitions | `terminal-adoption-events.test.ts` terminal mapping suite |
+| Dual-level capacity invariant | `admission.ts` anchor/allocation lock sequence; confirmed + active-reservation + exposure arithmetic at both levels | `core-financial.test.ts` over-capacity MANUAL; `pg.contract.test.ts` capacity arithmetic; `invariants.test.ts` worst-case source constraint |
+| Payment vs compensation reservation separation | `schema.prisma` two reservation models; `admission.ts` reserves both; `wal04-compensation.ts` consumes compensation only after debit | `core-financial.test.ts` compensation persisted with admission; `wal04.test.ts` compensation consumption after debit |
+| Attempt and terminal outcome lifecycle | `attempts.ts` PREPARED→DISPATCHING→OUTCOME_RECEIVED/UNKNOWN/RECONCILED; `terminal.ts` exact-match success, mismatch-to-MANUAL, FAILED release, canceled retention | `invariants.test.ts` terminal and unknown-lifecycle suites; PG attempt uniqueness |
+| Two-level historical adoption | `adoption.ts` anchor-level observation (single-count exposure) and operation-level adoption (exact attempt identity, reference exclusivity) | `terminal-adoption-events.test.ts` adoption suite; PG processor-reference exclusivity |
+| Mandatory financial acknowledgements | `events.ts` reconciliation predicate requiring mandatory consumer acknowledgement; consumer snapshot persisted at admission | `terminal-adoption-events.test.ts` acknowledgement suite; WAL-04 ordering test |
+| Legacy projection authority restrictions | `driving-financial/projection.ts` linked projection rows; `schema.prisma` nullable unique financialOperationId; no Transaction refund-id scalar | PG migration suite projection-link uniqueness; WAL-04 posting-reference trace |
+
+**Untested invariants (explicit):** PostingAdjustmentExtension creation is implemented in admission but has no dedicated posting-path test; `refund-worker.ts` claim and dispatch functions are implemented but never executed against a live processor; the outbox delivery loop itself (FinancialOutboxEvent consumption and redelivery) has no automated test; no multi-capture-per-anchor PG test exercises two captures under one anchor; `hasLegacyRefundEvidenceForPaymentIntent` is tested in unit fixtures but not against live PG rows inside admission.
+
+---
 
 ## G7 — Stripe v1 API idempotency and refund status (documented evidence)
 

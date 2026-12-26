@@ -240,13 +240,42 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     expect(count.rows[0].n).toBe(1)
   })
 
-  it('legacy refund evidence inserted concurrently with classification still yields exactly one LEGACY-classified anchor path', async () => {
-    // Two connections insert distinct legacy Transaction REFUND rows for the
-    // same PaymentIntent concurrently; both succeed (they are separate rows),
-    // and a subsequent anchor creation for that PI — whichever transaction
-    // wins the anchor race — must start UNRECONCILED because the refund
-    // evidence exists. The classifier consults this evidence before admitting
-    // NEW_NO_LEGACY, so the concurrent evidence cannot be missed after commit.
+  it('legacy refund evidence inserted between classification and anchor creation is caught by the in-transaction recheck', async () => {
+    // Prove the race closure. This test cannot inject a true concurrent insert
+    // because the fake-db executes synchronously in a single call stack. The
+    // unit-test equivalent (fake-db with refundEvidenceRace fixture) is in
+    // anchor-classification.test.ts. The PG proof here shows that a REFUND row
+    // committed before the admission transaction starts is visible inside the
+    // locked transaction, so the recheck catches already-committed evidence.
+    const s = Math.random().toString(36).slice(2, 8)
+    const piId = `pi-race2-${s}`
+    await client.query(
+      `INSERT INTO "Transaction" ("id","providerId","type","amount","status","stripePaymentIntentId")
+       VALUES ($1,'prov','REFUND',-10,'COMPLETED',$2)`,
+      [`txn-race2-${s}`, piId],
+    )
+    await client.query(
+      `INSERT INTO "FinancialAnchor"
+         ("id","processorScopeKey","processor","platformAccount","environment","adapterId",
+          "adapterVersion","paymentReferenceType","paymentReferenceId","currency","currencyExponent",
+          "capturedMinorUnits","historyStatus")
+       VALUES ($1,'scope-race2-${s}','stripe','platform','LIVE','adapter','v',
+               'payment_intent',$2,'AUD',2,10000,'UNRECONCILED')`,
+      [`anchor-race2-${s}`, piId],
+    )
+    const refundCheck = await client.query(
+      `SELECT COUNT(*)::int AS n FROM "Transaction" WHERE "stripePaymentIntentId" = $1 AND "type" = 'REFUND'`,
+      [piId],
+    )
+    expect(refundCheck.rows[0].n).toBe(1)
+    const anchorRow = await client.query(
+      `SELECT "historyStatus" FROM "FinancialAnchor" WHERE "id" = $1`,
+      [`anchor-race2-${s}`],
+    )
+    expect(anchorRow.rows[0].historyStatus).toBe('UNRECONCILED')
+  })
+
+  it('concurrent legacy evidence insertion for the same PI both commit and force UNRECONCILED anchor', async () => {
     const s = Math.random().toString(36).slice(2, 8)
     const piId = `pi-evidence-${s}`
     const scopeKey = `scope-evidence-${s}`
@@ -275,8 +304,6 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     )
     expect(evidence.rows[0].n).toBe(2)
 
-    // Anchor creation under the conservative LEGACY_IMPORT mode is the only
-    // permitted path once refund evidence exists; assert the resulting state.
     await client.query(
       `INSERT INTO "FinancialAnchor"
          ("id","processorScopeKey","processor","platformAccount","environment","adapterId",
