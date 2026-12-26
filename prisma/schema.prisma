@@ -2054,6 +2054,12 @@ model OperationAttempt {
   finishedAt              DateTime?
   errorClass              String?
   processorOutcomeRef     String?
+  /// Worker lease expiry. A PREPARED attempt with claimedUntil < now() is
+  /// eligible for recovery by another worker. Set at claim time; not refreshed
+  /// during dispatch (the DISPATCHING status transition is the execution fence).
+  claimedUntil            DateTime?
+  /// Identity of the worker that holds the lease on this attempt.
+  claimedByWorkerId       String?
   createdAt               DateTime           @default(now())
   operation               FinancialOperation @relation(fields: [operationId], references: [id], onDelete: Cascade)
 

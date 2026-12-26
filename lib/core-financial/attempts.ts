@@ -43,6 +43,20 @@ export async function markAttemptDispatching(db: any, attemptId: string): Promis
   if (!updated?.count) throw finError('FIN_ATTEMPT_RACE_LOST', 'attempt dispatch claim lost', 409)
 }
 
+/**
+ * Transition a PREPARED attempt to DISPATCHING, asserting the specific
+ * workerId that holds the lease. If another worker has re-claimed the
+ * attempt after a lease expiry, this update matches zero rows and throws
+ * FIN_ATTEMPT_RACE_LOST — the original worker stops without dispatching.
+ */
+export async function markAttemptDispatchingWithLease(db: any, attemptId: string, workerId: string): Promise<void> {
+  const updated = await db.operationAttempt.updateMany({
+    where: { id: attemptId, attemptStatus: 'PREPARED', claimedByWorkerId: workerId },
+    data: { attemptStatus: 'DISPATCHING', dispatchMarkerAt: new Date() },
+  })
+  if (!updated?.count) throw finError('FIN_ATTEMPT_RACE_LOST', `attempt dispatch lease lost for worker ${workerId}`, 409)
+}
+
 export async function markAttemptUnknown(db: any, attemptId: string, errorClass: string): Promise<void> {
   await db.operationAttempt.update({
     where: { id: attemptId },

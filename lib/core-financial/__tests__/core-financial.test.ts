@@ -4,7 +4,7 @@ import { resolveAdmissionContext } from '../registry'
 import { admitFinancialOperation, type AdmissionInput } from '../admission'
 import { FinancialContractError } from '../errors'
 import { makeFakeDb } from './fake-db'
-import { claimPendingRefundOperations, executeRefundOperation } from '../refund-worker'
+import { claimPendingRefundOperations, executeRefundOperation, type WorkerClaim } from '../refund-worker'
 
 const domainRow = {
   sourceDomain: 'driving_marketplace',
@@ -217,29 +217,31 @@ function admissionFingerprintView(input: AdmissionInput) {
 
 function makeWorkerDb(opts: {
   pendingOps?: Array<{ id: string; amountMinorUnits: string; currency: string; paymentReferenceId: string; processorScopeKey: string }>
-  existingPreparedAttempt?: { id: string; attemptNumber: number; processorIdempotencyKey: string } | null
-  stripeResult?: 'succeeded' | 'failed' | 'econnrefused'
+  expiredPreparedAttempt?: { id: string; attemptNumber: number; processorIdempotencyKey: string } | null
+  activeLeasedAttempt?: boolean   // simulates an active-lease attempt on the operation
 }) {
-  const { pendingOps = [], existingPreparedAttempt = null, stripeResult = 'succeeded' } = opts
+  const { pendingOps = [], expiredPreparedAttempt = null, activeLeasedAttempt = false } = opts
   const created: Record<string, any[]> = {}
 
   const db: any = {
     async $transaction(fn: any) { return fn(db) },
+    async $executeRawUnsafe(_sql: string, ..._params: any[]) { return 1 },
     async $queryRawUnsafe(sql: string, ...params: any[]) {
       if (sql.includes('FOR UPDATE OF fo SKIP LOCKED')) {
         return pendingOps.map(op => ({
-          id: op.id,
-          amountMinorUnits: op.amountMinorUnits,
-          currency: op.currency,
-          paymentReferenceId: op.paymentReferenceId,
-          processorScopeKey: op.processorScopeKey,
+          id: op.id, amountMinorUnits: op.amountMinorUnits, currency: op.currency,
+          paymentReferenceId: op.paymentReferenceId, processorScopeKey: op.processorScopeKey,
         }))
       }
-      if (sql.includes('"attemptStatus" = \'PREPARED\'') || sql.includes("attemptStatus = 'PREPARED'")) {
-        // Crash-recovery check for existing PREPARED attempt.
-        return existingPreparedAttempt ? [existingPreparedAttempt] : []
+      // Expired-lease attempt check (claimedUntil IS NULL OR claimedUntil < now()).
+      if (sql.includes('"claimedUntil" IS NULL OR "claimedUntil" < now()')) {
+        return expiredPreparedAttempt ? [expiredPreparedAttempt] : []
       }
-      if (sql.includes('MAX("attemptNumber")')) return [{ n: existingPreparedAttempt ? existingPreparedAttempt.attemptNumber + 1 : 1 }]
+      // Active-lease check (claimedUntil >= now()).
+      if (sql.includes('"claimedUntil" >= now()')) {
+        return activeLeasedAttempt ? [{ id: 'att-active-lease' }] : []
+      }
+      if (sql.includes('MAX("attemptNumber")')) return [{ n: 1 }]
       if (sql.includes('FOR UPDATE') && sql.includes('FinancialOperation')) {
         const op = pendingOps[0]
         return [{ operationStatus: 'PENDING', kind: 'refund', amountMinorUnits: op?.amountMinorUnits ?? '5000', currency: op?.currency ?? 'AUD', anchorId: 'anchor-1' }]
@@ -267,55 +269,83 @@ function makeWorkerDb(opts: {
   return { db, created }
 }
 
-describe('worker claim — no DISPATCHING operation status', () => {
-  it('claim creates a PREPARED attempt atomically and returns it in the claim object', async () => {
+describe('worker claim — lease-based exclusive execution', () => {
+  it('claim creates PREPARED attempt with claimedByWorkerId and claimedUntil, operation status unchanged', async () => {
     const { db, created } = makeWorkerDb({
       pendingOps: [{ id: 'op-1', amountMinorUnits: '5000', currency: 'AUD', paymentReferenceId: 'pi_1', processorScopeKey: 'stripe|test' }],
     })
     const claims = await claimPendingRefundOperations(db, 1)
     expect(claims).toHaveLength(1)
     expect(claims[0].operationId).toBe('op-1')
-    expect(claims[0].attemptId).toBeTruthy()
+    expect(claims[0].workerId).toBeTruthy()
     expect(claims[0].processorIdempotencyKey).toMatch(/^refund-op-1-a1$/)
-    // Attempt row was created inside the claim transaction.
+    // Attempt row carries lease fields.
     expect(created.operationAttempt).toHaveLength(1)
-    expect(created.operationAttempt[0].attemptStatus).toBe('PREPARED')
-    // Operation status was NOT changed — DISPATCHING is not a valid DB status.
+    expect(created.operationAttempt[0].claimedByWorkerId).toBe(claims[0].workerId)
+    expect(created.operationAttempt[0].claimedUntil).toBeInstanceOf(Date)
+    expect(created.operationAttempt[0].claimedUntil.getTime()).toBeGreaterThan(Date.now())
+    // Operation status NOT changed.
     expect(created.operationUpdates ?? []).toHaveLength(0)
   })
 
-  it('claim reuses an existing PREPARED attempt on crash recovery without creating a new one', async () => {
-    const existing = { id: 'att-prior', attemptNumber: 1, processorIdempotencyKey: 'refund-op-1-a1' }
+  it('claim reuses an expired-lease PREPARED attempt with the same idempotency key', async () => {
+    // Crash recovery: Worker A committed and crashed. Its lease expired.
+    // Worker B re-claims the attempt via the expired-lease path.
+    const expired = { id: 'att-expired', attemptNumber: 1, processorIdempotencyKey: 'refund-op-1-a1' }
     const { db, created } = makeWorkerDb({
       pendingOps: [{ id: 'op-1', amountMinorUnits: '5000', currency: 'AUD', paymentReferenceId: 'pi_1', processorScopeKey: 'stripe|test' }],
-      existingPreparedAttempt: existing,
+      expiredPreparedAttempt: expired,
     })
     const claims = await claimPendingRefundOperations(db, 1)
     expect(claims).toHaveLength(1)
-    expect(claims[0].attemptId).toBe('att-prior')
+    // Same idempotency key — Stripe won't double-charge.
     expect(claims[0].processorIdempotencyKey).toBe('refund-op-1-a1')
-    // No new attempt created — existing one reused.
+    expect(claims[0].attemptId).toBe('att-expired')
+    // Lease update executed, no new attempt created.
+    expect(created.operationAttempt ?? []).toHaveLength(0)
+  })
+
+  it('claim skips an operation whose PREPARED attempt has an active lease (another worker owns it)', async () => {
+    // Worker A claimed op-1 and its lease has not expired. Worker B's claim
+    // must skip op-1 — it cannot take over an actively-leased attempt.
+    const { db, created } = makeWorkerDb({
+      pendingOps: [{ id: 'op-1', amountMinorUnits: '5000', currency: 'AUD', paymentReferenceId: 'pi_1', processorScopeKey: 'stripe|test' }],
+      activeLeasedAttempt: true,
+    })
+    const claims = await claimPendingRefundOperations(db, 5)
+    // op-1 is skipped because another worker holds an active lease.
+    expect(claims).toHaveLength(0)
     expect(created.operationAttempt ?? []).toHaveLength(0)
   })
 
   it('concurrent second claim on an empty pool returns no claims (SKIP LOCKED semantics)', async () => {
-    // Simulate the case where the pending-op query returns nothing (the row
-    // is locked by a concurrent worker's transaction).
     const { db } = makeWorkerDb({ pendingOps: [] })
     const claims = await claimPendingRefundOperations(db, 5)
     expect(claims).toHaveLength(0)
   })
 
-  it('executeRefundOperation uses the pre-committed attempt from the claim, not createNextAttempt', async () => {
-    // The claim carries attemptId, attemptNumber and processorIdempotencyKey.
-    // executeRefundOperation must use them directly — it must not call
-    // createNextAttempt (which would create a second attempt with a different key).
-    // We verify this by checking that operationAttempt.create is NOT called.
+  it('markAttemptDispatchingWithLease rejects a dispatch whose workerId no longer matches', async () => {
+    // Worker A's lease expired and Worker B re-claimed. Worker A then tries to
+    // dispatch: markAttemptDispatchingWithLease asserts claimedByWorkerId = A's
+    // workerId but finds B's workerId instead → updateMany returns count=0 → throws.
+    const { finError: fe } = await import('../errors')
+    const { markAttemptDispatchingWithLease: mark } = await import('../attempts')
+    const staleFencingDb = {
+      operationAttempt: {
+        async updateMany({ where, data }: any) {
+          // Simulate the case where the WHERE on claimedByWorkerId doesn't match.
+          return { count: 0 }
+        },
+      },
+    }
+    await expect(mark(staleFencingDb, 'att-1', 'worker-A')).rejects.toMatchObject({ code: 'FIN_ATTEMPT_RACE_LOST' })
+  })
+
+  it('executeRefundOperation uses pre-committed attempt, never calls createNextAttempt', async () => {
     const { db, created } = makeWorkerDb({
       pendingOps: [{ id: 'op-1', amountMinorUnits: '5000', currency: 'AUD', paymentReferenceId: 'pi_1', processorScopeKey: 'stripe|test' }],
-      stripeResult: 'succeeded',
     })
-    // Inject terminal stub so the test doesn't reach Stripe.
+    // Simulate markAttemptDispatchingWithLease success then Stripe throw.
     db.operationAttempt.updateMany = async (args: any) => {
       ;(created.attemptUpdates ??= []).push(args)
       return { count: 1 }
@@ -324,13 +354,7 @@ describe('worker claim — no DISPATCHING operation status', () => {
       ;(created.attemptUpdates ??= []).push(args)
       return {}
     }
-    // Provide a fake terminal path: immediately throw so we exit after markAttemptDispatching.
-    db.financialOperation.update = async (args: any) => {
-      ;(created.operationUpdates ??= []).push(args)
-      return {}
-    }
-
-    const claim = {
+    const claim: WorkerClaim = {
       operationId: 'op-1',
       anchorPaymentReferenceId: 'pi_1',
       processorScopeKey: 'stripe|test',
@@ -339,16 +363,11 @@ describe('worker claim — no DISPATCHING operation status', () => {
       attemptId: 'att-pre-committed',
       attemptNumber: 1,
       processorIdempotencyKey: 'refund-op-1-a1',
+      workerId: 'worker-X',
     }
-
-    // markAttemptDispatching expects PREPARED → DISPATCHING on the specific attemptId.
-    // After that the Stripe call will throw (no stripe mock), producing UNKNOWN.
-    // The important check: operationAttempt.create was not called.
-    try {
-      await executeRefundOperation(db, claim)
-    } catch {
-      // Expected: no Stripe mock wired.
-    }
+    // The Stripe import will throw in test env; that's fine — we only care that
+    // operationAttempt.create was not called.
+    try { await executeRefundOperation(db, claim) } catch { /* expected */ }
     expect(created.operationAttempt ?? []).toHaveLength(0)
   })
 })

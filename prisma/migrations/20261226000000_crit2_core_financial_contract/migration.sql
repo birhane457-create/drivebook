@@ -385,4 +385,20 @@ BEGIN
   CREATE UNIQUE INDEX IF NOT EXISTS "Transaction_financialOperation_unique"
     ON "Transaction" ("financialOperationId")
     WHERE "financialOperationId" IS NOT NULL;
+
+  -- ── Worker lease columns on OperationAttempt ────────────────────────────
+  -- Additive: adds claimedUntil and claimedByWorkerId to OperationAttempt to
+  -- support durable worker-lease fencing. A worker may only transition a
+  -- PREPARED attempt to DISPATCHING if its claimedByWorkerId matches; a lease
+  -- expiry allows recovery workers to claim abandoned attempts.
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_name = 'OperationAttempt' AND column_name = 'claimedUntil') THEN
+    ALTER TABLE "OperationAttempt" ADD COLUMN "claimedUntil" timestamptz;
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_name = 'OperationAttempt' AND column_name = 'claimedByWorkerId') THEN
+    ALTER TABLE "OperationAttempt" ADD COLUMN "claimedByWorkerId" text;
+  END IF;
+
 END $$;
