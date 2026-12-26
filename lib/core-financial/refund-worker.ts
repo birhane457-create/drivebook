@@ -1,6 +1,7 @@
 import { markAttemptDispatchingWithLease, markAttemptUnknown, recordAttemptOutcome } from './attempts'
 import { applyRefundTerminalOutcome } from './terminal'
 import { buildStripeProcessorScope } from '@/lib/driving-financial/refund-policy'
+import { finError } from './errors'
 
 /**
  * CRIT-2 refund execution worker.
@@ -18,7 +19,6 @@ export function workerEnabled(): boolean {
 const LEASE_DURATION_MS = 90_000
 
 function newWorkerId(): string {
-  // Simple collision-resistant string; no crypto dependency required.
   return `w-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 }
 
@@ -33,52 +33,73 @@ export type WorkerClaim = {
   attemptNumber: number
   processorIdempotencyKey: string
   /**
-   * Lease identity. The worker that created this claim holds a lease on the
-   * attempt until claimedUntil. markAttemptDispatchingWithLease asserts this
-   * value; a different workerId or an expired lease causes dispatch to fail.
+   * Lease identity. markAttemptDispatchingWithLease asserts this value and
+   * the lease expiry. A different workerId or an expired lease causes dispatch
+   * to fail before any Stripe call is made.
    */
   workerId: string
+  /**
+   * When true, this claim recovered an in-progress DISPATCHING attempt from a
+   * previous worker. The caller should NOT call markAttemptDispatchingWithLease
+   * — the attempt is already DISPATCHING — and should instead query the
+   * operation for its current terminal status to decide whether reconciliation
+   * is needed.
+   */
+  isDispatchingRecovery?: boolean
 }
 
 /**
  * Claim up to `limit` PENDING refund operations, atomically committing a
- * durable worker lease on each attempt before returning.
+ * durable worker lease on each attempt.
  *
  * Concurrency design
  * ──────────────────
  * Phase 1 — exclusive row lock:
  *   SELECT FOR UPDATE SKIP LOCKED inside the claim transaction locks the
- *   FinancialOperation rows. A concurrent worker's SELECT skips locked rows.
+ *   FinancialOperation rows for the duration of the transaction.
  *
- * Phase 2 — durable attempt + lease:
- *   For each locked operation, the claim transaction creates (or reuses) a
- *   PREPARED OperationAttempt and stamps:
- *     claimedUntil  = now() + LEASE_DURATION_MS
- *     claimedByWorkerId = workerId (unique per claim invocation)
+ * Phase 2 — attempt classification per locked operation:
+ *   The claim examines existing OperationAttempt rows in this priority order:
  *
- *   The lease is committed atomically. After the transaction commits the row
- *   lock is released, but the lease fields remain durable.
+ *   a) DISPATCHING attempt:
+ *      A previous worker reached the dispatch gate and is (or was) in the
+ *      middle of calling Stripe. We must not create another attempt with a
+ *      different idempotency key — that would risk a double refund.
+ *      Strategy: return the DISPATCHING attempt as an isDispatchingRecovery
+ *      claim. The caller skips markAttemptDispatchingWithLease (the attempt
+ *      is already DISPATCHING) and checks the operation's current terminal
+ *      status. If the operation is still PENDING, the Stripe request outcome
+ *      is unknown; the terminal path will route it to UNKNOWN / manual review.
+ *
+ *   b) Expired-lease PREPARED attempt (claimedUntil IS NULL OR < now()):
+ *      A previous worker committed a lease but crashed before dispatching.
+ *      Re-claim the attempt under this workerId with a fresh lease using an
+ *      atomic UPDATE … RETURNING to detect concurrent re-claims. Same
+ *      idempotency key is preserved — Stripe won't double-charge.
+ *
+ *   c) Active-lease PREPARED attempt (claimedUntil >= now()):
+ *      Another worker is actively claiming this operation. Skip it; the
+ *      active worker will dispatch it.
+ *
+ *   d) No existing attempt:
+ *      Create a fresh attempt with this workerId's lease.
  *
  * Phase 3 — dispatch fencing:
- *   markAttemptDispatchingWithLease() transitions PREPARED → DISPATCHING by
- *   asserting claimedByWorkerId = workerId. If another worker's claim has
- *   superseded this one (lease re-claimed after expiry), the update matches
- *   zero rows and throws FIN_ATTEMPT_RACE_LOST — the original worker stops
- *   and does not dispatch.
+ *   markAttemptDispatchingWithLease() asserts BOTH claimedByWorkerId = workerId
+ *   AND claimedUntil >= now() in the update predicate. Zero-row update throws
+ *   FIN_ATTEMPT_RACE_LOST — the original worker stops without dispatching.
  *
  * Crash recovery
  * ──────────────
- * If Worker A commits its claim then crashes before dispatching, the lease
- * expires after LEASE_DURATION_MS. The next Worker B poll finds a PREPARED
- * attempt with claimedUntil < now() and re-claims it, stamping its own
- * workerId and a new claimedUntil. B then dispatches under the same
- * processorIdempotencyKey — Stripe's idempotency ensures no double charge.
+ * Crash before PREPARED → DISPATCHING:
+ *   Lease expires → next worker re-claims via path (b) → same idempotency key.
  *
- * A late-arriving response from A's Stripe connection (after A is considered
- * crashed) hits applyRefundTerminalOutcome, which locks the operation row.
- * If B has already transitioned to DISPATCHING or terminal, the concurrent
- * update is harmless because Stripe's idempotent response is identical and
- * the terminal state is the same.
+ * Crash after DISPATCHING, before terminal:
+ *   DISPATCHING attempt is detected via path (a) → returned as
+ *   isDispatchingRecovery. The recovery worker checks the operation status.
+ *   If still PENDING, the outcome is unknown; mark UNKNOWN for reconciliation.
+ *   This is safe because the DISPATCHING attempt already has the idempotency
+ *   key committed — if Stripe processed it, the reconciliation path resolves it.
  */
 export async function claimPendingRefundOperations(db: any, limit = 5): Promise<WorkerClaim[]> {
   const workerId = newWorkerId()
@@ -97,11 +118,35 @@ export async function claimPendingRefundOperations(db: any, limit = 5): Promise<
        FOR UPDATE OF fo SKIP LOCKED`,
       limit,
     )
+
     for (const r of rows) {
-      // Crash-recovery: reuse an existing PREPARED attempt whose lease has
-      // expired (or was never set), giving it a fresh lease under this workerId.
-      // An attempt whose lease is still valid (another active worker) is NOT
-      // reused — the operation is skipped.
+      // ── Path (a): DISPATCHING attempt — in-progress recovery ───────────
+      const dispatchingAttempts: any[] = await tx.$queryRawUnsafe(
+        `SELECT "id", "attemptNumber", "processorIdempotencyKey"
+         FROM "OperationAttempt"
+         WHERE "operationId" = $1 AND "attemptStatus" = 'DISPATCHING'
+         ORDER BY "attemptNumber" DESC
+         LIMIT 1`,
+        r.id,
+      )
+      if (dispatchingAttempts.length > 0) {
+        const d = dispatchingAttempts[0]
+        claims.push({
+          operationId: r.id,
+          anchorPaymentReferenceId: r.paymentReferenceId ?? '',
+          processorScopeKey: r.processorScopeKey ?? buildStripeProcessorScope({}).processorScopeKey,
+          principalMinorUnits: BigInt(r.amountMinorUnits),
+          currency: r.currency,
+          attemptId: d.id,
+          attemptNumber: d.attemptNumber,
+          processorIdempotencyKey: d.processorIdempotencyKey,
+          workerId,
+          isDispatchingRecovery: true,
+        })
+        continue
+      }
+
+      // ── Path (b): expired-lease PREPARED attempt — crash recovery ───────
       const expiredAttempts: any[] = await tx.$queryRawUnsafe(
         `SELECT "id", "attemptNumber", "processorIdempotencyKey"
          FROM "OperationAttempt"
@@ -112,65 +157,77 @@ export async function claimPendingRefundOperations(db: any, limit = 5): Promise<
          LIMIT 1`,
         r.id,
       )
-      let attemptId: string
-      let attemptNumber: number
-      let processorIdempotencyKey: string
-
       if (expiredAttempts.length > 0) {
-        // Re-claim an expired-lease attempt under this workerId.
         const existing = expiredAttempts[0]
-        attemptId = existing.id
-        attemptNumber = existing.attemptNumber
-        processorIdempotencyKey = existing.processorIdempotencyKey
-        await tx.$executeRawUnsafe(
+        // Atomic re-claim: assert attemptStatus = PREPARED and the same expiry
+        // condition to guard against a concurrent re-claim between the SELECT
+        // and this UPDATE.
+        const reclaimResult: any[] = await tx.$queryRawUnsafe(
           `UPDATE "OperationAttempt"
            SET "claimedByWorkerId" = $1, "claimedUntil" = $2
-           WHERE "id" = $3 AND "attemptStatus" = 'PREPARED'`,
+           WHERE "id" = $3
+             AND "attemptStatus" = 'PREPARED'
+             AND ("claimedUntil" IS NULL OR "claimedUntil" < now())
+           RETURNING "id"`,
           workerId,
           leaseExpiry,
-          attemptId,
+          existing.id,
         )
-      } else {
-        // No reusable attempt: check whether an active-lease attempt exists.
-        // If so, skip this operation — another worker owns it.
-        const activeLease: any[] = await tx.$queryRawUnsafe(
-          `SELECT "id" FROM "OperationAttempt"
-           WHERE "operationId" = $1
-             AND "attemptStatus" = 'PREPARED'
-             AND "claimedUntil" >= now()
-           LIMIT 1`,
-          r.id,
-        )
-        if (activeLease.length > 0) continue   // another worker holds an active lease
-
-        // No existing attempt: create one with this workerId's lease.
-        const seqRows: any[] = await tx.$queryRawUnsafe(
-          `SELECT COALESCE(MAX("attemptNumber"),0)+1 AS n
-           FROM "OperationAttempt" WHERE "operationId" = $1`,
-          r.id,
-        )
-        attemptNumber = Number(seqRows?.[0]?.n ?? 1)
-        processorIdempotencyKey = `refund-${r.id}-a${attemptNumber}`
-        const created = await tx.operationAttempt.create({
-          data: {
-            operationId: r.id,
-            attemptNumber,
-            processorIdempotencyKey,
-            attemptStatus: 'PREPARED',
-            claimedByWorkerId: workerId,
-            claimedUntil: leaseExpiry,
-          },
+        if (reclaimResult.length === 0) {
+          // Another worker won the race to re-claim this attempt.
+          // Treat as active lease — skip the operation.
+          continue
+        }
+        claims.push({
+          operationId: r.id,
+          anchorPaymentReferenceId: r.paymentReferenceId ?? '',
+          processorScopeKey: r.processorScopeKey ?? buildStripeProcessorScope({}).processorScopeKey,
+          principalMinorUnits: BigInt(r.amountMinorUnits),
+          currency: r.currency,
+          attemptId: existing.id,
+          attemptNumber: existing.attemptNumber,
+          processorIdempotencyKey: existing.processorIdempotencyKey,
+          workerId,
         })
-        attemptId = created.id
+        continue
       }
 
+      // ── Path (c): active-lease PREPARED attempt — skip ──────────────────
+      const activeLease: any[] = await tx.$queryRawUnsafe(
+        `SELECT "id" FROM "OperationAttempt"
+         WHERE "operationId" = $1
+           AND "attemptStatus" = 'PREPARED'
+           AND "claimedUntil" >= now()
+         LIMIT 1`,
+        r.id,
+      )
+      if (activeLease.length > 0) continue
+
+      // ── Path (d): no existing attempt — create fresh ────────────────────
+      const seqRows: any[] = await tx.$queryRawUnsafe(
+        `SELECT COALESCE(MAX("attemptNumber"),0)+1 AS n
+         FROM "OperationAttempt" WHERE "operationId" = $1`,
+        r.id,
+      )
+      const attemptNumber = Number(seqRows?.[0]?.n ?? 1)
+      const processorIdempotencyKey = `refund-${r.id}-a${attemptNumber}`
+      const created = await tx.operationAttempt.create({
+        data: {
+          operationId: r.id,
+          attemptNumber,
+          processorIdempotencyKey,
+          attemptStatus: 'PREPARED',
+          claimedByWorkerId: workerId,
+          claimedUntil: leaseExpiry,
+        },
+      })
       claims.push({
         operationId: r.id,
         anchorPaymentReferenceId: r.paymentReferenceId ?? '',
         processorScopeKey: r.processorScopeKey ?? buildStripeProcessorScope({}).processorScopeKey,
         principalMinorUnits: BigInt(r.amountMinorUnits),
         currency: r.currency,
-        attemptId,
+        attemptId: created.id,
         attemptNumber,
         processorIdempotencyKey,
         workerId,
@@ -181,9 +238,30 @@ export async function claimPendingRefundOperations(db: any, limit = 5): Promise<
 }
 
 export async function executeRefundOperation(db: any, claim: WorkerClaim): Promise<{ status: string }> {
-  // Transition PREPARED → DISPATCHING, asserting this worker still holds the
-  // lease. Throws FIN_ATTEMPT_RACE_LOST if another worker has re-claimed after
-  // lease expiry, preventing this worker from dispatching a stale claim.
+  // isDispatchingRecovery: a previous worker reached DISPATCHING but the
+  // outcome is unknown. Mark the attempt UNKNOWN so it enters the manual
+  // reconciliation path. Do not call Stripe again — the idempotency key is
+  // the same, but we have no evidence the previous call did not succeed.
+  if (claim.isDispatchingRecovery) {
+    const op = await db.financialOperation.findUnique({
+      where: { id: claim.operationId },
+      select: { operationStatus: true },
+    })
+    if (op?.operationStatus === 'PENDING') {
+      await markAttemptUnknown(db, claim.attemptId, 'DISPATCHING_RECOVERY_PENDING_OUTCOME')
+      await db.financialOperation.update({
+        where: { id: claim.operationId },
+        data: { operationStatus: 'UNKNOWN' },
+      })
+      return { status: 'DISPATCHING_RECOVERY_UNKNOWN' }
+    }
+    // Operation already reached a terminal state — no action needed.
+    return { status: `DISPATCHING_RECOVERY_${op?.operationStatus ?? 'TERMINAL'}` }
+  }
+
+  // Normal path: transition PREPARED → DISPATCHING, asserting both worker
+  // identity AND an unexpired lease. Zero-row update means this worker's
+  // claim was superseded; stop without dispatching.
   await markAttemptDispatchingWithLease(db, claim.attemptId, claim.workerId)
 
   const { stripe } = await import('@/lib/services/stripe')
@@ -243,9 +321,8 @@ export async function executeRefundOperation(db: any, claim: WorkerClaim): Promi
   } catch (err: any) {
     const message = String(err?.message ?? err)
     // ECONNREFUSED/ENOTFOUND/EAI_AGAIN: connection rejected before any bytes
-    // reached Stripe. Restore the attempt to PREPARED for the next poll.
-    // The lease fields are cleared so any worker (including this one) can
-    // re-claim the attempt on the next cycle.
+    // reached Stripe. Restore the attempt to PREPARED with cleared lease so
+    // any worker can re-claim it on the next cycle.
     // Socket hang-up is NOT included — Stripe may have received that request.
     const neverBegan = /ECONNREFUSED|ENOTFOUND|EAI_AGAIN/i.test(message)
     if (neverBegan) {

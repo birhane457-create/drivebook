@@ -44,17 +44,28 @@ export async function markAttemptDispatching(db: any, attemptId: string): Promis
 }
 
 /**
- * Transition a PREPARED attempt to DISPATCHING, asserting the specific
- * workerId that holds the lease. If another worker has re-claimed the
- * attempt after a lease expiry, this update matches zero rows and throws
- * FIN_ATTEMPT_RACE_LOST — the original worker stops without dispatching.
+ * Transition a PREPARED attempt to DISPATCHING, asserting both the specific
+ * workerId that holds the lease AND that the lease has not expired.
+ *
+ * Zero-row update means either another worker has re-claimed the attempt
+ * (different claimedByWorkerId) or the lease expired before dispatch was
+ * reached (claimedUntil < now()). Both cases throw FIN_ATTEMPT_RACE_LOST —
+ * the original worker stops without dispatching.
  */
 export async function markAttemptDispatchingWithLease(db: any, attemptId: string, workerId: string): Promise<void> {
-  const updated = await db.operationAttempt.updateMany({
-    where: { id: attemptId, attemptStatus: 'PREPARED', claimedByWorkerId: workerId },
-    data: { attemptStatus: 'DISPATCHING', dispatchMarkerAt: new Date() },
-  })
-  if (!updated?.count) throw finError('FIN_ATTEMPT_RACE_LOST', `attempt dispatch lease lost for worker ${workerId}`, 409)
+  const updated = await db.$queryRawUnsafe(
+    `UPDATE "OperationAttempt"
+     SET "attemptStatus" = 'DISPATCHING', "dispatchMarkerAt" = now()
+     WHERE "id" = $1
+       AND "attemptStatus" = 'PREPARED'
+       AND "claimedByWorkerId" = $2
+       AND "claimedUntil" >= now()
+     RETURNING "id"`,
+    attemptId,
+    workerId,
+  )
+  const count = Array.isArray(updated) ? updated.length : (updated?.count ?? 0)
+  if (!count) throw finError('FIN_ATTEMPT_RACE_LOST', `attempt dispatch lease lost or expired for worker ${workerId}`, 409)
 }
 
 export async function markAttemptUnknown(db: any, attemptId: string, errorClass: string): Promise<void> {

@@ -513,4 +513,164 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     expect(op.rows[0].anchorId).toBeNull()
     expect(op.rows[0].kind).toBe('posting_adjustment')
   })
+
+  // ─── Worker lease and DISPATCHING concurrency (PG) ──────────────────────────
+
+  async function insertMinimalOperation(c: Client, suffix: string) {
+    await c.query(
+      `INSERT INTO "FinancialOperation"
+         ("id","sourceDomain","tenantBusinessId","originatingOperationType",
+          "originatingOperationId","callerScope","idempotencyKey","requestFingerprint",
+          "actorType","actorId","kind","amountMinorUnits","currency","currencyExponent",
+          "operationStatus","reconciliationStatus","policyVersion",
+          "mandatoryConsumerSetVersion","mandatoryConsumers")
+       VALUES ($1,'driving_marketplace','biz-worker','booking_cancellation',
+               $2,'admin_route',$3,$4,'ADMIN','a1','refund',5000,'AUD',2,
+               'PENDING','OPEN','p1',1,'[]')`,
+      [`op-wkr-${suffix}`, `booking-wkr-${suffix}`, `idem-wkr-${suffix}`, `fp-wkr-${suffix}`],
+    )
+    return `op-wkr-${suffix}`
+  }
+
+  it('SELECT FOR UPDATE SKIP LOCKED prevents two workers from claiming the same operation simultaneously', async () => {
+    const s = Math.random().toString(36).slice(2, 8)
+    const opId = await insertMinimalOperation(client, s)
+
+    const c2 = new Client({ connectionString: dsn })
+    await c2.connect()
+    try {
+      await client.query('BEGIN')
+      const r1 = await client.query(
+        `SELECT "id" FROM "FinancialOperation"
+         WHERE "id" = $1 AND "operationStatus" = 'PENDING'
+         FOR UPDATE SKIP LOCKED`,
+        [opId],
+      )
+      expect(r1.rows).toHaveLength(1)
+
+      const r2 = await c2.query(
+        `SELECT "id" FROM "FinancialOperation"
+         WHERE "id" = $1 AND "operationStatus" = 'PENDING'
+         FOR UPDATE SKIP LOCKED`,
+        [opId],
+      )
+      expect(r2.rows).toHaveLength(0)
+    } finally {
+      await client.query('ROLLBACK')
+      await c2.end()
+    }
+  })
+
+  it('a DISPATCHING attempt is visible to a concurrent poll and prevents a second attempt', async () => {
+    const s = Math.random().toString(36).slice(2, 8)
+    const opId = await insertMinimalOperation(client, `d-${s}`)
+    const attId = `att-disp-${s}`
+    await client.query(
+      `INSERT INTO "OperationAttempt"
+         ("id","operationId","attemptNumber","processorIdempotencyKey","attemptStatus")
+       VALUES ($1,$2,1,$3,'DISPATCHING')`,
+      [attId, opId, `refund-${opId}-a1`],
+    )
+
+    const r = await client.query(
+      `SELECT "id", "processorIdempotencyKey"
+       FROM "OperationAttempt"
+       WHERE "operationId" = $1 AND "attemptStatus" = 'DISPATCHING'
+       ORDER BY "attemptNumber" DESC LIMIT 1`,
+      [opId],
+    )
+    expect(r.rows).toHaveLength(1)
+    expect(r.rows[0].id).toBe(attId)
+
+    // Duplicate attempt on same (operationId, attemptNumber) is rejected.
+    await expect(
+      client.query(
+        `INSERT INTO "OperationAttempt"
+           ("id","operationId","attemptNumber","processorIdempotencyKey","attemptStatus")
+         VALUES ($1,$2,1,$3,'PREPARED')`,
+        [`att-dup-${s}`, opId, `refund-${opId}-a1-dup`],
+      ),
+    ).rejects.toThrow()
+  })
+
+  it('atomic re-claim UPDATE RETURNING prevents two workers concurrently re-claiming an expired attempt', async () => {
+    const s = Math.random().toString(36).slice(2, 8)
+    const opId = await insertMinimalOperation(client, `rc-${s}`)
+    const attId = `att-reclaim-${s}`
+    await client.query(
+      `INSERT INTO "OperationAttempt"
+         ("id","operationId","attemptNumber","processorIdempotencyKey","attemptStatus",
+          "claimedByWorkerId","claimedUntil")
+       VALUES ($1,$2,1,$3,'PREPARED','old-worker',now() - interval '5 minutes')`,
+      [attId, opId, `refund-${opId}-a1`],
+    )
+
+    const c2 = new Client({ connectionString: dsn })
+    await c2.connect()
+    try {
+      await client.query('BEGIN')
+      await c2.query('BEGIN')
+
+      const r1 = await client.query(
+        `UPDATE "OperationAttempt"
+         SET "claimedByWorkerId" = 'worker-C1', "claimedUntil" = now() + interval '90 seconds'
+         WHERE "id" = $1
+           AND "attemptStatus" = 'PREPARED'
+           AND ("claimedUntil" IS NULL OR "claimedUntil" < now())
+         RETURNING "id"`,
+        [attId],
+      )
+      expect(r1.rows).toHaveLength(1)
+      await client.query('COMMIT')
+
+      const r2 = await c2.query(
+        `UPDATE "OperationAttempt"
+         SET "claimedByWorkerId" = 'worker-C2', "claimedUntil" = now() + interval '90 seconds'
+         WHERE "id" = $1
+           AND "attemptStatus" = 'PREPARED'
+           AND ("claimedUntil" IS NULL OR "claimedUntil" < now())
+         RETURNING "id"`,
+        [attId],
+      )
+      expect(r2.rows).toHaveLength(0)
+      await c2.query('ROLLBACK')
+    } finally {
+      await c2.end()
+    }
+  })
+
+  it('dispatch UPDATE RETURNING rejects an expired lease (claimedUntil < now())', async () => {
+    const s = Math.random().toString(36).slice(2, 8)
+    const opId = await insertMinimalOperation(client, `dl-${s}`)
+    const attId = `att-dispatch-lease-${s}`
+    await client.query(
+      `INSERT INTO "OperationAttempt"
+         ("id","operationId","attemptNumber","processorIdempotencyKey","attemptStatus",
+          "claimedByWorkerId","claimedUntil")
+       VALUES ($1,$2,1,$3,'PREPARED','worker-expired',now() - interval '2 minutes')`,
+      [attId, opId, `refund-${opId}-a1`],
+    )
+    const r = await client.query(
+      `UPDATE "OperationAttempt"
+       SET "attemptStatus" = 'DISPATCHING', "dispatchMarkerAt" = now()
+       WHERE "id" = $1
+         AND "attemptStatus" = 'PREPARED'
+         AND "claimedByWorkerId" = 'worker-expired'
+         AND "claimedUntil" >= now()
+       RETURNING "id"`,
+      [attId],
+    )
+    expect(r.rows).toHaveLength(0)
+  })
+
+  it('worker lease columns exist on OperationAttempt after migration', async () => {
+    for (const col of ['claimedUntil', 'claimedByWorkerId']) {
+      const r = await client.query(
+        `SELECT column_name FROM information_schema.columns
+         WHERE table_name = 'OperationAttempt' AND column_name = $1`,
+        [col],
+      )
+      expect(r.rows).toHaveLength(1)
+    }
+  })
 })
