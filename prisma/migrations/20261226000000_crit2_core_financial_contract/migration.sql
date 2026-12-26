@@ -1,10 +1,10 @@
--- CRIT-2 Core Financial Contract — Revision 2.1.2 (ratified)
+﻿-- CRIT-2 Core Financial Contract â€” Revision 2.1.2 (ratified)
 -- Guarded, additive-only DDL. Safe to re-run. Application to any shared,
 -- staging, or production database requires separate explicit authorization.
 
 DO $$
 BEGIN
-  -- ── Registries ──────────────────────────────────────────────────────────
+  -- â”€â”€ Registries â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   IF NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'FinancialDomainRegistry') THEN
     CREATE TABLE "FinancialDomainRegistry" (
       "sourceDomain" text PRIMARY KEY,
@@ -40,7 +40,7 @@ BEGIN
       ('admin_route'), ('public_route'), ('webhook_service'), ('hybrid_dispatcher');
   END IF;
 
-  -- ── Anchor and capture ledger ───────────────────────────────────────────
+  -- â”€â”€ Anchor and capture ledger â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   IF NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'FinancialAnchor') THEN
     CREATE TABLE "FinancialAnchor" (
       "id" text PRIMARY KEY,
@@ -90,7 +90,7 @@ BEGIN
       ON "FinancialCapture" ("anchorId", "processorCaptureReferenceType", "processorCaptureReferenceId");
   END IF;
 
-  -- ── Funding basis and refund attribution ────────────────────────────────
+  -- â”€â”€ Funding basis and refund attribution â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   IF NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'FinancialFundingAllocation') THEN
     CREATE TABLE "FinancialFundingAllocation" (
       "id" text PRIMARY KEY,
@@ -244,7 +244,7 @@ BEGIN
       ON "AnchorUnresolvedExposure" ("anchorId","exposureStatus");
   END IF;
 
-  -- ── Typed extensions, attempts, references, observations ─────────────────
+  -- â”€â”€ Typed extensions, attempts, references, observations â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   IF NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'RefundOperationExtension') THEN
     CREATE TABLE "RefundOperationExtension" (
       "id" text PRIMARY KEY,
@@ -334,7 +334,7 @@ BEGIN
       ON "ExternalProcessorOutcome" ("processorScopeKey","processorObjectType","processorObjectId");
   END IF;
 
-  -- ── Durable outcome events and acknowledgements ─────────────────────────
+  -- â”€â”€ Durable outcome events and acknowledgements â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   IF NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'FinancialOutboxEvent') THEN
     CREATE TABLE "FinancialOutboxEvent" (
       "id" text PRIMARY KEY,
@@ -371,7 +371,7 @@ BEGIN
       ON "VerticalOutcomeAcknowledgement" ("eventId","consumerIdentity");
   END IF;
 
-  -- ── Legacy projection link (F-02 Adapt) ────────────────────────────────
+  -- â”€â”€ Legacy projection link (F-02 Adapt) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns
                  WHERE table_name = 'Transaction' AND column_name = 'financialOperationId') THEN
     ALTER TABLE "Transaction" ADD COLUMN "financialOperationId" text;
@@ -385,44 +385,4 @@ BEGIN
   CREATE UNIQUE INDEX IF NOT EXISTS "Transaction_financialOperation_unique"
     ON "Transaction" ("financialOperationId")
     WHERE "financialOperationId" IS NOT NULL;
-
-  -- ── Worker lease columns on OperationAttempt ────────────────────────────
-  -- Additive: adds claimedUntil and claimedByWorkerId to OperationAttempt to
-  -- support durable worker-lease fencing. A worker may only transition a
-  -- PREPARED attempt to DISPATCHING if its claimedByWorkerId matches; a lease
-  -- expiry allows recovery workers to claim abandoned attempts.
-  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
-                 WHERE table_name = 'OperationAttempt' AND column_name = 'claimedUntil') THEN
-    ALTER TABLE "OperationAttempt" ADD COLUMN "claimedUntil" timestamptz;
-  END IF;
-
-  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
-                 WHERE table_name = 'OperationAttempt' AND column_name = 'claimedByWorkerId') THEN
-    ALTER TABLE "OperationAttempt" ADD COLUMN "claimedByWorkerId" text;
-  END IF;
-
-  -- ── Processor outcome evidence columns on OperationAttempt ──────────────
-  -- Additive: persists the actual processor response at OUTCOME_RECEIVED time
-  -- so that recovery workers can reconstruct the terminal outcome from durable
-  -- evidence rather than substituting requested values for observed ones.
-  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
-                 WHERE table_name = 'OperationAttempt' AND column_name = 'processorOutcomeStatus') THEN
-    ALTER TABLE "OperationAttempt" ADD COLUMN "processorOutcomeStatus" text;
-  END IF;
-
-  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
-                 WHERE table_name = 'OperationAttempt' AND column_name = 'processorOutcomeAmountMinorUnits') THEN
-    ALTER TABLE "OperationAttempt" ADD COLUMN "processorOutcomeAmountMinorUnits" bigint;
-  END IF;
-
-  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
-                 WHERE table_name = 'OperationAttempt' AND column_name = 'processorOutcomeCurrency') THEN
-    ALTER TABLE "OperationAttempt" ADD COLUMN "processorOutcomeCurrency" text;
-  END IF;
-
-  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
-                 WHERE table_name = 'OperationAttempt' AND column_name = 'processorOutcomeFailureReason') THEN
-    ALTER TABLE "OperationAttempt" ADD COLUMN "processorOutcomeFailureReason" text;
-  END IF;
-
 END $$;

@@ -11,7 +11,7 @@
  * application-function level. SQL-level persistence and concurrency behaviour
  * is covered by pg.migration.test.ts.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   claimPendingRefundOperations,
   executeRefundOperation,
@@ -20,6 +20,11 @@ import {
   type ProcessorOutcomeEvidence,
 } from '../refund-worker'
 import { recordAttemptOutcome } from '../attempts'
+
+// Stripe adapter mock: lets the dispatch path be exercised without any live
+// processor call. Refund responses are programmed per test.
+const stripeMock = vi.hoisted(() => ({ refunds: { create: vi.fn() } }))
+vi.mock('@/lib/services/stripe', () => ({ stripe: stripeMock }))
 
 const OP = {
   id: 'op-1',
@@ -145,12 +150,16 @@ function makeTerminalDb(opts: {
   const outbox: any[] = []
   const processorRefs: any[] = []
   const exposures: any[] = []
+  const attemptUpdates: any[] = []
 
   const db: any = {
     async $transaction(fn: any) { return fn(db) },
-    async $queryRawUnsafe(sql: string) {
+    async $queryRawUnsafe(sql: string, ...params: any[]) {
       if (sql.includes('FROM "FinancialOperation"') && sql.includes('FOR UPDATE')) {
         return [opRow]
+      }
+      if (sql.includes('RETURNING "id"') && sql.includes("'DISPATCHING'")) {
+        return [{ id: params[0] }]
       }
       return []
     },
@@ -175,12 +184,15 @@ function makeTerminalDb(opts: {
     anchorUnresolvedExposure: {
       async create({ data }: any) { exposures.push(data); return { id: 'exp-1', ...data } },
     },
-    operationAttempt: { async updateMany() { return { count: 1 } } },
+    operationAttempt: {
+      async update({ where, data }: any) { attemptUpdates.push({ where, data }); return {} },
+      async updateMany({ where, data }: any) { attemptUpdates.push({ where, data }); return { count: 1 } },
+    },
     financialOutboxEvent: {
       async create({ data }: any) { outbox.push(data); return { id: 'evt-1', ...data } },
     },
   }
-  return { db, opUpdates, outbox, processorRefs, exposures, opRow }
+  return { db, opUpdates, outbox, processorRefs, exposures, attemptUpdates, opRow }
 }
 
 function recoveryClaim(ev?: ProcessorOutcomeEvidence): WorkerClaim {
@@ -442,5 +454,76 @@ describe('recordAttemptOutcome — immutable evidence persistence', () => {
     })
     expect(updates[0].processorOutcomeStatus).toBe('failed')
     expect(updates[0].processorOutcomeFailureReason).toBe('insufficient_funds')
+  })
+})
+
+describe('dispatch path â€” observed-evidence recording and incomplete-response rejection', () => {
+  function dispatchClaim(): WorkerClaim {
+    return {
+      operationId: 'op-1',
+      anchorPaymentReferenceId: 'pi_1',
+      processorScopeKey: 'stripe|test',
+      principalMinorUnits: 5000n,
+      currency: 'AUD',
+      attemptId: 'att-disp',
+      attemptNumber: 1,
+      processorIdempotencyKey: 'refund-op-1-a1',
+      workerId: 'worker-X',
+    }
+  }
+
+  it('complete processor response records observed amount and currency as evidence', async () => {
+    stripeMock.refunds.create.mockResolvedValueOnce({
+      id: 're_ok', status: 'succeeded', amount: 5000, currency: 'AUD',
+    })
+    const t = makeTerminalDb()
+    const r = await executeRefundOperation(t.db, dispatchClaim())
+    expect(r.status).toBe('SUCCEEDED')
+    const outcome = t.attemptUpdates.find(u => u.data.attemptStatus === 'OUTCOME_RECEIVED')
+    expect(outcome).toBeTruthy()
+    expect(outcome!.data.processorOutcomeRef).toBe('re_ok')
+    expect(outcome!.data.processorOutcomeStatus).toBe('succeeded')
+    expect(outcome!.data.processorOutcomeAmountMinorUnits).toBe(5000n)
+    expect(outcome!.data.processorOutcomeCurrency).toBe('AUD')
+    expect(t.opUpdates[0].data.operationStatus).toBe('SUCCEEDED')
+  })
+
+  it('processor response missing amount is rejected: UNKNOWN, no fabricated evidence', async () => {
+    stripeMock.refunds.create.mockResolvedValueOnce({
+      id: 're_noamt', status: 'succeeded', currency: 'AUD',
+    })
+    const t = makeTerminalDb()
+    const r = await executeRefundOperation(t.db, dispatchClaim())
+    expect(r.status).toBe('UNKNOWN')
+    // No OUTCOME_RECEIVED evidence row was recorded for the incomplete response.
+    expect(t.attemptUpdates.find(u => u.data.attemptStatus === 'OUTCOME_RECEIVED')).toBeUndefined()
+    const unknown = t.attemptUpdates.find(u => u.data.attemptStatus === 'UNKNOWN')
+    expect(unknown!.data.errorClass).toBe('PROCESSOR_RESPONSE_INCOMPLETE')
+    expect(t.opUpdates[0].data.operationStatus).toBe('UNKNOWN')
+  })
+
+  it('processor response missing currency is rejected: UNKNOWN, no fabricated evidence', async () => {
+    stripeMock.refunds.create.mockResolvedValueOnce({
+      id: 're_nocur', status: 'succeeded', amount: 5000,
+    })
+    const t = makeTerminalDb()
+    const r = await executeRefundOperation(t.db, dispatchClaim())
+    expect(r.status).toBe('UNKNOWN')
+    expect(t.attemptUpdates.find(u => u.data.attemptStatus === 'OUTCOME_RECEIVED')).toBeUndefined()
+    expect(t.opUpdates[0].data.operationStatus).toBe('UNKNOWN')
+  })
+
+  it('observed amount different from the request flows to MANUAL/INTEGRITY â€” requested values never substitute', async () => {
+    stripeMock.refunds.create.mockResolvedValueOnce({
+      id: 're_diff', status: 'succeeded', amount: 7000, currency: 'AUD',
+    })
+    const t = makeTerminalDb()
+    const r = await executeRefundOperation(t.db, dispatchClaim())
+    expect(r.status).toBe('INTEGRITY')
+    // Evidence recorded is the observed amount, not the requested 5000.
+    const outcome = t.attemptUpdates.find(u => u.data.attemptStatus === 'OUTCOME_RECEIVED')!
+    expect(outcome.data.processorOutcomeAmountMinorUnits).toBe(7000n)
+    expect(t.opUpdates[0].data.operationStatus).toBe('MANUAL')
+    expect(t.opUpdates[0].data.failureReason).toBe('FIN_OUTCOME_AMOUNT_MISMATCH')
   })
 })

@@ -14,10 +14,20 @@ const dsn = process.env.CRIT2_PG_DSN
 const suite = dsn ? describe : describe.skip
 
 function migrationSql() {
-  return readFileSync(
+  const stripBom = (t: string) => t.replace(/^\uFEFF/, '')
+  const original = stripBom(readFileSync(
     path.join(process.cwd(), 'prisma/migrations/20261226000000_crit2_core_financial_contract/migration.sql'),
     'utf8',
-  )
+  ))
+  const forward = stripBom(readFileSync(
+    path.join(process.cwd(), 'prisma/migrations/20261227000000_crit2_attempt_lease_and_evidence_columns/migration.sql'),
+    'utf8',
+  ))
+  // Both migrations are applied in directory-name order, mirroring the Prisma
+  // sequential deployment on a fresh database and exercising the forward
+  // migration path that delivers the lease/evidence columns to environments
+  // where the original migration is already recorded.
+  return `${original}\n${forward}`
 }
 
 suite('CRIT-2 migration and anchor historyStatus invariants', () => {
@@ -681,7 +691,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
 
   it('DISPATCHING â†’ UNKNOWN transition is atomic: both rows updated or neither', async () => {
     // Simulate Worker A crashing in DISPATCHING state.
-    // Worker B's claim transaction must update both the attempt AND the operation
+    // The claim transaction for worker B must update both the attempt AND the operation
     // atomically. This test proves both rows change state together.
     const s = Math.random().toString(36).slice(2, 8)
     const opId = await insertMinimalOperation(client, `da-${s}`)
@@ -924,9 +934,39 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     expect(second.rowCount).toBe(0)
     const op = await client.query(`SELECT "operationStatus" FROM "FinancialOperation" WHERE "id" = $1`, [opId])
     expect(op.rows[0].operationStatus).toBe('SUCCEEDED')
+
+  })
+  // â”€â”€â”€ Forward-migration deployment path â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+  it('lease and evidence columns are delivered by a separate forward migration, not by rewriting the original', async () => {
+    const dir = path.join(process.cwd(), 'prisma/migrations')
+    const forward = readFileSync(
+      path.join(dir, '20261227000000_crit2_attempt_lease_and_evidence_columns', 'migration.sql'),
+      'utf8',
+    )
+    const original = readFileSync(
+      path.join(dir, '20261226000000_crit2_core_financial_contract', 'migration.sql'),
+      'utf8',
+    )
+    for (const col of [
+      'claimedUntil', 'claimedByWorkerId',
+      'processorOutcomeStatus', 'processorOutcomeAmountMinorUnits',
+      'processorOutcomeCurrency', 'processorOutcomeFailureReason',
+    ]) {
+      expect(forward).toContain(`"${col}"`)
+    }
+    expect(original).not.toContain('"claimedByWorkerId"')
+    expect(original).not.toContain('"processorOutcomeStatus"')
+    expect(original).not.toContain('"processorOutcomeAmountMinorUnits"')
+    expect(original).not.toContain('"processorOutcomeCurrency"')
+    expect(original).not.toContain('"processorOutcomeFailureReason"')
+    expect(original).toContain('"processorOutcomeRef" text')
+    expect(original).toContain('CREATE TABLE "ExternalProcessorOutcome"')
   })
 
-  it('concurrent OUTCOME_RECEIVED recovery: row lock serializes the two terminal transactions', async () => {
+  // â”€â”€â”€ True-overlap concurrent recovery â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+  it('concurrent OUTCOME_RECEIVED recovery: second worker blocks on the row lock and resolves only after commit', async () => {
     const s = Math.random().toString(36).slice(2, 8)
     const opId = await insertMinimalOperation(client, `cc-${s}`)
 
@@ -934,35 +974,351 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     await c2.connect()
     try {
       await client.query('BEGIN')
-      await c2.query('BEGIN')
-
-      const r1 = await client.query(
+      // Worker B takes and HOLDS the operation row lock (overlapping transaction).
+      const lockB = await client.query(
         `SELECT "operationStatus" FROM "FinancialOperation" WHERE "id" = $1 FOR UPDATE`,
         [opId],
       )
-      expect(r1.rows[0].operationStatus).toBe('PENDING')
+      expect(lockB.rows[0].operationStatus).toBe('PENDING')
+
+      // Worker C attempts the same locking read while B still holds the lock.
+      let cResolved = false
+      const cLockPromise = c2.query(
+        `SELECT "operationStatus" FROM "FinancialOperation" WHERE "id" = $1 FOR UPDATE`,
+        [opId],
+      ).then((r: any) => { cResolved = true; return r.rows[0].operationStatus })
+
+      // Give C ample time to reach the blocked state; it must not resolve.
+      await new Promise(res => setTimeout(res, 400))
+      expect(cResolved).toBe(false)
+
+      // B completes terminal processing and commits, releasing the lock.
       await client.query(
-        `UPDATE "FinancialOperation" SET "operationStatus" = 'SUCCEEDED', "resolvedAt" = now(),
-         "reconciliationStatus" = 'AWAITING_VERTICAL_ACK' WHERE "id" = $1`,
+        `UPDATE "FinancialOperation"
+         SET "operationStatus" = 'SUCCEEDED', "resolvedAt" = now(),
+             "reconciliationStatus" = 'AWAITING_VERTICAL_ACK'
+         WHERE "id" = $1`,
         [opId],
       )
       await client.query('COMMIT')
 
-      const r2 = await c2.query(
-        `SELECT "operationStatus" FROM "FinancialOperation" WHERE "id" = $1 FOR UPDATE`,
-        [opId],
-      )
-      expect(r2.rows[0].operationStatus).toBe('SUCCEEDED')
+      // C unblocks now and observes the terminal status written by B.
+      const observed = await cLockPromise
+      expect(observed).toBe('SUCCEEDED')
+
+      // The terminal update issued by worker C is a guarded no-op on the terminal row.
       const noop = await c2.query(
-        `UPDATE "FinancialOperation" SET "operationStatus" = 'SUCCEEDED', "resolvedAt" = now(),
-         "reconciliationStatus" = 'AWAITING_VERTICAL_ACK'
+        `UPDATE "FinancialOperation"
+         SET "operationStatus" = 'SUCCEEDED', "resolvedAt" = now(),
+             "reconciliationStatus" = 'AWAITING_VERTICAL_ACK'
          WHERE "id" = $1 AND "operationStatus" IN ('PENDING','UNKNOWN','MANUAL')`,
         [opId],
       )
       expect(noop.rowCount).toBe(0)
-      await c2.query('COMMIT')
     } finally {
       await c2.end()
     }
+  })
+
+  // â”€â”€â”€ PostgreSQL-backed application-function recovery tests â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+  function pgAppDb(c: Client) {
+    const run = (sql: string, params: any[] = []) => c.query(sql, params).then((r: any) => r.rows)
+    const setClause = (data: any) => {
+      const keys = Object.keys(data)
+      return {
+        sql: keys.map((k, i) => `"${k}" = $${i + 1}`).join(', '),
+        params: keys.map(k => (k === 'payload' ? JSON.stringify(data[k]) : data[k])),
+      }
+    }
+    const whereClause = (where: any, offset = 0) => {
+      const parts: string[] = []
+      const params: any[] = []
+      for (const [k, v] of Object.entries(where)) {
+        if (v && typeof v === 'object' && Array.isArray((v as any).in)) {
+          params.push((v as any).in)
+          parts.push(`"${k}" = ANY($${offset + params.length})`)
+        } else {
+          params.push(v)
+          parts.push(`"${k}" = $${offset + params.length}`)
+        }
+      }
+      return { sql: parts.join(' AND '), params }
+    }
+
+    const db: any = {
+      async $transaction(fn: any) { return fn(db) },
+      async $queryRawUnsafe(sql: string, ...params: any[]) { return run(sql, params) },
+      financialOperation: {
+        async findUnique({ where }: any) {
+          const rows = await run(`SELECT * FROM "FinancialOperation" WHERE "id" = $1`, [where.id])
+          return rows[0] ?? null
+        },
+        async update({ where, data }: any) {
+          const s = setClause(data)
+          const rows = await run(
+            `UPDATE "FinancialOperation" SET ${s.sql} WHERE "id" = $${s.params.length + 1} RETURNING *`,
+            [...s.params, where.id],
+          )
+          return rows[0]
+        },
+      },
+      financialRefundAllocation: {
+        async updateMany({ where, data }: any) {
+          const s = setClause(data)
+          const w = whereClause(where, s.params.length)
+          const r = await c.query(
+            `UPDATE "FinancialRefundAllocation" SET ${s.sql} WHERE ${w.sql}`,
+            [...s.params, ...w.params],
+          )
+          return { count: r.rowCount ?? 0 }
+        },
+      },
+      paymentRefundReservation: {
+        async updateMany({ where, data }: any) {
+          const s = setClause(data)
+          const w = whereClause(where, s.params.length)
+          const r = await c.query(
+            `UPDATE "PaymentRefundReservation" SET ${s.sql} WHERE ${w.sql}`,
+            [...s.params, ...w.params],
+          )
+          return { count: r.rowCount ?? 0 }
+        },
+      },
+      operationAttempt: {
+        async updateMany({ where, data }: any) {
+          const s = setClause(data)
+          const w = whereClause(where, s.params.length)
+          const r = await c.query(
+            `UPDATE "OperationAttempt" SET ${s.sql} WHERE ${w.sql}`,
+            [...s.params, ...w.params],
+          )
+          return { count: r.rowCount ?? 0 }
+        },
+      },
+      processorReference: {
+        async findUnique({ where }: any) {
+          const k = where.processorScopeKey_processorObjectType_processorObjectId
+          const rows = await run(
+            `SELECT * FROM "ProcessorReference"
+             WHERE "processorScopeKey" = $1 AND "processorObjectType" = $2 AND "processorObjectId" = $3`,
+            [k.processorScopeKey, k.processorObjectType, k.processorObjectId],
+          )
+          return rows[0] ?? null
+        },
+        async create({ data }: any) {
+          const rows = await run(
+            `INSERT INTO "ProcessorReference"
+               ("id","operationId","attemptId","processorScopeKey","processorObjectType","processorObjectId",
+                "adoptionStatus","observedAt","adoptedAt","evidenceReference")
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+            [
+              `pr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              data.operationId, data.attemptId ?? null, data.processorScopeKey,
+              data.processorObjectType, data.processorObjectId, data.adoptionStatus,
+              data.observedAt ?? new Date(), data.adoptedAt ?? null, data.evidenceReference ?? null,
+            ],
+          )
+          return rows[0]
+        },
+        async update({ where, data }: any) {
+          const s = setClause(data)
+          const rows = await run(
+            `UPDATE "ProcessorReference" SET ${s.sql} WHERE "id" = $${s.params.length + 1} RETURNING *`,
+            [...s.params, where.id],
+          )
+          return rows[0]
+        },
+      },
+      externalProcessorOutcome: {
+        async upsert({ create }: any) {
+          const rows = await run(
+            `INSERT INTO "ExternalProcessorOutcome"
+               ("id","anchorId","processorScopeKey","processorObjectType","processorObjectId",
+                "amountMinorUnits","currency","reconciliationState")
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+             ON CONFLICT ("processorScopeKey","processorObjectType","processorObjectId")
+             DO UPDATE SET "amountMinorUnits" = EXCLUDED."amountMinorUnits", "currency" = EXCLUDED."currency"
+             RETURNING *`,
+            [
+              `obs-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              create.anchorId, create.processorScopeKey, create.processorObjectType,
+              create.processorObjectId, create.amountMinorUnits, create.currency, create.reconciliationState,
+            ],
+          )
+          return rows[0]
+        },
+      },
+      anchorUnresolvedExposure: {
+        async create({ data }: any) {
+          const rows = await run(
+            `INSERT INTO "AnchorUnresolvedExposure"
+               ("id","anchorId","amountMinorUnits","currency","currencyExponent",
+                "observedEvidenceReference","exposureStatus")
+             VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+            [
+              `exp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              data.anchorId, data.amountMinorUnits, data.currency, data.currencyExponent,
+              data.observedEvidenceReference, data.exposureStatus,
+            ],
+          )
+          return rows[0]
+        },
+      },
+      financialOutboxEvent: {
+        async create({ data }: any) {
+          const rows = await run(
+            `INSERT INTO "FinancialOutboxEvent"
+               ("id","eventId","schemaVersion","operationId","payload","deliveryStatus")
+             VALUES ($1,$2,$3,$4,$5::jsonb,'PENDING') RETURNING *`,
+            [
+              `evt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              data.eventId, data.schemaVersion, data.operationId,
+              JSON.stringify(data.payload),
+            ],
+          )
+          return rows[0]
+        },
+      },
+    }
+    return db
+  }
+
+  async function insertAnchorAndOperation(suffix: string) {
+    const s = Math.random().toString(36).slice(2, 8)
+    const anchorId = `anchor-fn-${s}`
+    await client.query(
+      `INSERT INTO "FinancialAnchor"
+         ("id","processorScopeKey","processor","platformAccount","environment","adapterId",
+          "adapterVersion","paymentReferenceType","paymentReferenceId","currency","currencyExponent",
+          "capturedMinorUnits","historyStatus")
+       VALUES ($1,'scope-fn-${s}','stripe','platform','LIVE','adapter','v',
+               'payment_intent',$2,'AUD',2,10000,'CONFIRMED')`,
+      [anchorId, `pi-fn-${s}`],
+    )
+    const opId = `op-fn-${suffix}-${s}`
+    await client.query(
+      `INSERT INTO "FinancialOperation"
+         ("id","sourceDomain","tenantBusinessId","originatingOperationType","originatingOperationId",
+          "callerScope","idempotencyKey","requestFingerprint","actorType","actorId","kind",
+          "amountMinorUnits","currency","currencyExponent","operationStatus","reconciliationStatus",
+          "policyVersion","mandatoryConsumerSetVersion","mandatoryConsumers","anchorId")
+       VALUES ($1,'driving_marketplace','biz-fn','booking_cancellation',$2,
+               'admin_route',$3,$4,'ADMIN','a1','refund',
+               5000,'AUD',2,'PENDING','OPEN','p1',1,'[]',$5)`,
+      [opId, `bk-fn-${s}`, `idem-fn-${s}`, `fp-fn-${s}`, anchorId],
+    )
+    return { opId, anchorId }
+  }
+
+  function pgRecoveryClaim(opId: string, evidence: any) {
+    return {
+      operationId: opId,
+      anchorPaymentReferenceId: 'pi_unused',
+      processorScopeKey: 'scope-fn',
+      principalMinorUnits: 5000n,
+      currency: 'AUD',
+      attemptId: 'att-fn-unused',
+      attemptNumber: 1,
+      processorIdempotencyKey: 'refund-unused',
+      workerId: 'worker-fn',
+      recoveryKind: 'outcome_received' as const,
+      processorEvidence: evidence,
+    }
+  }
+
+  it('PG application-function recovery: succeeded evidence persists SUCCEEDED, reference and outbox event', async () => {
+    const { resumeTerminalFromEvidence } = await import('../refund-worker')
+    const prep = await insertAnchorAndOperation('ok')
+    const result = await resumeTerminalFromEvidence(pgAppDb(client), pgRecoveryClaim(prep.opId, {
+      processorOutcomeRef: 're_pg_ok',
+      processorOutcomeStatus: 'succeeded',
+      processorOutcomeAmountMinorUnits: 5000n,
+      processorOutcomeCurrency: 'AUD',
+      processorOutcomeFailureReason: null,
+    }))
+    expect(result.status).toBe('OUTCOME_RECEIVED_RECOVERY_SUCCEEDED')
+    const op = await client.query(
+      `SELECT "operationStatus", "reconciliationStatus" FROM "FinancialOperation" WHERE "id" = $1`,
+      [prep.opId],
+    )
+    expect(op.rows[0].operationStatus).toBe('SUCCEEDED')
+    expect(op.rows[0].reconciliationStatus).toBe('AWAITING_VERTICAL_ACK')
+    const ref = await client.query(
+      `SELECT COUNT(*)::int AS n FROM "ProcessorReference"
+       WHERE "operationId" = $1 AND "processorObjectId" = 're_pg_ok'`,
+      [prep.opId],
+    )
+    expect(ref.rows[0].n).toBe(1)
+    const outbox = await client.query(
+      `SELECT COUNT(*)::int AS n FROM "FinancialOutboxEvent" WHERE "operationId" = $1`,
+      [prep.opId],
+    )
+    expect(outbox.rows[0].n).toBe(1)
+  })
+
+  it('PG application-function recovery: amount mismatch persists MANUAL with FIN_OUTCOME_AMOUNT_MISMATCH and an exposure', async () => {
+    const { resumeTerminalFromEvidence } = await import('../refund-worker')
+    const prep = await insertAnchorAndOperation('mm')
+    const result = await resumeTerminalFromEvidence(pgAppDb(client), pgRecoveryClaim(prep.opId, {
+      processorOutcomeRef: 're_pg_mm',
+      processorOutcomeStatus: 'succeeded',
+      processorOutcomeAmountMinorUnits: 4000n,
+      processorOutcomeCurrency: 'AUD',
+      processorOutcomeFailureReason: null,
+    }))
+    expect(result.status).toBe('OUTCOME_RECEIVED_RECOVERY_INTEGRITY')
+    const op = await client.query(
+      `SELECT "operationStatus", "failureReason", "reconciliationStatus" FROM "FinancialOperation" WHERE "id" = $1`,
+      [prep.opId],
+    )
+    expect(op.rows[0].operationStatus).toBe('MANUAL')
+    expect(op.rows[0].failureReason).toBe('FIN_OUTCOME_AMOUNT_MISMATCH')
+    expect(op.rows[0].reconciliationStatus).toBe('BLOCKED')
+    const exposures = await client.query(
+      `SELECT COUNT(*)::int AS n FROM "AnchorUnresolvedExposure" WHERE "anchorId" = $1`,
+      [prep.anchorId],
+    )
+    expect(exposures.rows[0].n).toBe(1)
+  })
+
+  it('PG application-function recovery: missing evidence persists MANUAL with MISSING_EVIDENCE, never success', async () => {
+    const { resumeTerminalFromEvidence } = await import('../refund-worker')
+    const prep = await insertAnchorAndOperation('miss')
+    const result = await resumeTerminalFromEvidence(pgAppDb(client), pgRecoveryClaim(prep.opId, undefined))
+    expect(result.status).toBe('OUTCOME_RECEIVED_RECOVERY_MANUAL')
+    const op = await client.query(
+      `SELECT "operationStatus", "failureReason" FROM "FinancialOperation" WHERE "id" = $1`,
+      [prep.opId],
+    )
+    expect(op.rows[0].operationStatus).toBe('MANUAL')
+    expect(op.rows[0].failureReason).toBe('OUTCOME_RECEIVED_RECOVERY_MISSING_EVIDENCE')
+  })
+
+  it('PG application-function recovery: repeated recovery after terminal returns ALREADY_TERMINAL and writes nothing further', async () => {
+    const { resumeTerminalFromEvidence } = await import('../refund-worker')
+    const prep = await insertAnchorAndOperation('rep')
+    const db = pgAppDb(client)
+    const claim = pgRecoveryClaim(prep.opId, {
+      processorOutcomeRef: 're_pg_rep',
+      processorOutcomeStatus: 'succeeded',
+      processorOutcomeAmountMinorUnits: 5000n,
+      processorOutcomeCurrency: 'AUD',
+      processorOutcomeFailureReason: null,
+    })
+    const first = await resumeTerminalFromEvidence(db, claim)
+    expect(first.status).toBe('OUTCOME_RECEIVED_RECOVERY_SUCCEEDED')
+    const second = await resumeTerminalFromEvidence(db, claim)
+    expect(second.status).toBe('OUTCOME_RECEIVED_RECOVERY_ALREADY_TERMINAL')
+    const outbox = await client.query(
+      `SELECT COUNT(*)::int AS n FROM "FinancialOutboxEvent" WHERE "operationId" = $1`,
+      [prep.opId],
+    )
+    expect(outbox.rows[0].n).toBe(1)
+    const refs = await client.query(
+      `SELECT COUNT(*)::int AS n FROM "ProcessorReference" WHERE "operationId" = $1`,
+      [prep.opId],
+    )
+    expect(refs.rows[0].n).toBe(1)
   })
 })

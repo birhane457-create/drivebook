@@ -385,19 +385,36 @@ export async function executeRefundOperation(db: any, claim: WorkerClaim): Promi
       { idempotencyKey: claim.processorIdempotencyKey },
     )
 
+    // Evidence contract: only observed processor values may be recorded.
+    // An incomplete processor response (missing id, status, amount or
+    // currency) must NOT be padded with requested values — that would
+    // fabricate apparently complete evidence. Reject and route UNKNOWN.
+    if (
+      !refund.id ||
+      !refund.status ||
+      refund.amount == null ||
+      !refund.currency
+    ) {
+      await markAttemptUnknown(db, claim.attemptId, 'PROCESSOR_RESPONSE_INCOMPLETE')
+      await db.financialOperation.update({
+        where: { id: claim.operationId },
+        data: { operationStatus: 'UNKNOWN' },
+      })
+      return { status: 'UNKNOWN' }
+    }
+
+    const refundAmountMinorUnits = BigInt(refund.amount)
+    const refundCurrency = refund.currency
+
     // Persist full processor evidence before terminal processing.
     // If the process crashes after this write but before terminal, the
     // recovery path reconstructs the outcome from these fields.
-    const refundAmountMinorUnits = refund.amount != null
-      ? BigInt(refund.amount)
-      : claim.principalMinorUnits  // Stripe always returns amount; this is a safety fallback
-
     await recordAttemptOutcome(db, claim.attemptId, {
       status: 'OUTCOME_RECEIVED',
       processorOutcomeRef: refund.id,
       processorOutcomeStatus: refund.status,
       processorOutcomeAmountMinorUnits: refundAmountMinorUnits,
-      processorOutcomeCurrency: refund.currency ?? claim.currency,
+      processorOutcomeCurrency: refundCurrency,
       processorOutcomeFailureReason: (refund as any).failure_reason ?? null,
     })
 
@@ -408,7 +425,7 @@ export async function executeRefundOperation(db: any, claim: WorkerClaim): Promi
         outcome: {
           kind: 'succeeded',
           confirmedAmountMinorUnits: refundAmountMinorUnits,
-          currency: refund.currency ?? claim.currency,
+          currency: refundCurrency,
           processorStatus: refund.status,
           processorRefs: [{ processorScopeKey: scopeKey, processorObjectType: 'refund', processorObjectId: refund.id, attemptId: claim.attemptId }],
         },
