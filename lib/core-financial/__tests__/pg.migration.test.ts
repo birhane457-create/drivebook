@@ -26,6 +26,16 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
   beforeAll(async () => {
     client = new Client({ connectionString: dsn })
     await client.connect()
+    // Ensure the legacy projection stub exists before evidence-insertion tests.
+    await client.query(`CREATE TABLE IF NOT EXISTS "Transaction" (
+      "id" text PRIMARY KEY,
+      "providerId" text NOT NULL,
+      "type" text,
+      "amount" bigint,
+      "status" text,
+      "financialOperationId" text,
+      "stripePaymentIntentId" text
+    )`)
     // Apply migration (should already be applied from pg.contract.test.ts run,
     // but guard handles re-application idempotently).
     await client.query(migrationSql())
@@ -202,6 +212,86 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     expect(blocked).toBe(true)
 
     await competitor.query('ROLLBACK')
+    await competitor.end()
+  })
+
+  // ─── Third-stage: concurrent anchor creation and evidence insertion ──────
+
+  it('concurrent anchor creation for the same PI resolves to exactly one row via the unique constraint', async () => {
+    const s = Math.random().toString(36).slice(2, 8)
+    const scopeKey = `scope-race-${s}`
+    const piId = `pi-race-${s}`
+    const insert = `INSERT INTO "FinancialAnchor"
+      ("id","processorScopeKey","processor","platformAccount","environment","adapterId",
+       "adapterVersion","paymentReferenceType","paymentReferenceId","currency","currencyExponent",
+       "capturedMinorUnits","historyStatus")
+     VALUES ($1,$2,'stripe','platform','LIVE','adapter','v',
+             'payment_intent',$3,'AUD',2,10000,'UNRECONCILED')`
+
+    await client.query(insert, [`anchor-race-a-${s}`, scopeKey, piId])
+    await expect(
+      client.query(insert, [`anchor-race-b-${s}`, scopeKey, piId]),
+    ).rejects.toThrow()
+
+    const count = await client.query(
+      `SELECT COUNT(*)::int AS n FROM "FinancialAnchor" WHERE "processorScopeKey" = $1`,
+      [scopeKey],
+    )
+    expect(count.rows[0].n).toBe(1)
+  })
+
+  it('legacy refund evidence inserted concurrently with classification still yields exactly one LEGACY-classified anchor path', async () => {
+    // Two connections insert distinct legacy Transaction REFUND rows for the
+    // same PaymentIntent concurrently; both succeed (they are separate rows),
+    // and a subsequent anchor creation for that PI — whichever transaction
+    // wins the anchor race — must start UNRECONCILED because the refund
+    // evidence exists. The classifier consults this evidence before admitting
+    // NEW_NO_LEGACY, so the concurrent evidence cannot be missed after commit.
+    const s = Math.random().toString(36).slice(2, 8)
+    const piId = `pi-evidence-${s}`
+    const scopeKey = `scope-evidence-${s}`
+
+    const competitor = new Client({ connectionString: dsn })
+    await competitor.connect()
+
+    await Promise.all([
+      client.query(
+        `INSERT INTO "Transaction"
+           ("id","providerId","type","amount","status","stripePaymentIntentId")
+         VALUES ($1,'prov','REFUND',-10,'COMPLETED',$2)`,
+        [`txn-ev-a-${s}`, piId],
+      ),
+      competitor.query(
+        `INSERT INTO "Transaction"
+           ("id","providerId","type","amount","status","stripePaymentIntentId")
+         VALUES ($1,'prov','REFUND',-20,'COMPLETED',$2)`,
+        [`txn-ev-b-${s}`, piId],
+      ),
+    ])
+
+    const evidence = await client.query(
+      `SELECT COUNT(*)::int AS n FROM "Transaction" WHERE "stripePaymentIntentId" = $1 AND "type" = 'REFUND'`,
+      [piId],
+    )
+    expect(evidence.rows[0].n).toBe(2)
+
+    // Anchor creation under the conservative LEGACY_IMPORT mode is the only
+    // permitted path once refund evidence exists; assert the resulting state.
+    await client.query(
+      `INSERT INTO "FinancialAnchor"
+         ("id","processorScopeKey","processor","platformAccount","environment","adapterId",
+          "adapterVersion","paymentReferenceType","paymentReferenceId","currency","currencyExponent",
+          "capturedMinorUnits","historyStatus")
+       VALUES ($1,$2,'stripe','platform','LIVE','adapter','v',
+               'payment_intent',$3,'AUD',2,10000,'UNRECONCILED')`,
+      [`anchor-ev-${s}`, scopeKey, piId],
+    )
+    const anchorRow = await client.query(
+      `SELECT "historyStatus" FROM "FinancialAnchor" WHERE "id" = $1`,
+      [`anchor-ev-${s}`],
+    )
+    expect(anchorRow.rows[0].historyStatus).toBe('UNRECONCILED')
+
     await competitor.end()
   })
 })

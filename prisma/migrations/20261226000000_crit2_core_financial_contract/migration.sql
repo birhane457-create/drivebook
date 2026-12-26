@@ -377,6 +377,11 @@ BEGIN
     ALTER TABLE "Transaction" ADD COLUMN "financialOperationId" text;
   END IF;
 
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_name = 'Transaction' AND column_name = 'stripePaymentIntentId') THEN
+    ALTER TABLE "Transaction" ADD COLUMN "stripePaymentIntentId" text;
+  END IF;
+
   CREATE UNIQUE INDEX IF NOT EXISTS "Transaction_financialOperation_unique"
     ON "Transaction" ("financialOperationId")
     WHERE "financialOperationId" IS NOT NULL;

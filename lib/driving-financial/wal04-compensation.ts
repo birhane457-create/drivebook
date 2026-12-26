@@ -195,7 +195,19 @@ export async function consumeDrivingWal04OutcomeEvent(
   db: any,
   event: Parameters<typeof processDrivingWal04Compensation>[1],
 ): Promise<{ acknowledged: boolean; result: Wal04Result }> {
-  const result = await processDrivingWal04Compensation(db, event)
+  let result: Wal04Result
+  try {
+    result = await processDrivingWal04Compensation(db, event)
+  } catch {
+    // Intermediate transaction failure: no debit is durably posted, the
+    // compensation reservation remains ACTIVE, and no acknowledgement is
+    // issued. The outbox redelivers; the idempotency key ensures the retry
+    // either finds an existing debit (replay) or posts exactly one.
+    return {
+      acknowledged: false,
+      result: { outcome: 'manual_required', reason: 'compensation posting transaction failed; awaiting outbox redelivery' },
+    }
+  }
 
   if (result.outcome === 'debit_posted' || result.outcome === 'replay' || result.outcome === 'no_wallet_obligation') {
     await recordOutcomeAcknowledgement(db, {

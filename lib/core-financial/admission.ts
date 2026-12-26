@@ -201,24 +201,42 @@ export async function admitFinancialOperation(db: any, input: AdmissionInput): P
         const initialHistoryStatus =
           admissionMode === 'NEW_NO_LEGACY' ? 'CONFIRMED' : 'UNRECONCILED'
 
-        anchor = await tx.financialAnchor.create({
-          data: {
-            processorScopeKey: a.processorScopeKey,
-            processor: a.processor,
-            platformAccount: a.platformAccount,
-            connectedAccount: a.connectedAccount ?? null,
-            environment: a.environment,
-            adapterId: a.adapterId,
-            adapterVersion: a.adapterVersion,
-            paymentReferenceType: a.paymentReferenceType,
-            paymentReferenceId: a.paymentReferenceId,
-            currency: a.currency,
-            currencyExponent: a.currencyExponent,
-            currencyExponentSource: a.currencyExponentSource ?? null,
-            currencyRuleVersion: a.currencyRuleVersion ?? null,
-            historyStatus: initialHistoryStatus,
-          },
-        })
+        try {
+          anchor = await tx.financialAnchor.create({
+            data: {
+              processorScopeKey: a.processorScopeKey,
+              processor: a.processor,
+              platformAccount: a.platformAccount,
+              connectedAccount: a.connectedAccount ?? null,
+              environment: a.environment,
+              adapterId: a.adapterId,
+              adapterVersion: a.adapterVersion,
+              paymentReferenceType: a.paymentReferenceType,
+              paymentReferenceId: a.paymentReferenceId,
+              currency: a.currency,
+              currencyExponent: a.currencyExponent,
+              currencyExponentSource: a.currencyExponentSource ?? null,
+              currencyRuleVersion: a.currencyRuleVersion ?? null,
+              historyStatus: initialHistoryStatus,
+            },
+          })
+        } catch (createErr: any) {
+          // Concurrency safety: a competing admission may have inserted this
+          // anchor between our findUnique and create. Re-read the row; the
+          // row lock acquired immediately below serializes both admissions
+          // against the surviving anchor's historyStatus gate.
+          const raced = await tx.financialAnchor.findUnique({
+            where: {
+              processorScopeKey_paymentReferenceType_paymentReferenceId: {
+                processorScopeKey: a.processorScopeKey,
+                paymentReferenceType: a.paymentReferenceType,
+                paymentReferenceId: a.paymentReferenceId,
+              },
+            },
+          })
+          if (!raced) throw createErr
+          anchor = raced
+        }
       }
       anchorId = anchor.id
       await tx.$queryRawUnsafe('SELECT "id" FROM "FinancialAnchor" WHERE "id" = $1 FOR UPDATE', anchor.id)

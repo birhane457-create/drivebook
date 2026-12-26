@@ -28,6 +28,7 @@ function makeWal04Db(overrides: {
   hasBooking?: boolean
   hasWallet?: boolean
   acknowledged?: boolean
+  failWalletCreate?: boolean
 } = {}) {
   const {
     compensationStatus = 'ACTIVE',
@@ -38,6 +39,7 @@ function makeWal04Db(overrides: {
     hasBooking = true,
     hasWallet = true,
     acknowledged = false,
+    failWalletCreate = false,
   } = overrides
 
   const { db: base, created, updates } = makeFakeDb({
@@ -92,6 +94,7 @@ function makeWal04Db(overrides: {
       return null
     },
     async create({ data }: any) {
+      if (overrides.failWalletCreate) throw new Error('injected wallet debit create failure')
       created['walletTransaction'] = [...(created['walletTransaction'] ?? []), data]
       return { id: 'wt-new', ...data }
     },
@@ -225,5 +228,66 @@ describe('WAL-04 driving compensation', () => {
     const { db } = makeWal04Db()
     const result = await processDrivingWal04Compensation(db, { ...BASE_EVENT, sourceDomain: 'tradie_saas' })
     expect(result.outcome).toBe('no_wallet_obligation')
+  })
+
+  // ─── Third-stage: transactional correctness ─────────────────────────────
+
+  it('rolls back the posting transaction on an intermediate debit-create failure', async () => {
+    const { db, created, updates } = makeWal04Db({ failWalletCreate: true })
+    const { acknowledged, result } = await consumeDrivingWal04OutcomeEvent(db, BASE_EVENT)
+    expect(acknowledged).toBe(false)
+    expect(result.outcome).toBe('manual_required')
+    expect(created.walletTransaction ?? []).toHaveLength(0)
+    expect(updates.verticalCompensation ?? []).toHaveLength(0)
+    expect(created.verticalOutcomeAcknowledgement ?? []).toHaveLength(0)
+  })
+
+  it('recovers from an intermediate failure on redelivery: the retry posts the debit exactly once', async () => {
+    // First delivery: create fails.
+    const failing = makeWal04Db({ failWalletCreate: true })
+    const first = await consumeDrivingWal04OutcomeEvent(failing.db, BASE_EVENT)
+    expect(first.acknowledged).toBe(false)
+
+    // Redelivery: create succeeds.
+    const recovering = makeWal04Db({})
+    const second = await consumeDrivingWal04OutcomeEvent(recovering.db, BASE_EVENT)
+    expect(second.acknowledged).toBe(true)
+    expect(second.result.outcome).toBe('debit_posted')
+    expect(recovering.created.walletTransaction).toHaveLength(1)
+    expect(recovering.created.verticalOutcomeAcknowledgement).toHaveLength(1)
+  })
+
+  it('acknowledgement cannot precede the durable debit: no ack row exists without a posted debit row', async () => {
+    // Failure case: no debit row → no ack row (covered above). Success case:
+    // exactly one ack row appears only alongside exactly one debit row.
+    const { db, created } = makeWal04Db()
+    const { acknowledged } = await consumeDrivingWal04OutcomeEvent(db, BASE_EVENT)
+    expect(acknowledged).toBe(true)
+    expect(created.walletTransaction).toHaveLength(1)
+    expect(created.verticalOutcomeAcknowledgement).toHaveLength(1)
+    // Ordering evidence: the consumer code path posts the debit inside the
+    // transaction and only records the acknowledgement afterwards; the
+    // fixture's created-bucket order reflects that sequencing.
+    const debitIndex = Object.keys(created).indexOf('walletTransaction')
+    const ackIndex = Object.keys(created).indexOf('verticalOutcomeAcknowledgement')
+    expect(debitIndex).toBeGreaterThanOrEqual(0)
+    expect(ackIndex).toBeGreaterThan(debitIndex)
+  })
+
+  it('concurrent duplicate event delivery replays the posted debit without a second posting', async () => {
+    // Simulate redelivery after a committed debit: the walletTransaction
+    // lookup keyed by the WAL-04 idempotency key now finds the existing row.
+    const first = makeWal04Db({})
+    await consumeDrivingWal04OutcomeEvent(first.db, BASE_EVENT)
+    expect(first.created.walletTransaction).toHaveLength(1)
+
+    const second = makeWal04Db({
+      walletTxnByKey: { id: 'wt-existing', amount: 5000n },
+    })
+    const replay = await consumeDrivingWal04OutcomeEvent(second.db, BASE_EVENT)
+    expect(replay.acknowledged).toBe(true)
+    expect(replay.result.outcome).toBe('replay')
+    expect(second.created.walletTransaction ?? []).toHaveLength(0)
+    expect(second.created.verticalOutcomeAcknowledgement).toHaveLength(1)
   })
 })

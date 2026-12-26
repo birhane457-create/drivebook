@@ -23,16 +23,37 @@ Under `CRIT2_CORE_REFUNDS_ENABLED=false` (the current default), **one `stripe.re
 
 ### G4 repository assertion design
 
-The assertion is a code-analysis check to run at cutover, before flag activation:
+The assertion is implemented as an executable script committed to the branch:
 
 ```
-Scan: every .ts file in app/ and lib/ (excluding __tests__, .backup, .before-*)
-Search: stripe.refunds.create
-Expect: zero matches outside lib/core-financial/refund-worker.ts
-       and outside any file explicitly listed as an authorized fallback pending removal
+node scripts/verify-g4-issuer-cutover.mjs <repo-root>
 ```
 
-This assertion currently fails (1 match in the admin refund route legacy fallback). It passes only after the legacy fallback is removed as part of the authorized cutover, which requires separate authorization.
+It scans every `.ts` file under `app/` and `lib/`, excluding tests, backups, and pre-refactor snapshots, for direct `stripe.refunds.create` invocations. The authorized executor set currently contains:
+
+- `lib/core-financial/refund-worker.ts` — the sole permitted processor executor.
+- `lib/services/stripe.ts` — a generic `createRefund` SDK wrapper holding no issuer logic of its own; no route invokes it (its only textual callers are an unrelated task-creation helper). Listed as an authorized SDK surface, not an issuer path; removing it is hygiene, not cutover.
+
+### G4 assertion execution result (third stage)
+
+Executed at `c67e9d08d` plus the third-stage working tree:
+
+```
+G4 ASSERTION: FAIL — reachable legacy Stripe refund issuers remain:
+  app/api/admin/transactions/[transactionId]/refund/route.ts:354
+  app/api/public/bookings/[id]/cancel/route.ts:237
+  app/api/stripe/webhook/route.ts:426
+  app/api/stripe/webhook/route.ts:434
+  app/api/stripe/webhook/route.ts:437
+  app/api/stripe/webhook/route.ts:467
+  app/api/stripe/webhook/route.ts:1588
+  app/api/stripe/webhook/route.ts:1615
+  lib/services/booking-service.ts:1167
+  lib/services/booking-service.ts:1289
+  lib/services/booking-service.ts:1646
+```
+
+The assertion FAILS as expected. The earlier single-site grep understated the residual surface: the full line-level scan reveals every retained legacy call and its adjacent idempotency-key block across all six issuer files. These are flag-off legacy fallback paths coexisting with the core admission branches; none executes when `CRIT2_CORE_REFUNDS_ENABLED=true` routes the issuer into the core path. Removal of every listed site is the authorized cutover activity, after which this assertion must PASS. No fallback has been removed or bypassed in this stage.
 
 ---
 
