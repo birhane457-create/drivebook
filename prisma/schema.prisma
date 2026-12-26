@@ -2054,9 +2054,17 @@ model OperationAttempt {
   finishedAt              DateTime?
   errorClass              String?
   processorOutcomeRef     String?
-  /// Worker lease expiry. A PREPARED attempt with claimedUntil < now() is
-  /// eligible for recovery by another worker. Set at claim time; not refreshed
-  /// during dispatch (the DISPATCHING status transition is the execution fence).
+  /// Actual processor refund status persisted at OUTCOME_RECEIVED time.
+  /// Used by recovery workers to reconstruct the terminal outcome without
+  /// substituting requested values for observed values.
+  processorOutcomeStatus           String?
+  /// Actual refund amount in minor units as reported by the processor.
+  processorOutcomeAmountMinorUnits BigInt?
+  /// Actual refund currency as reported by the processor.
+  processorOutcomeCurrency         String?
+  /// Processor failure reason when status is 'failed'.
+  processorOutcomeFailureReason    String?
+  /// Worker lease expiry.
   claimedUntil            DateTime?
   /// Identity of the worker that holds the lease on this attempt.
   claimedByWorkerId       String?

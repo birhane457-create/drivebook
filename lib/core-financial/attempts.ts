@@ -78,13 +78,28 @@ export async function markAttemptUnknown(db: any, attemptId: string, errorClass:
 export async function recordAttemptOutcome(
   db: any,
   attemptId: string,
-  outcome: { status: 'OUTCOME_RECEIVED'; processorOutcomeRef?: string | null; errorClass?: null },
+  outcome: {
+    status: 'OUTCOME_RECEIVED'
+    processorOutcomeRef: string
+    /** Actual processor refund status ('succeeded', 'failed', 'canceled', 'pending', etc.). */
+    processorOutcomeStatus: string
+    /** Actual refund amount in minor units as returned by the processor. */
+    processorOutcomeAmountMinorUnits: bigint
+    /** Actual refund currency as returned by the processor. */
+    processorOutcomeCurrency: string
+    /** Processor failure reason when status is 'failed'; null otherwise. */
+    processorOutcomeFailureReason?: string | null
+  },
 ): Promise<void> {
   await db.operationAttempt.update({
     where: { id: attemptId },
     data: {
       attemptStatus: outcome.status,
-      processorOutcomeRef: outcome.processorOutcomeRef ?? null,
+      processorOutcomeRef: outcome.processorOutcomeRef,
+      processorOutcomeStatus: outcome.processorOutcomeStatus,
+      processorOutcomeAmountMinorUnits: outcome.processorOutcomeAmountMinorUnits,
+      processorOutcomeCurrency: outcome.processorOutcomeCurrency,
+      processorOutcomeFailureReason: outcome.processorOutcomeFailureReason ?? null,
       finishedAt: new Date(),
     },
   })

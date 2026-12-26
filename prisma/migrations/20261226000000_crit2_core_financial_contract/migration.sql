@@ -401,4 +401,28 @@ BEGIN
     ALTER TABLE "OperationAttempt" ADD COLUMN "claimedByWorkerId" text;
   END IF;
 
+  -- ── Processor outcome evidence columns on OperationAttempt ──────────────
+  -- Additive: persists the actual processor response at OUTCOME_RECEIVED time
+  -- so that recovery workers can reconstruct the terminal outcome from durable
+  -- evidence rather than substituting requested values for observed ones.
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_name = 'OperationAttempt' AND column_name = 'processorOutcomeStatus') THEN
+    ALTER TABLE "OperationAttempt" ADD COLUMN "processorOutcomeStatus" text;
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_name = 'OperationAttempt' AND column_name = 'processorOutcomeAmountMinorUnits') THEN
+    ALTER TABLE "OperationAttempt" ADD COLUMN "processorOutcomeAmountMinorUnits" bigint;
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_name = 'OperationAttempt' AND column_name = 'processorOutcomeCurrency') THEN
+    ALTER TABLE "OperationAttempt" ADD COLUMN "processorOutcomeCurrency" text;
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_name = 'OperationAttempt' AND column_name = 'processorOutcomeFailureReason') THEN
+    ALTER TABLE "OperationAttempt" ADD COLUMN "processorOutcomeFailureReason" text;
+  END IF;
+
 END $$;

@@ -838,4 +838,131 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
       ),
     ).rejects.toThrow()
   })
+
+  // --- Processor outcome evidence persistence (PG) ---
+
+  it('evidence columns exist on OperationAttempt after migration', async () => {
+    for (const col of [
+      'processorOutcomeStatus',
+      'processorOutcomeAmountMinorUnits',
+      'processorOutcomeCurrency',
+      'processorOutcomeFailureReason',
+    ]) {
+      const r = await client.query(
+        `SELECT column_name FROM information_schema.columns
+         WHERE table_name = 'OperationAttempt' AND column_name = $1`,
+        [col],
+      )
+      expect(r.rows).toHaveLength(1)
+    }
+  })
+
+  it('claim-path evidence query returns persisted evidence fields for an OUTCOME_RECEIVED attempt', async () => {
+    const s = Math.random().toString(36).slice(2, 8)
+    const opId = await insertMinimalOperation(client, `ev-${s}`)
+    const attId = `att-ev-${s}`
+    await client.query(
+      `INSERT INTO "OperationAttempt"
+         ("id","operationId","attemptNumber","processorIdempotencyKey","attemptStatus",
+          "processorOutcomeRef","processorOutcomeStatus",
+          "processorOutcomeAmountMinorUnits","processorOutcomeCurrency","processorOutcomeFailureReason")
+       VALUES ($1,$2,1,$3,'OUTCOME_RECEIVED','re_777','succeeded',5000,'AUD',NULL)`,
+      [attId, opId, `refund-${opId}-a1`],
+    )
+    const r = await client.query(
+      `SELECT "processorOutcomeRef", "processorOutcomeStatus",
+              "processorOutcomeAmountMinorUnits", "processorOutcomeCurrency",
+              "processorOutcomeFailureReason"
+       FROM "OperationAttempt"
+       WHERE "operationId" = $1 AND "attemptStatus" = 'OUTCOME_RECEIVED'
+       ORDER BY "attemptNumber" DESC LIMIT 1`,
+      [opId],
+    )
+    expect(r.rows).toHaveLength(1)
+    expect(r.rows[0].processorOutcomeRef).toBe('re_777')
+    expect(r.rows[0].processorOutcomeStatus).toBe('succeeded')
+    expect(BigInt(r.rows[0].processorOutcomeAmountMinorUnits)).toBe(5000n)
+    expect(r.rows[0].processorOutcomeCurrency).toBe('AUD')
+    expect(r.rows[0].processorOutcomeFailureReason).toBeNull()
+  })
+
+  it('partially populated evidence row yields null fields (recovery must route to MANUAL, not success)', async () => {
+    const s = Math.random().toString(36).slice(2, 8)
+    const opId = await insertMinimalOperation(client, `pe-${s}`)
+    const attId = `att-pe-${s}`
+    await client.query(
+      `INSERT INTO "OperationAttempt"
+         ("id","operationId","attemptNumber","processorIdempotencyKey","attemptStatus","processorOutcomeRef")
+       VALUES ($1,$2,1,$3,'OUTCOME_RECEIVED',$4)`,
+      [attId, opId, `refund-${opId}-a1`, `re_partial_${s}`],
+    )
+    const r = await client.query(
+      `SELECT "processorOutcomeStatus", "processorOutcomeAmountMinorUnits", "processorOutcomeCurrency"
+       FROM "OperationAttempt" WHERE "id" = $1`,
+      [attId],
+    )
+    expect(r.rows[0].processorOutcomeStatus).toBeNull()
+    expect(r.rows[0].processorOutcomeAmountMinorUnits).toBeNull()
+    expect(r.rows[0].processorOutcomeCurrency).toBeNull()
+  })
+
+  it('terminal success UPDATE cannot be applied twice: status predicate matches zero rows after SUCCEEDED', async () => {
+    const s = Math.random().toString(36).slice(2, 8)
+    const opId = await insertMinimalOperation(client, `tt-${s}`)
+    await client.query(
+      `UPDATE "FinancialOperation"
+       SET "operationStatus" = 'SUCCEEDED', "resolvedAt" = now(), "reconciliationStatus" = 'AWAITING_VERTICAL_ACK'
+       WHERE "id" = $1 AND "operationStatus" IN ('PENDING','UNKNOWN','MANUAL')`,
+      [opId],
+    )
+    const second = await client.query(
+      `UPDATE "FinancialOperation"
+       SET "operationStatus" = 'SUCCEEDED', "resolvedAt" = now(), "reconciliationStatus" = 'AWAITING_VERTICAL_ACK'
+       WHERE "id" = $1 AND "operationStatus" IN ('PENDING','UNKNOWN','MANUAL')`,
+      [opId],
+    )
+    expect(second.rowCount).toBe(0)
+    const op = await client.query(`SELECT "operationStatus" FROM "FinancialOperation" WHERE "id" = $1`, [opId])
+    expect(op.rows[0].operationStatus).toBe('SUCCEEDED')
+  })
+
+  it('concurrent OUTCOME_RECEIVED recovery: row lock serializes the two terminal transactions', async () => {
+    const s = Math.random().toString(36).slice(2, 8)
+    const opId = await insertMinimalOperation(client, `cc-${s}`)
+
+    const c2 = new Client({ connectionString: dsn })
+    await c2.connect()
+    try {
+      await client.query('BEGIN')
+      await c2.query('BEGIN')
+
+      const r1 = await client.query(
+        `SELECT "operationStatus" FROM "FinancialOperation" WHERE "id" = $1 FOR UPDATE`,
+        [opId],
+      )
+      expect(r1.rows[0].operationStatus).toBe('PENDING')
+      await client.query(
+        `UPDATE "FinancialOperation" SET "operationStatus" = 'SUCCEEDED', "resolvedAt" = now(),
+         "reconciliationStatus" = 'AWAITING_VERTICAL_ACK' WHERE "id" = $1`,
+        [opId],
+      )
+      await client.query('COMMIT')
+
+      const r2 = await c2.query(
+        `SELECT "operationStatus" FROM "FinancialOperation" WHERE "id" = $1 FOR UPDATE`,
+        [opId],
+      )
+      expect(r2.rows[0].operationStatus).toBe('SUCCEEDED')
+      const noop = await c2.query(
+        `UPDATE "FinancialOperation" SET "operationStatus" = 'SUCCEEDED', "resolvedAt" = now(),
+         "reconciliationStatus" = 'AWAITING_VERTICAL_ACK'
+         WHERE "id" = $1 AND "operationStatus" IN ('PENDING','UNKNOWN','MANUAL')`,
+        [opId],
+      )
+      expect(noop.rowCount).toBe(0)
+      await c2.query('COMMIT')
+    } finally {
+      await c2.end()
+    }
+  })
 })

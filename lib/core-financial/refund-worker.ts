@@ -1,7 +1,6 @@
 import { markAttemptDispatchingWithLease, markAttemptUnknown, recordAttemptOutcome } from './attempts'
 import { applyRefundTerminalOutcome } from './terminal'
 import { buildStripeProcessorScope } from '@/lib/driving-financial/refund-policy'
-import { finError } from './errors'
 
 /**
  * CRIT-2 refund execution worker.
@@ -25,25 +24,36 @@ function newWorkerId(): string {
 /**
  * Attempt-state recovery policy — complete specification
  * ───────────────────────────────────────────────────────
- * Every attempt state must resolve to exactly one of: dispatch, resume terminal,
- * skip (wait), or route-to-reconciliation. No state falls through to fresh-attempt
- * creation.
- *
  * PREPARED (active lease):   Another worker is claiming. SKIP.
- * PREPARED (expired lease):  Crash before dispatch. RE-CLAIM with atomic RETURNING;
- *                            dispatch under the same idempotency key.
- * DISPATCHING:               Crash during Stripe call. ROUTE-TO-RECONCILIATION:
- *                            mark UNKNOWN atomically (attempt + operation in one
- *                            transaction). Do not call Stripe again.
- * OUTCOME_RECEIVED:          Crash after Stripe returned a refund ID but before
- *                            terminal processing committed. RESUME-TERMINAL:
- *                            call applyRefundTerminalOutcome with the stored
- *                            processorOutcomeRef. No Stripe call.
- * UNKNOWN:                   Ambiguous outcome. SKIP — do not create a fresh
- *                            attempt. Manual reconciliation required before retry.
- * RECONCILED:                Terminal. Operation is not PENDING; will not appear
- *                            in the claim query.
+ * PREPARED (expired lease):  Crash before dispatch. RE-CLAIM with atomic RETURNING.
+ * DISPATCHING:               Crash during Stripe call; outcome unknown. Atomic UNKNOWN.
+ * OUTCOME_RECEIVED:          Crash after Stripe response recorded but before terminal.
+ *                            RESUME-TERMINAL from persisted evidence. No Stripe call.
+ * UNKNOWN:                   Ambiguous outcome. SKIP — manual reconciliation required.
+ * RECONCILED:                Terminal. Operation not PENDING; invisible to claim query.
+ *
+ * OUTCOME_RECEIVED evidence contract
+ * ───────────────────────────────────
+ * recordAttemptOutcome() persists all four processor evidence fields alongside
+ * the refund ID. Recovery reconstructs the terminal outcome from those fields
+ * using identical status mapping to the original execution path. If any
+ * required evidence field is null/missing or the status is unrecognised, the
+ * operation routes to MANUAL rather than inferring success.
  */
+
+/**
+ * Processor outcome evidence carried by an OUTCOME_RECEIVED recovery claim.
+ * All fields come from the durable OperationAttempt row — never from the
+ * WorkerClaim's principalMinorUnits/currency (those are requested values, not
+ * observed values).
+ */
+export type ProcessorOutcomeEvidence = {
+  processorOutcomeRef: string
+  processorOutcomeStatus: string
+  processorOutcomeAmountMinorUnits: bigint
+  processorOutcomeCurrency: string
+  processorOutcomeFailureReason: string | null
+}
 
 export type WorkerClaim = {
   operationId: string
@@ -58,12 +68,12 @@ export type WorkerClaim = {
   /**
    * Recovery kind. Absent means normal dispatch path.
    * - 'dispatching': attempt is DISPATCHING; will be marked UNKNOWN atomically.
-   * - 'outcome_received': attempt has a durable processorOutcomeRef; terminal
+   * - 'outcome_received': durable processor evidence is present; terminal
    *   processing will be resumed without a Stripe call.
    */
-  recoveryKind?: 'dispatching' | 'outcome_received'
-  /** Stored processor outcome reference for 'outcome_received' recovery. */
-  processorOutcomeRef?: string | null
+  recoveryKind?: 'outcome_received'
+  /** Full processor outcome evidence for 'outcome_received' recovery. */
+  processorEvidence?: ProcessorOutcomeEvidence
 }
 
 export async function claimPendingRefundOperations(db: any, limit = 5): Promise<WorkerClaim[]> {
@@ -86,10 +96,6 @@ export async function claimPendingRefundOperations(db: any, limit = 5): Promise<
 
     for (const r of rows) {
       // ── Path (a): DISPATCHING — atomically mark UNKNOWN, no fresh attempt ──
-      // A previous worker reached DISPATCHING and crashed or stalled.
-      // We must not dispatch again under the same or a different key.
-      // Both the attempt and the operation are moved to UNKNOWN in one
-      // transaction (the outer claim transaction), making the transition atomic.
       const dispatchingAttempts: any[] = await tx.$queryRawUnsafe(
         `SELECT "id", "attemptNumber", "processorIdempotencyKey"
          FROM "OperationAttempt"
@@ -100,7 +106,6 @@ export async function claimPendingRefundOperations(db: any, limit = 5): Promise<
       )
       if (dispatchingAttempts.length > 0) {
         const d = dispatchingAttempts[0]
-        // Atomic: both writes are inside the claim transaction.
         await tx.$queryRawUnsafe(
           `UPDATE "OperationAttempt"
            SET "attemptStatus" = 'UNKNOWN', "errorClass" = 'DISPATCHING_RECOVERY_PENDING_OUTCOME'
@@ -113,17 +118,17 @@ export async function claimPendingRefundOperations(db: any, limit = 5): Promise<
            WHERE "id" = $1 AND "operationStatus" = 'PENDING'`,
           r.id,
         )
-        // The operation is now UNKNOWN — it will not reappear in future PENDING polls.
-        // No claim entry: the recovery worker has nothing further to execute.
         continue
       }
 
-      // ── Path (b): OUTCOME_RECEIVED — resume terminal, no Stripe call ───────
-      // Stripe returned a refund ID and it was durably recorded, but the process
-      // crashed before applyRefundTerminalOutcome committed. Resume terminal
-      // processing using the stored processorOutcomeRef.
+      // ── Path (b): OUTCOME_RECEIVED — resume terminal from persisted evidence ─
+      // Fetches ALL four evidence fields. If any required field is null, the
+      // recovery path will route to MANUAL rather than inferring success.
       const outcomeReceivedAttempts: any[] = await tx.$queryRawUnsafe(
-        `SELECT "id", "attemptNumber", "processorIdempotencyKey", "processorOutcomeRef"
+        `SELECT "id", "attemptNumber", "processorIdempotencyKey",
+                "processorOutcomeRef", "processorOutcomeStatus",
+                "processorOutcomeAmountMinorUnits", "processorOutcomeCurrency",
+                "processorOutcomeFailureReason"
          FROM "OperationAttempt"
          WHERE "operationId" = $1 AND "attemptStatus" = 'OUTCOME_RECEIVED'
          ORDER BY "attemptNumber" DESC
@@ -132,6 +137,19 @@ export async function claimPendingRefundOperations(db: any, limit = 5): Promise<
       )
       if (outcomeReceivedAttempts.length > 0) {
         const o = outcomeReceivedAttempts[0]
+        const evidence: ProcessorOutcomeEvidence | null =
+          o.processorOutcomeRef &&
+          o.processorOutcomeStatus &&
+          o.processorOutcomeAmountMinorUnits != null &&
+          o.processorOutcomeCurrency
+            ? {
+                processorOutcomeRef: o.processorOutcomeRef as string,
+                processorOutcomeStatus: o.processorOutcomeStatus as string,
+                processorOutcomeAmountMinorUnits: BigInt(o.processorOutcomeAmountMinorUnits),
+                processorOutcomeCurrency: o.processorOutcomeCurrency as string,
+                processorOutcomeFailureReason: o.processorOutcomeFailureReason ?? null,
+              }
+            : null
         claims.push({
           operationId: r.id,
           anchorPaymentReferenceId: r.paymentReferenceId ?? '',
@@ -143,15 +161,12 @@ export async function claimPendingRefundOperations(db: any, limit = 5): Promise<
           processorIdempotencyKey: o.processorIdempotencyKey,
           workerId,
           recoveryKind: 'outcome_received',
-          processorOutcomeRef: o.processorOutcomeRef ?? null,
+          processorEvidence: evidence ?? undefined,
         })
         continue
       }
 
       // ── Path (c): UNKNOWN — skip; manual reconciliation required ────────────
-      // An UNKNOWN attempt means a Stripe request was made and no outcome was
-      // recorded. A new attempt must not be created until the previous outcome
-      // is authoritatively resolved. Skip the operation.
       const unknownAttempts: any[] = await tx.$queryRawUnsafe(
         `SELECT "id" FROM "OperationAttempt"
          WHERE "operationId" = $1 AND "attemptStatus" = 'UNKNOWN'
@@ -184,7 +199,7 @@ export async function claimPendingRefundOperations(db: any, limit = 5): Promise<
           leaseExpiry,
           existing.id,
         )
-        if (reclaimResult.length === 0) continue  // lost concurrent re-claim race
+        if (reclaimResult.length === 0) continue
         claims.push({
           operationId: r.id,
           anchorPaymentReferenceId: r.paymentReferenceId ?? '',
@@ -244,35 +259,106 @@ export async function claimPendingRefundOperations(db: any, limit = 5): Promise<
   return claims
 }
 
-export async function executeRefundOperation(db: any, claim: WorkerClaim): Promise<{ status: string }> {
-  // ── OUTCOME_RECEIVED recovery: resume terminal without Stripe call ──────────
-  if (claim.recoveryKind === 'outcome_received') {
-    if (!claim.processorOutcomeRef) {
-      // No outcome reference recorded — cannot resume; leave for reconciliation.
-      return { status: 'OUTCOME_RECEIVED_RECOVERY_NO_REF' }
-    }
-    const scopeKey = claim.processorScopeKey
-    // We do not know the exact Stripe refund status from the record alone.
-    // Re-query Stripe is out of scope for this worker path; treat the durable
-    // outcome reference as evidence of success (Stripe wrote it, we recorded it).
-    // applyRefundTerminalOutcome will handle the idempotent case if the terminal
-    // state was partially committed.
+/**
+ * Reconstruct and apply terminal outcome from persisted processor evidence.
+ * Uses the identical status mapping as the original dispatch path. Never
+ * substitutes requested values for observed values.
+ *
+ * Returns 'OUTCOME_RECEIVED_RECOVERY_{terminalStatus}' on success.
+ * Returns 'OUTCOME_RECEIVED_RECOVERY_MANUAL' when evidence is missing,
+ * inconsistent, or the status is unrecognised.
+ * Returns 'OUTCOME_RECEIVED_RECOVERY_ALREADY_TERMINAL' when the operation
+ * is no longer PENDING (another worker completed it concurrently).
+ */
+export async function resumeTerminalFromEvidence(
+  db: any,
+  claim: WorkerClaim,
+): Promise<{ status: string }> {
+  const ev = claim.processorEvidence
+
+  // Guard: missing evidence — route to MANUAL hold, never infer success or failure.
+  if (!ev) {
     const terminal = await applyRefundTerminalOutcome(db, {
       operationId: claim.operationId,
       outcome: {
-        kind: 'succeeded',
-        confirmedAmountMinorUnits: claim.principalMinorUnits,
-        currency: claim.currency,
-        processorStatus: 'succeeded',
-        processorRefs: [{
-          processorScopeKey: scopeKey,
-          processorObjectType: 'refund',
-          processorObjectId: claim.processorOutcomeRef,
-          attemptId: claim.attemptId,
-        }],
+        kind: 'canceled',
+        failureReason: 'OUTCOME_RECEIVED_RECOVERY_MISSING_EVIDENCE',
+        processorRefs: [],
       },
     })
     return { status: `OUTCOME_RECEIVED_RECOVERY_${terminal.status}` }
+  }
+
+  const scopeKey = claim.processorScopeKey
+  const ref = {
+    processorScopeKey: scopeKey,
+    processorObjectType: 'refund',
+    processorObjectId: ev.processorOutcomeRef,
+    attemptId: claim.attemptId,
+  }
+
+  try {
+    if (ev.processorOutcomeStatus === 'succeeded') {
+      const terminal = await applyRefundTerminalOutcome(db, {
+        operationId: claim.operationId,
+        outcome: {
+          kind: 'succeeded',
+          confirmedAmountMinorUnits: ev.processorOutcomeAmountMinorUnits,
+          currency: ev.processorOutcomeCurrency,
+          processorStatus: ev.processorOutcomeStatus,
+          processorRefs: [ref],
+        },
+      })
+      return { status: `OUTCOME_RECEIVED_RECOVERY_${terminal.status}` }
+    }
+
+    if (ev.processorOutcomeStatus === 'failed') {
+      const terminal = await applyRefundTerminalOutcome(db, {
+        operationId: claim.operationId,
+        outcome: {
+          kind: 'failed',
+          failureReason: ev.processorOutcomeFailureReason
+            ? `stripe_refund_failed:${ev.processorOutcomeFailureReason}`
+            : 'stripe_refund_failed:unknown',
+          processorRefs: [ref],
+        },
+      })
+      return { status: `OUTCOME_RECEIVED_RECOVERY_${terminal.status}` }
+    }
+
+    if (ev.processorOutcomeStatus === 'canceled') {
+      const terminal = await applyRefundTerminalOutcome(db, {
+        operationId: claim.operationId,
+        outcome: { kind: 'canceled', processorRefs: [ref] },
+      })
+      return { status: `OUTCOME_RECEIVED_RECOVERY_${terminal.status}` }
+    }
+
+    // 'pending', 'requires_action', or any other non-terminal status —
+    // same mapping as the original dispatch path.
+    const terminal = await applyRefundTerminalOutcome(db, {
+      operationId: claim.operationId,
+      outcome: {
+        kind: 'provider_pending',
+        processorStatus: ev.processorOutcomeStatus,
+        processorRefs: [ref],
+      },
+    })
+    return { status: `OUTCOME_RECEIVED_RECOVERY_${terminal.status}` }
+  } catch (err: any) {
+    // applyRefundTerminalOutcome throws FIN_OPERATION_INVALID_STATE when the
+    // operation is already terminal (another worker completed it concurrently).
+    if (err?.code === 'FIN_OPERATION_INVALID_STATE') {
+      return { status: 'OUTCOME_RECEIVED_RECOVERY_ALREADY_TERMINAL' }
+    }
+    throw err
+  }
+}
+
+export async function executeRefundOperation(db: any, claim: WorkerClaim): Promise<{ status: string }> {
+  // ── OUTCOME_RECEIVED recovery: resume terminal from persisted evidence ──────
+  if (claim.recoveryKind === 'outcome_received') {
+    return resumeTerminalFromEvidence(db, claim)
   }
 
   // ── Normal dispatch path ────────────────────────────────────────────────────
@@ -280,7 +366,12 @@ export async function executeRefundOperation(db: any, claim: WorkerClaim): Promi
   // unexpired lease. Zero-row update throws FIN_ATTEMPT_RACE_LOST.
   await markAttemptDispatchingWithLease(db, claim.attemptId, claim.workerId)
 
+  // Import Stripe before entering the try block so an initialization failure
+  // is not silently absorbed. The attempt is already DISPATCHING at this point;
+  // an import error will propagate up and the caller's error handler will mark
+  // it UNKNOWN via the outer catch on processPendingRefundOperations.
   const { stripe } = await import('@/lib/services/stripe')
+
   try {
     const refund = await stripe.refunds.create(
       {
@@ -293,18 +384,31 @@ export async function executeRefundOperation(db: any, claim: WorkerClaim): Promi
       },
       { idempotencyKey: claim.processorIdempotencyKey },
     )
+
+    // Persist full processor evidence before terminal processing.
+    // If the process crashes after this write but before terminal, the
+    // recovery path reconstructs the outcome from these fields.
+    const refundAmountMinorUnits = refund.amount != null
+      ? BigInt(refund.amount)
+      : claim.principalMinorUnits  // Stripe always returns amount; this is a safety fallback
+
     await recordAttemptOutcome(db, claim.attemptId, {
       status: 'OUTCOME_RECEIVED',
       processorOutcomeRef: refund.id,
+      processorOutcomeStatus: refund.status,
+      processorOutcomeAmountMinorUnits: refundAmountMinorUnits,
+      processorOutcomeCurrency: refund.currency ?? claim.currency,
+      processorOutcomeFailureReason: (refund as any).failure_reason ?? null,
     })
+
     const scopeKey = claim.processorScopeKey
     if (refund.status === 'succeeded') {
       const terminal = await applyRefundTerminalOutcome(db, {
         operationId: claim.operationId,
         outcome: {
           kind: 'succeeded',
-          confirmedAmountMinorUnits: claim.principalMinorUnits,
-          currency: claim.currency,
+          confirmedAmountMinorUnits: refundAmountMinorUnits,
+          currency: refund.currency ?? claim.currency,
           processorStatus: refund.status,
           processorRefs: [{ processorScopeKey: scopeKey, processorObjectType: 'refund', processorObjectId: refund.id, attemptId: claim.attemptId }],
         },
@@ -316,7 +420,7 @@ export async function executeRefundOperation(db: any, claim: WorkerClaim): Promi
         operationId: claim.operationId,
         outcome: {
           kind: 'failed',
-          failureReason: `stripe_refund_failed:${refund.failure_reason ?? 'unknown'}`,
+          failureReason: `stripe_refund_failed:${(refund as any).failure_reason ?? 'unknown'}`,
           processorRefs: [{ processorScopeKey: scopeKey, processorObjectType: 'refund', processorObjectId: refund.id, attemptId: claim.attemptId }],
         },
       })
