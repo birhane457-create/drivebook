@@ -123,7 +123,9 @@ export function makeFakeDb(fixtures: {
     },
     financialAnchor: {
       async findUnique({ where }: any) {
-        if (fixtures.anchorByScope) return fixtures.anchorByScope
+        // anchorByScope: null explicitly signals "no existing anchor" (new anchor creation path).
+        // anchorByScope: undefined (not set) uses the default fallback.
+        if (fixtures.anchorByScope !== undefined) return fixtures.anchorByScope
         return created.financialAnchor?.[created.financialAnchor.length - 1] ?? { id: 'anchor-1', capturedMinorUnits: 10000n }
       },
       async create({ data }: any) {
@@ -238,6 +240,15 @@ export function makeFakeDb(fixtures: {
     },
     externalProcessorOutcome: {
       async findUnique({ where }: any) {
+        const key = unwrapWhere(where)
+        return fixtures.observationByScope?.[key.processorObjectId] ?? null
+      },
+      async findFirst({ where }: any) {
+        // Support the metadata paymentIntentId path used by the recheck.
+        const piId = where?.metadata?.path
+          ? where.metadata.equals ?? null
+          : null
+        if (piId !== null) return null  // no observation fixture for PI-based lookups
         const key = unwrapWhere(where)
         return fixtures.observationByScope?.[key.processorObjectId] ?? null
       },

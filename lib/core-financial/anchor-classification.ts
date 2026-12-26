@@ -108,45 +108,68 @@ export async function classifyAnchorAdmissionMode(
     return existing.historyStatus === 'CONFIRMED' ? 'EXISTING_CONFIRMED' : 'LEGACY_IMPORT'
   }
 
-  // 2. Legacy refund evidence tied to this PaymentIntent:
-  //    a) Transaction REFUND rows referencing this PI;
-  //    b) Booking.stripeRefundId set on the booking carrying this PI;
-  //    c) ExternalProcessorOutcome observations whose metadata names this PI.
-  const [legacyRefundRow, legacyBookingMarker, externalOutcomeRow] = await Promise.all([
-    (db as any).transaction.findFirst({
+  // 2. Legacy refund evidence tied to this PaymentIntent.
+  //    Fail-closed: query errors propagate; absence of evidence must never be
+  //    inferred from a database failure.
+  //
+  //    a) Direct REFUND rows that carry stripePaymentIntentId or name it in
+  //       metadata (new-style writers).
+  //    b) Legacy admin-route REFUND rows that reference the original
+  //       BOOKING_PAYMENT Transaction via metadata.originalTransactionId.
+  //       These rows do not carry stripePaymentIntentId; resolve through the
+  //       parent Transaction.
+  //    c) Booking.stripeRefundId set on the booking carrying this PI.
+  //    d) ExternalProcessorOutcome records from the out-of-band Stripe refund
+  //       webhook path (REFUND_SYNCED) that updates the original Transaction
+  //       but does not create a REFUND row.
+
+  const legacyRefundRow = await (db as any).transaction.findFirst({
+    where: {
+      OR: [
+        { stripePaymentIntentId: piId },
+        { metadata: { path: ['stripePaymentIntentId'], equals: piId } },
+      ],
+      type: 'REFUND',
+    },
+    select: { id: true, createdAt: true },
+  })
+
+  if (legacyRefundRow) return 'LEGACY_IMPORT'
+
+  // Resolve legacy admin-route REFUND rows via originalTransactionId.
+  const parentForLegacyCheck = await (db as any).transaction.findFirst({
+    where: { stripePaymentIntentId: piId, type: 'BOOKING_PAYMENT' },
+    select: { id: true },
+  })
+  if (parentForLegacyCheck) {
+    const legacyAdminRefundRow = await (db as any).transaction.findFirst({
       where: {
-        OR: [
-          { stripePaymentIntentId: piId },
-          { metadata: { path: ['stripePaymentIntentId'], equals: piId } },
-        ],
         type: 'REFUND',
+        metadata: { path: ['originalTransactionId'], equals: parentForLegacyCheck.id },
       },
-      select: { id: true, createdAt: true },
-    }).catch(() => null),
-
-    input.bookingId
-      ? (db as any).booking.findUnique({
-          where: { id: input.bookingId },
-          select: { stripeRefundId: true, paymentIntentId: true, createdAt: true },
-        })
-            .then((b: any) => (b?.stripeRefundId && b.paymentIntentId === piId ? b : null))
-            .catch(() => null)
-      : (db as any).booking.findFirst({
-          where: { paymentIntentId: piId },
-          select: { stripeRefundId: true, paymentIntentId: true, createdAt: true },
-        })
-            .then((b: any) => (b?.stripeRefundId ? b : null))
-            .catch(() => null),
-
-    db.externalProcessorOutcome.findFirst({
-      where: { metadata: { path: ['paymentIntentId'], equals: piId } } as any,
       select: { id: true },
-    }).catch(() => null),
-  ])
-
-  if (legacyRefundRow || legacyBookingMarker || externalOutcomeRow) {
-    return 'LEGACY_IMPORT'
+    })
+    if (legacyAdminRefundRow) return 'LEGACY_IMPORT'
   }
+
+  const legacyBookingMarker = input.bookingId
+    ? await (db as any).booking.findUnique({
+        where: { id: input.bookingId },
+        select: { stripeRefundId: true, paymentIntentId: true, createdAt: true },
+      }).then((b: any) => (b?.stripeRefundId && b.paymentIntentId === piId ? b : null))
+    : await (db as any).booking.findFirst({
+        where: { paymentIntentId: piId },
+        select: { stripeRefundId: true, paymentIntentId: true, createdAt: true },
+      }).then((b: any) => (b?.stripeRefundId ? b : null))
+
+  if (legacyBookingMarker) return 'LEGACY_IMPORT'
+
+  const externalOutcomeRow = await db.externalProcessorOutcome.findFirst({
+    where: { metadata: { path: ['paymentIntentId'], equals: piId } } as any,
+    select: { id: true },
+  })
+
+  if (externalOutcomeRow) return 'LEGACY_IMPORT'
 
   // 3. Provenance: NEW_NO_LEGACY requires affirmative contract-era creation
   //    evidence. The durable record is the BOOKING_PAYMENT Transaction row
@@ -161,7 +184,7 @@ export async function classifyAnchorAdmissionMode(
       where: { stripePaymentIntentId: piId, type: 'BOOKING_PAYMENT' },
       select: { createdAt: true },
       orderBy: { createdAt: 'asc' as const },
-    }).catch(() => null),
+    }),
 
     input.bookingId
       ? (db as any).booking.findUnique({
@@ -169,12 +192,11 @@ export async function classifyAnchorAdmissionMode(
           select: { createdAt: true, paymentIntentId: true },
         })
             .then((b: any) => (b && b.paymentIntentId === piId ? b : null))
-            .catch(() => null)
       : (db as any).booking.findFirst({
           where: { paymentIntentId: piId },
           select: { createdAt: true, paymentIntentId: true },
           orderBy: { createdAt: 'asc' as const },
-        }).catch(() => null),
+        }),
   ])
 
   // Booking-only provenance is insufficient: a Booking can be created or
@@ -218,32 +240,84 @@ export async function classifyAnchorAdmissionMode(
  * transaction, the anchor is downgraded to UNRECONCILED and the caller must
  * treat the admission as blocked pending G5 — never proceed on the stale
  * classification.
+ *
+ * Fail-closed: any database error is propagated to the caller. A query
+ * failure must never be treated as absence of evidence; the admission must
+ * block until the query can succeed.
+ *
+ * Legacy-row resolution: the admin refund route creates REFUND Transaction
+ * rows keyed by `metadata.originalTransactionId` → parent Transaction id,
+ * NOT by `stripePaymentIntentId`. To detect those rows, this function
+ * resolves originalTransactionId → parent.stripePaymentIntentId and checks
+ * whether the resolved PI matches the one being classified.
+ *
+ * Booking lookup: the bookingId parameter, when supplied, must be an actual
+ * Booking.id. Callers must NOT pass a Transaction ID or PaymentIntent ID as
+ * the bookingId — those will never match a Booking row and silently suppress
+ * the booking-marker check.
  */
 export async function hasLegacyRefundEvidenceForPaymentIntent(
   db: any,
   input: { paymentReferenceId: string; bookingId?: string | null },
 ): Promise<boolean> {
   const piId = input.paymentReferenceId
-  const [refundRow, bookingMarker] = await Promise.all([
-    (db as any).transaction.findFirst({
+
+  // Check 1: direct REFUND row referencing the PI (new-style writers that
+  // stamp stripePaymentIntentId or carry it in metadata).
+  const directRefundRow = await (db as any).transaction.findFirst({
+    where: {
+      OR: [
+        { stripePaymentIntentId: piId },
+        { metadata: { path: ['stripePaymentIntentId'], equals: piId } },
+      ],
+      type: 'REFUND',
+    },
+    select: { id: true },
+  })
+  if (directRefundRow) return true
+
+  // Check 2: legacy admin-route REFUND rows that reference the original
+  // BOOKING_PAYMENT Transaction by originalTransactionId in metadata. These
+  // rows never carry stripePaymentIntentId directly; resolve the parent PI.
+  const parentTransaction = await (db as any).transaction.findFirst({
+    where: { stripePaymentIntentId: piId, type: 'BOOKING_PAYMENT' },
+    select: { id: true },
+  })
+  if (parentTransaction) {
+    const legacyRefundRow = await (db as any).transaction.findFirst({
       where: {
-        OR: [
-          { stripePaymentIntentId: piId },
-          { metadata: { path: ['stripePaymentIntentId'], equals: piId } },
-        ],
         type: 'REFUND',
+        metadata: { path: ['originalTransactionId'], equals: parentTransaction.id },
       },
       select: { id: true },
-    }).catch(() => null),
+    })
+    if (legacyRefundRow) return true
+  }
 
-    input.bookingId
-      ? (db as any).booking.findUnique({
-          where: { id: input.bookingId },
-          select: { stripeRefundId: true, paymentIntentId: true },
-        })
-            .then((b: any) => (!!(b?.stripeRefundId && b.paymentIntentId === piId)))
-            .catch(() => false)
-      : Promise.resolve(false),
-  ])
-  return !!(refundRow || bookingMarker)
+  // Check 3: ExternalProcessorOutcome rows recording an out-of-band Stripe
+  // refund webhook (REFUND_SYNCED path that updates the original Transaction
+  // but does not create a REFUND row).
+  const externalOutcome = await (db as any).externalProcessorOutcome.findFirst({
+    where: { metadata: { path: ['paymentIntentId'], equals: piId } } as any,
+    select: { id: true },
+  })
+  if (externalOutcome) return true
+
+  // Check 4: Booking.stripeRefundId set on the booking that carried this PI.
+  if (input.bookingId) {
+    const booking = await (db as any).booking.findUnique({
+      where: { id: input.bookingId },
+      select: { stripeRefundId: true, paymentIntentId: true },
+    })
+    if (booking?.stripeRefundId && booking.paymentIntentId === piId) return true
+  } else {
+    // No bookingId supplied: scan by paymentIntentId.
+    const booking = await (db as any).booking.findFirst({
+      where: { paymentIntentId: piId },
+      select: { stripeRefundId: true },
+    })
+    if (booking?.stripeRefundId) return true
+  }
+
+  return false
 }

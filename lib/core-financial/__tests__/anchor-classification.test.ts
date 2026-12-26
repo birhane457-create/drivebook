@@ -2,6 +2,9 @@
  * Third-stage U-2 verification: anchor provenance classification unit tests.
  * Updated in fourth stage to cover the BOOKING_PAYMENT-only provenance rule,
  * the booking-only-insufficient case, and the evidence-race detection path.
+ * Updated in remediation stage to cover: legacy admin REFUND row resolution
+ * via originalTransactionId, fail-closed DB error behaviour, and correct
+ * booking ID extraction in the recheck.
  */
 import { describe, expect, it } from 'vitest'
 import {
@@ -16,9 +19,11 @@ const PRE_EPOCH = new Date(CORE_FINANCIAL_CONTRACT_EPOCH_MS - 86_400_000)
 function dbWith(fixtures: {
   anchor?: any
   refundRow?: any
+  legacyAdminRefundRow?: any   // REFUND row keyed by originalTransactionId (admin-route pattern)
   bookingRow?: any
   piPaymentTransaction?: any
   externalOutcome?: any
+  failTransactionQuery?: boolean
 }) {
   return {
     financialAnchor: {
@@ -26,7 +31,16 @@ function dbWith(fixtures: {
     },
     transaction: {
       async findFirst({ where }: any) {
-        if (where?.type === 'REFUND') return fixtures.refundRow ?? null
+        if (fixtures.failTransactionQuery) throw new Error('simulated DB error')
+        if (where?.type === 'REFUND') {
+          // Direct REFUND row (stripePaymentIntentId path)
+          if (fixtures.refundRow) return fixtures.refundRow
+          // Legacy admin REFUND row (originalTransactionId path)
+          if (where?.metadata?.path?.includes('originalTransactionId') && fixtures.legacyAdminRefundRow) {
+            return fixtures.legacyAdminRefundRow
+          }
+          return null
+        }
         if (where?.type === 'BOOKING_PAYMENT') return fixtures.piPaymentTransaction ?? null
         return null
       },
@@ -148,5 +162,32 @@ describe('legacy refund evidence recheck (evidence-race detection)', () => {
     const db = dbWith({ bookingRow: { stripeRefundId: null, paymentIntentId: 'pi_1' } })
     const r = await hasLegacyRefundEvidenceForPaymentIntent(db, { paymentReferenceId: 'pi_1', bookingId: 'booking-1' })
     expect(r).toBe(false)
+  })
+
+  it('returns true when a legacy admin REFUND row references the parent BOOKING_PAYMENT Transaction by originalTransactionId', async () => {
+    // The admin refund route creates REFUND Transactions keyed by
+    // originalTransactionId in metadata but does NOT stamp stripePaymentIntentId.
+    // The recheck must resolve: PI → parent BOOKING_PAYMENT Transaction id →
+    // child REFUND Transaction (keyed by originalTransactionId).
+    const db = dbWith({
+      piPaymentTransaction: { id: 'txn-parent', createdAt: POST_EPOCH },
+      legacyAdminRefundRow: { id: 'ref-legacy' },
+    })
+    const r = await hasLegacyRefundEvidenceForPaymentIntent(db, { paymentReferenceId: 'pi_legacy_admin' })
+    expect(r).toBe(true)
+  })
+
+  it('returns true when an ExternalProcessorOutcome row names the PI (out-of-band Stripe webhook path)', async () => {
+    const db = dbWith({ externalOutcome: { id: 'obs' } })
+    const r = await hasLegacyRefundEvidenceForPaymentIntent(db, { paymentReferenceId: 'pi_webhook' })
+    expect(r).toBe(true)
+  })
+
+  it('propagates a database error rather than returning false (fail-closed)', async () => {
+    // A query failure must never be treated as absence of evidence.
+    const db = dbWith({ failTransactionQuery: true })
+    await expect(
+      hasLegacyRefundEvidenceForPaymentIntent(db, { paymentReferenceId: 'pi_error' }),
+    ).rejects.toThrow('simulated DB error')
   })
 })

@@ -165,6 +165,32 @@ describe('admission contract', () => {
     expect(created.paymentRefundReservation ?? []).toHaveLength(0)
     expect(created.verticalCompensationReservation ?? []).toHaveLength(0)
   })
+
+  it('U-2 recheck extracts bookingId from verticalAllocationRefs, not fundingAllocations reference', async () => {
+    // The funding allocation fundingSourceReference is a Transaction ID or PI ID
+    // in driving-issues.ts — not a Booking ID. The recheck must look in
+    // verticalAllocationRefs[n].bookingId.
+    //
+    // This test passes anchorByScope:null so the admission creates a fresh
+    // NEW_NO_LEGACY anchor (historyStatus=CONFIRMED). The recheck then runs
+    // and must find legacy evidence via the booking marker (stripeRefundId set)
+    // using the bookingId from verticalAllocationRefs — NOT from
+    // fundingAllocations[0].fundingSourceReference ('txn-1', a Transaction ID).
+    const { db, created } = makeFakeDb({
+      domain: { driving_marketplace: domainRow },
+      callerScope: { admin_route: scopeRow },
+      anchorByScope: null,  // force fresh anchor creation
+      bookingMarkerRace: { stripeRefundId: 're_legacy', paymentIntentId: 'pi_1' },
+    })
+    const inputWithBookingRef = baseInput({
+      anchor: { ...baseInput().anchor!, admissionMode: 'NEW_NO_LEGACY' },
+      verticalAllocationRefs: [{ bookingId: 'booking-99' }],
+    })
+    const result = await admitFinancialOperation(db, inputWithBookingRef)
+    // The recheck found legacy evidence via the booking lookup and blocked the admission.
+    expect(result.status).toBe('manual_capacity')
+    expect(created.financialOperation[0]).toMatchObject({ failureReason: 'LEGACY_EVIDENCE_RACE_BLOCKED' })
+  })
 })
 
 function admissionFingerprintView(input: AdmissionInput) {

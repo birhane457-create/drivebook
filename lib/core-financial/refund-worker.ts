@@ -23,25 +23,43 @@ export type WorkerClaim = {
 }
 
 export async function claimPendingRefundOperations(db: any, limit = 5): Promise<WorkerClaim[]> {
-  const rows: any[] = await db.financialOperation.findMany({
-    where: { kind: 'refund', operationStatus: 'PENDING' },
-    orderBy: { createdAt: 'asc' },
-    take: limit,
-    select: {
-      id: true,
-      anchorId: true,
-      amountMinorUnits: true,
-      currency: true,
-      anchor: { select: { paymentReferenceId: true, processorScopeKey: true } },
-    },
+  // Exclusive claim via SELECT FOR UPDATE SKIP LOCKED then immediate status
+  // stamp. This prevents two concurrent worker calls from claiming the same
+  // operation and creating two attempts with different idempotency keys.
+  // The status is set to 'DISPATCHING' atomically within the claim transaction;
+  // createNextAttempt subsequently asserts the PENDING state and will reject
+  // any row already stamped DISPATCHING by a competing worker.
+  const claims: WorkerClaim[] = []
+  await db.$transaction(async (tx: any) => {
+    const rows: any[] = await tx.$queryRawUnsafe(
+      `SELECT fo."id", fo."amountMinorUnits", fo."currency",
+              fa."paymentReferenceId", fa."processorScopeKey"
+       FROM "FinancialOperation" fo
+       LEFT JOIN "FinancialAnchor" fa ON fa."id" = fo."anchorId"
+       WHERE fo."kind" = 'refund' AND fo."operationStatus" = 'PENDING'
+       ORDER BY fo."createdAt" ASC
+       LIMIT $1
+       FOR UPDATE OF fo SKIP LOCKED`,
+      limit,
+    )
+    if (rows.length === 0) return
+    const ids = rows.map((r: any) => r.id)
+    await tx.$queryRawUnsafe(
+      `UPDATE "FinancialOperation" SET "operationStatus" = 'DISPATCHING'
+       WHERE "id" = ANY($1::text[])`,
+      ids,
+    )
+    for (const r of rows) {
+      claims.push({
+        operationId: r.id,
+        anchorPaymentReferenceId: r.paymentReferenceId ?? '',
+        processorScopeKey: r.processorScopeKey ?? buildStripeProcessorScope({}).processorScopeKey,
+        principalMinorUnits: BigInt(r.amountMinorUnits),
+        currency: r.currency,
+      })
+    }
   })
-  return rows.map(r => ({
-    operationId: r.id,
-    anchorPaymentReferenceId: r.anchor?.paymentReferenceId ?? '',
-    processorScopeKey: r.anchor?.processorScopeKey ?? buildStripeProcessorScope({}).processorScopeKey,
-    principalMinorUnits: BigInt(r.amountMinorUnits),
-    currency: r.currency,
-  }))
+  return claims
 }
 
 export async function executeRefundOperation(db: any, claim: WorkerClaim): Promise<{ status: string }> {
@@ -104,10 +122,18 @@ export async function executeRefundOperation(db: any, claim: WorkerClaim): Promi
     return { status: terminal.status }
   } catch (err: any) {
     const message = String(err?.message ?? err)
-    const neverBegan = /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up/i.test(message)
+    const neverBegan = /ECONNREFUSED|ENOTFOUND|EAI_AGAIN/i.test(message)
     if (neverBegan) {
-      // No endpoint execution began; the PREPARED attempt may be re-dispatched
-      // under the same identity and key.
+      // Connection-refused: the network layer rejected the outbound connection
+      // before any bytes were sent to Stripe's endpoint. This is safe to retry
+      // under the same idempotency key.
+      // Restore the attempt to PREPARED so the next poll can re-dispatch it.
+      // A socket hang-up after connection is NOT included here — Stripe may
+      // have received and processed the request; that case falls through to UNKNOWN.
+      await db.operationAttempt.updateMany({
+        where: { id: attempt.attemptId, attemptStatus: 'DISPATCHING' },
+        data: { attemptStatus: 'PREPARED' },
+      })
       return { status: 'ATTEMPT_PREPARED_RETRYABLE' }
     }
     await markAttemptUnknown(db, attempt.attemptId, 'AMBIGUOUS_TIMEOUT_OR_SERVER_ERROR')

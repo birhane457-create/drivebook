@@ -255,14 +255,22 @@ export async function admitFinancialOperation(db: any, input: AdmissionInput): P
       // anchor to UNRECONCILED and block admission pending G5. The evidence
       // recheck runs inside the transaction, after the row lock, so a committed
       // competing insert is visible here and cannot be missed.
+      //
+      // bookingId source: verticalAllocationRefs carries { bookingId } set by
+      // the driving issuer adapter (driving-issues.ts). fundingAllocations[0]
+      // .fundingSourceReference is the original Transaction ID or PI ID, not
+      // a Booking ID, and must NOT be used as the booking lookup key.
       if (
         anchor.historyStatus === 'CONFIRMED' &&
         (a.admissionMode ?? 'LEGACY_IMPORT') === 'NEW_NO_LEGACY'
       ) {
         const { hasLegacyRefundEvidenceForPaymentIntent } = await import('./anchor-classification')
+        const bookingIdFromRefs = (input.verticalAllocationRefs as any[] | undefined)
+          ?.map((r: any) => r?.bookingId)
+          .find((id: any) => typeof id === 'string' && id.length > 0) ?? null
         const legacyEvidence = await hasLegacyRefundEvidenceForPaymentIntent(tx, {
           paymentReferenceId: a.paymentReferenceId,
-          bookingId: input.fundingAllocations?.[0]?.fundingSourceReference ?? null,
+          bookingId: bookingIdFromRefs,
         })
         if (legacyEvidence) {
           await tx.financialAnchor.update({ where: { id: anchor.id }, data: { historyStatus: 'UNRECONCILED' } })

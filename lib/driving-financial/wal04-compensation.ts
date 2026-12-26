@@ -210,21 +210,32 @@ export async function consumeDrivingWal04OutcomeEvent(
   }
 
   if (result.outcome === 'debit_posted' || result.outcome === 'replay' || result.outcome === 'no_wallet_obligation') {
-    await recordOutcomeAcknowledgement(db, {
-      eventId: event.eventId,
-      operationId: event.operationId,
-      consumerIdentity: 'driving_financial_projection',
-      sourceDomain: event.sourceDomain,
-      result: 'CONSUMED',
-      postingReference: result.outcome === 'debit_posted' ? result.walletTransactionId
-        : result.outcome === 'replay' ? result.walletTransactionId
-        : undefined,
-      evidenceReference: `wal04-${result.outcome}`,
-    }).catch(() => {
-      // If acknowledgement fails, the outbox will redeliver and the idempotent
-      // debit check will find the existing row on replay. The acknowledgement
-      // is then re-issued without a second debit.
-    })
+    // Acknowledgement is mandatory for these outcomes. Do NOT suppress errors:
+    // if the acknowledgement write fails, the outbox must redeliver so the
+    // consumer can retry. Swallowing the error here would return acknowledged:
+    // true when the acknowledgement was never persisted, breaking the outbox
+    // delivery guarantee.
+    try {
+      await recordOutcomeAcknowledgement(db, {
+        eventId: event.eventId,
+        operationId: event.operationId,
+        consumerIdentity: 'driving_financial_projection',
+        sourceDomain: event.sourceDomain,
+        result: 'CONSUMED',
+        postingReference: result.outcome === 'debit_posted' ? result.walletTransactionId
+          : result.outcome === 'replay' ? result.walletTransactionId
+          : undefined,
+        evidenceReference: `wal04-${result.outcome}`,
+      })
+    } catch (ackErr) {
+      // The debit (if any) is durably posted, but the acknowledgement failed.
+      // The outbox will redeliver; the idempotent debit check will find the
+      // existing row on replay, and the acknowledgement will be re-issued then.
+      return {
+        acknowledged: false,
+        result: { outcome: 'manual_required', reason: 'acknowledgement persistence failed; awaiting outbox redelivery' },
+      }
+    }
     return { acknowledged: true, result }
   }
 

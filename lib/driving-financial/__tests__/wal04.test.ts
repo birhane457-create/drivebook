@@ -29,6 +29,7 @@ function makeWal04Db(overrides: {
   hasWallet?: boolean
   acknowledged?: boolean
   failWalletCreate?: boolean
+  failAckCreate?: boolean
 } = {}) {
   const {
     compensationStatus = 'ACTIVE',
@@ -40,6 +41,7 @@ function makeWal04Db(overrides: {
     hasWallet = true,
     acknowledged = false,
     failWalletCreate = false,
+    failAckCreate = false,
   } = overrides
 
   const { db: base, created, updates } = makeFakeDb({
@@ -84,6 +86,10 @@ function makeWal04Db(overrides: {
     async update({ where, data }: any) {
       updates['verticalCompensation'] = [...(updates['verticalCompensation'] ?? []), { where, data }]
       return {}
+    },
+    async updateMany({ where, data }: any) {
+      updates['verticalCompensation'] = [...(updates['verticalCompensation'] ?? []), { where, data }]
+      return { count: 1 }
     },
   }
 
@@ -133,6 +139,16 @@ function makeWal04Db(overrides: {
     walletTransaction: db.walletTransaction,
     verticalCompensationReservation: db.verticalCompensationReservation,
   })
+
+  // Override verticalOutcomeAcknowledgement.create to support ack failure injection.
+  if (failAckCreate) {
+    db.verticalOutcomeAcknowledgement = {
+      ...db.verticalOutcomeAcknowledgement,
+      async create({ data }: any) {
+        throw new Error('injected acknowledgement create failure')
+      },
+    }
+  }
 
   db.financialAnchor = {
     async findUnique({ where }: any) {
@@ -368,5 +384,20 @@ describe('WAL-04 driving compensation', () => {
     // Exactly one new acknowledgement; zero new debits.
     expect(second.created.walletTransaction ?? []).toHaveLength(0)
     expect(second.created.verticalOutcomeAcknowledgement).toHaveLength(1)
+  })
+
+  it('acknowledgement persistence failure returns acknowledged:false and does not suppress the error', async () => {
+    // The debit posts successfully, but the acknowledgement write throws.
+    // consumeDrivingWal04OutcomeEvent must return acknowledged:false so the
+    // outbox knows to redeliver. It must NOT return acknowledged:true when
+    // the ack was never persisted.
+    const { db, created } = makeWal04Db({ failAckCreate: true })
+    const { acknowledged, result } = await consumeDrivingWal04OutcomeEvent(db, BASE_EVENT)
+    expect(acknowledged).toBe(false)
+    expect(result.outcome).toBe('manual_required')
+    // The debit was posted (the posting transaction committed before the ack attempt).
+    expect(created.walletTransaction).toHaveLength(1)
+    // No acknowledgement row: the create threw.
+    expect(created.verticalOutcomeAcknowledgement ?? []).toHaveLength(0)
   })
 })
