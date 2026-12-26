@@ -2,6 +2,11 @@ import { computeRequestFingerprint } from './fingerprint'
 import { resolveAdmissionContext } from './registry'
 import { finError, FinancialContractError } from './errors'
 
+export type AnchorAdmissionMode =
+  | 'NEW_NO_LEGACY'      // anchor created for the first time under the core contract; no pre-existing history
+  | 'EXISTING_CONFIRMED' // anchor already reconciled; subsequent operations admitted normally
+  | 'LEGACY_IMPORT'      // anchor created for a PaymentIntent that has pre-existing history to reconcile (G5 path)
+
 export type AnchorInput = {
   processorScopeKey: string
   processor: string
@@ -56,7 +61,7 @@ export type AdmissionInput = {
   amountMinorUnits: bigint
   currency: string
   currencyExponent: number
-  anchor?: AnchorInput
+  anchor?: AnchorInput & { admissionMode?: AnchorAdmissionMode }
   captures?: CaptureInput[]
   fundingAllocations?: FundingAllocationInput[]
   compensation?: CompensationInput | null
@@ -175,6 +180,27 @@ export async function admitFinancialOperation(db: any, input: AdmissionInput): P
         },
       })
       if (!anchor) {
+        // Determine the initial historyStatus for a newly created anchor.
+        // THREE cases, never conflated:
+        //
+        // NEW_NO_LEGACY: the PaymentIntent was created under the core financial
+        //   contract; no pre-existing Stripe refund objects, no legacy Transaction
+        //   REFUND rows, no Booking.stripeRefundId values. History is trivially
+        //   complete because it begins here. → historyStatus = 'CONFIRMED'
+        //
+        // LEGACY_IMPORT: the PaymentIntent has pre-existing financial activity that
+        //   must be classified through G5 before admission can proceed. The admission
+        //   gate (historyStatus = CONFIRMED check below) will block until the G5 pass
+        //   completes. → historyStatus = 'UNRECONCILED'
+        //
+        // Default (mode omitted): conservatively treated as LEGACY_IMPORT to prevent
+        //   bypassing G5 for genuinely legacy anchors. Callers must explicitly assert
+        //   NEW_NO_LEGACY to skip reconciliation. This is not the same as changing the
+        //   default to CONFIRMED — it is a deliberate caller declaration.
+        const admissionMode = a.admissionMode ?? 'LEGACY_IMPORT'
+        const initialHistoryStatus =
+          admissionMode === 'NEW_NO_LEGACY' ? 'CONFIRMED' : 'UNRECONCILED'
+
         anchor = await tx.financialAnchor.create({
           data: {
             processorScopeKey: a.processorScopeKey,
@@ -190,7 +216,7 @@ export async function admitFinancialOperation(db: any, input: AdmissionInput): P
             currencyExponent: a.currencyExponent,
             currencyExponentSource: a.currencyExponentSource ?? null,
             currencyRuleVersion: a.currencyRuleVersion ?? null,
-            historyStatus: 'UNRECONCILED',
+            historyStatus: initialHistoryStatus,
           },
         })
       }

@@ -1,0 +1,229 @@
+/**
+ * WAL-04 driving compensation tests (Priority 3).
+ * Covers retry/duplicate, insufficient-funding, insufficient-spendable,
+ * and partial-compensation scenarios within the vertical boundary.
+ */
+import { describe, expect, it } from 'vitest'
+import { processDrivingWal04Compensation, consumeDrivingWal04OutcomeEvent } from '../wal04-compensation'
+import { makeFakeDb } from '../../core-financial/__tests__/fake-db'
+
+const BASE_EVENT = {
+  eventId: 'evt-wal04',
+  operationId: 'op-1',
+  sourceDomain: 'driving_marketplace',
+  tenantBusinessId: 'biz-1',
+  originatingOperationId: 'booking-1',
+  operationStatus: 'SUCCEEDED',
+  amountMinorUnits: '10000',
+  currency: 'AUD',
+  currencyExponent: 2,
+}
+
+function makeWal04Db(overrides: {
+  compensationStatus?: string
+  compensationAmount?: bigint
+  spendable?: bigint
+  walletTxnByKey?: any
+  hasFundingCredit?: boolean
+  hasBooking?: boolean
+  hasWallet?: boolean
+  acknowledged?: boolean
+} = {}) {
+  const {
+    compensationStatus = 'ACTIVE',
+    compensationAmount = 5000n,
+    spendable = 10000n,
+    walletTxnByKey = null,
+    hasFundingCredit = true,
+    hasBooking = true,
+    hasWallet = true,
+    acknowledged = false,
+  } = overrides
+
+  const { db: base, created, updates } = makeFakeDb({
+    operationById: {
+      'op-1': {
+        id: 'op-1',
+        kind: 'refund',
+        operationStatus: 'SUCCEEDED',
+        reconciliationStatus: 'AWAITING_VERTICAL_ACK',
+        amountMinorUnits: '10000',
+        currency: 'AUD',
+        anchorId: 'anchor-1',
+        mandatoryConsumers: ['driving_financial_projection'],
+        eventSchemaVersion: '1',
+        operationGroupId: null,
+        sourceDomain: 'driving_marketplace',
+        tenantBusinessId: 'biz-1',
+        originatingOperationType: 'booking_cancellation',
+        originatingOperationId: 'booking-1',
+        policyVersion: 'p7',
+        actorType: 'USER',
+        actorId: 'usr-1',
+      },
+    },
+    acknowledgementRows: acknowledged
+      ? [{ eventId: 'evt-wal04', consumerIdentity: 'driving_financial_projection', result: 'CONSUMED' }]
+      : [],
+  })
+
+  const db: any = { ...base }
+
+  // override verticalCompensationReservation
+  db.verticalCompensationReservation = {
+    async findUnique({ where }: any) {
+      if (where.operationId === 'op-1') {
+        return compensationStatus === 'NONE'
+          ? null
+          : { id: 'vcr-1', amountMinorUnits: compensationAmount, currency: 'AUD', reservationStatus: compensationStatus, owningResourceId: 'pi_1' }
+      }
+      return null
+    },
+    async update({ where, data }: any) {
+      updates['verticalCompensation'] = [...(updates['verticalCompensation'] ?? []), { where, data }]
+      return {}
+    },
+  }
+
+  db.walletTransaction = {
+    async findFirst({ where }: any) {
+      if (where?.metadata?.path?.join?.('.') === 'wal04IdempotencyKey' && walletTxnByKey) return walletTxnByKey
+      if (where?.type === 'CREDIT' && where?.status === 'CONFIRMED') return hasFundingCredit ? { id: 'wt-credit' } : null
+      return null
+    },
+    async create({ data }: any) {
+      created['walletTransaction'] = [...(created['walletTransaction'] ?? []), data]
+      return { id: 'wt-new', ...data }
+    },
+  }
+
+  db.booking = {
+    async findUnique({ where }: any) {
+      if (!hasBooking) return null
+      return { id: 'booking-1', customer: { userId: 'user-1' } }
+    },
+  }
+
+  db.clientWallet = {
+    async findUnique({ where }: any) {
+      if (!hasWallet) return null
+    // Inject a Prisma.Decimal-compatible transaction row for computeWalletBalanceDecimal.
+    // spendable is passed in minor units (bigint); Decimal needs major units.
+    const { Prisma } = require('@prisma/client')
+    const spendableMajor = spendable !== undefined ? new Prisma.Decimal(Number(spendable)) : new Prisma.Decimal(0)
+    const transactions = [{
+      type: 'CREDIT',
+      amount: spendableMajor,
+      expiresAt: null,
+      status: 'CONFIRMED',
+    }]
+    return { id: 'wallet-1', balance: 100, transactions }
+    },
+  }
+
+  // expose clientWallet on tx proxy too (for $transaction mock)
+  const originalTx = db.$transaction.bind(db)
+  db.$transaction = async (fn: any) => fn({
+    ...db,
+    clientWallet: db.clientWallet,
+    $queryRawUnsafe: db.$queryRawUnsafe.bind(db),
+    walletTransaction: db.walletTransaction,
+    verticalCompensationReservation: db.verticalCompensationReservation,
+  })
+
+  db.financialAnchor = {
+    async findUnique({ where }: any) {
+      return { paymentReferenceId: 'pi_1' }
+    },
+    async create({ data }: any) {
+      created['financialAnchor'] = [...(created['financialAnchor'] ?? []), data]
+      return { id: 'anchor-new', ...data }
+    },
+    async update({ where, data }: any) {
+      updates['financialAnchor'] = [...(updates['financialAnchor'] ?? []), { where, data }]
+      return {}
+    },
+  }
+
+  return { db, created, updates }
+}
+
+describe('WAL-04 driving compensation', () => {
+  it('posts one DEBIT and consumes the reservation on success', { timeout: 15000 }, async () => {
+    const { db, created, updates } = makeWal04Db()
+    const result = await processDrivingWal04Compensation(db, BASE_EVENT)
+    expect(result.outcome).toBe('debit_posted')
+    if (result.outcome !== 'debit_posted') throw new Error('unreachable')
+    expect(result.amountMinorUnits).toBe(5000n)
+    expect(created.walletTransaction).toHaveLength(1)
+    expect(created.walletTransaction[0].type).toBe('DEBIT')
+    expect(created.walletTransaction[0].metadata?.financialOperationId).toBe('op-1')
+    expect(updates.verticalCompensation[0].data.reservationStatus).toBe('CONSUMED')
+  })
+
+  it('replays idempotently on duplicate delivery without a second debit', async () => {
+    const { db, created } = makeWal04Db({
+      walletTxnByKey: { id: 'wt-existing', amount: 5000n },
+    })
+    const result = await processDrivingWal04Compensation(db, BASE_EVENT)
+    expect(result.outcome).toBe('replay')
+    expect(created.walletTransaction ?? []).toHaveLength(0)
+  })
+
+  it('returns no_wallet_obligation when compensation reservation is absent', async () => {
+    const { db } = makeWal04Db({ compensationStatus: 'NONE' })
+    const result = await processDrivingWal04Compensation(db, BASE_EVENT)
+    expect(result.outcome).toBe('no_wallet_obligation')
+  })
+
+  it('returns insufficient_funding when no PI-attributable CREDIT exists', async () => {
+    const { db } = makeWal04Db({ hasFundingCredit: false })
+    const result = await processDrivingWal04Compensation(db, BASE_EVENT)
+    expect(result.outcome).toBe('insufficient_funding')
+  })
+
+  it('returns insufficient_spendable when wallet balance is below compensation', async () => {
+    // compensationAmount = 5000 minor units ($50); spendable = 1 (Decimal = 1 AUD = 100 minor units)
+    // 100 minor units < 5000 minor units → insufficient
+    const { db } = makeWal04Db({ compensationAmount: 5000n, spendable: 1n })
+    const result = await processDrivingWal04Compensation(db, BASE_EVENT)
+    expect(result.outcome).toBe('insufficient_spendable')
+    if (result.outcome !== 'insufficient_spendable') throw new Error('unreachable')
+    expect(result.required).toBe(5000n)
+  })
+
+  it('returns manual_required when no customer wallet exists', async () => {
+    const { db } = makeWal04Db({ hasWallet: false })
+    const result = await processDrivingWal04Compensation(db, BASE_EVENT)
+    expect(result.outcome).toBe('manual_required')
+  })
+
+  it('issues mandatory acknowledgement only after successful debit post', async () => {
+    const { db, created } = makeWal04Db()
+    const { acknowledged, result } = await consumeDrivingWal04OutcomeEvent(db, BASE_EVENT)
+    expect(acknowledged).toBe(true)
+    expect(result.outcome).toBe('debit_posted')
+    expect(created.verticalOutcomeAcknowledgement).toHaveLength(1)
+    expect(created.verticalOutcomeAcknowledgement[0].result).toBe('CONSUMED')
+  })
+
+  it('does not issue acknowledgement when compensation is insufficient_spendable', async () => {
+    const { db, created } = makeWal04Db({ compensationAmount: 5000n, spendable: 1n })
+    const { acknowledged } = await consumeDrivingWal04OutcomeEvent(db, BASE_EVENT)
+    expect(acknowledged).toBe(false)
+    expect(created.verticalOutcomeAcknowledgement ?? []).toHaveLength(0)
+  })
+
+  it('does not issue acknowledgement when insufficient_funding', async () => {
+    const { db, created } = makeWal04Db({ hasFundingCredit: false })
+    const { acknowledged } = await consumeDrivingWal04OutcomeEvent(db, BASE_EVENT)
+    expect(acknowledged).toBe(false)
+    expect(created.verticalOutcomeAcknowledgement ?? []).toHaveLength(0)
+  })
+
+  it('non-driving-marketplace events are skipped with no_wallet_obligation', async () => {
+    const { db } = makeWal04Db()
+    const result = await processDrivingWal04Compensation(db, { ...BASE_EVENT, sourceDomain: 'tradie_saas' })
+    expect(result.outcome).toBe('no_wallet_obligation')
+  })
+})

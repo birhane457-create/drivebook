@@ -24,9 +24,19 @@ suite('CRIT-2 core contract PostgreSQL enforcement', () => {
       path.join(process.cwd(), 'prisma/migrations/20261226000000_crit2_core_financial_contract/migration.sql'),
       'utf8',
     )
-    await client.query('BEGIN')
-    await client.query(migration)
-    await client.query('COMMIT')
+    try {
+      await client.query('BEGIN')
+      await client.query(migration)
+      await client.query('COMMIT')
+    } catch {
+      // Concurrent suite may have applied the migration in a parallel worker.
+      // Treat as applied when the core tables exist; otherwise rethrow.
+      await client.query('ROLLBACK').catch(() => {})
+      const probe = await client.query(
+        `SELECT 1 FROM information_schema.tables WHERE table_name = 'FinancialOperation'`,
+      )
+      if (probe.rows.length === 0) throw new Error('CRIT-2 migration did not apply and core tables are absent')
+    }
   })
 
   async function seedAnchorAndBasis(): Promise<{ anchorId: string; captureId: string; allocationId: string; scopeKey: string; captureRefId: string }> {

@@ -1,5 +1,6 @@
 import { admitFinancialOperation, type AdmissionResult } from './admission'
 import { computeDrivingCompensationSpec, buildStripeProcessorScope } from '@/lib/driving-financial/refund-policy'
+import { classifyAnchorAdmissionMode } from './anchor-classification'
 
 /**
  * Driving Marketplace issuer adapter: maps each legacy refund issuer onto the
@@ -31,6 +32,13 @@ export type DrivingRefundIssueSpec = {
   walletFundingAvailableMinorUnits?: bigint | null
   reason?: string | null
   idempotencyKey: string
+  /**
+   * When true, this PaymentIntent has pre-existing Stripe refund objects or
+   * legacy Transaction REFUND rows that require a G5 reconciliation pass
+   * before the first admission can succeed. When false (the default), the
+   * anchor is created as NEW_NO_LEGACY (historyStatus = CONFIRMED immediately).
+   */
+  isLegacyPaymentIntent?: boolean
 }
 
 export function coreRefundsEnabled(): boolean {
@@ -45,6 +53,17 @@ export async function issueDrivingRefundOperation(db: any, spec: DrivingRefundIs
   const refundMinor = BigInt(Math.round(Number(spec.refundMajorUnits) * 10 ** exponent))
   const scope = buildStripeProcessorScope({})
   const captureRefId = spec.chargeReferenceId ?? `charge-for-${spec.paymentIntentId}`
+
+  // U-2 resolution: determine the anchor admission mode from local evidence so
+  // new anchors are not unnecessarily blocked by the G5 legacy-reconciliation gate.
+  const anchorMode = spec.isLegacyPaymentIntent !== undefined
+    ? (spec.isLegacyPaymentIntent ? 'LEGACY_IMPORT' as const : 'NEW_NO_LEGACY' as const)
+    : await classifyAnchorAdmissionMode(db, {
+        processorScopeKey: scope.processorScopeKey,
+        paymentReferenceType: 'payment_intent',
+        paymentReferenceId: spec.paymentIntentId,
+        bookingId: spec.bookingId ?? null,
+      })
 
   const result = await admitFinancialOperation(db, {
     sourceDomain: 'driving_marketplace',
@@ -72,6 +91,7 @@ export async function issueDrivingRefundOperation(db: any, spec: DrivingRefundIs
       paymentReferenceId: spec.paymentIntentId,
       currency: spec.currency ?? 'AUD',
       currencyExponent: exponent,
+      admissionMode: anchorMode,
     },
     captures: [
       {
