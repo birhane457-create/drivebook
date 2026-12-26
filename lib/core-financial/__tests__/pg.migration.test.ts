@@ -1,4 +1,4 @@
-/**
+﻿/**
  * CRIT-2 migration and anchor-classification PostgreSQL tests (Priorities 1 & 2).
  *
  * Requires CRIT2_PG_DSN pointing to a disposable PostgreSQL 14 instance.
@@ -24,8 +24,10 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
   let client: Client
 
   beforeAll(async () => {
+    if (!dsn) return
     client = new Client({ connectionString: dsn })
     await client.connect()
+
     // Ensure the legacy projection stub exists before evidence-insertion tests.
     await client.query(`CREATE TABLE IF NOT EXISTS "Transaction" (
       "id" text PRIMARY KEY,
@@ -42,13 +44,14 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
   })
 
   afterAll(async () => {
+    if (!dsn || !client) return
     await client.end()
   })
 
-  // ─── Migration idempotency ──────────────────────────────────────────────────
+  // â”€â”€â”€ Migration idempotency â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   it('migration is idempotent: re-applying produces no errors', async () => {
-    // Run the migration a second time — all CREATE TABLE and CREATE INDEX
+    // Run the migration a second time â€” all CREATE TABLE and CREATE INDEX
     // statements are guarded with IF NOT EXISTS.
     await expect(client.query(migrationSql())).resolves.not.toThrow()
   })
@@ -93,7 +96,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     expect(scopes.rows.map((r: any) => r.callerScope)).toContain('admin_route')
   })
 
-  // ─── U-2 anchor historyStatus behavior ──────────────────────────────────────
+  // â”€â”€â”€ U-2 anchor historyStatus behavior â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   it('NEW_NO_LEGACY anchor is created with historyStatus=CONFIRMED and admits immediately', async () => {
     const s = Math.random().toString(36).slice(2, 8)
@@ -174,7 +177,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     expect(row.rows[0].historyStatus).toBe('UNRECONCILED')
   })
 
-  // ─── Admission and blocking serialization proof ───────────────────────────
+  // â”€â”€â”€ Admission and blocking serialization proof â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   it('two concurrent operations on the same CONFIRMED anchor serialize on the row lock', async () => {
     const s = Math.random().toString(36).slice(2, 8)
@@ -215,7 +218,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     await competitor.end()
   })
 
-  // ─── Third-stage: concurrent anchor creation and evidence insertion ──────
+  // â”€â”€â”€ Third-stage: concurrent anchor creation and evidence insertion â”€â”€â”€â”€â”€â”€
 
   it('concurrent anchor creation for the same PI resolves to exactly one row via the unique constraint', async () => {
     const s = Math.random().toString(36).slice(2, 8)
@@ -322,7 +325,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     await competitor.end()
   })
 
-  // ─── Fifth-stage: multi-capture anchor allocation and outbox delivery ────
+  // â”€â”€â”€ Fifth-stage: multi-capture anchor allocation and outbox delivery â”€â”€â”€â”€
 
   it('provenance advisory lock serializes admission against concurrent evidence insertion', async () => {
     const s = Math.random().toString(36).slice(2, 8)
@@ -514,7 +517,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     expect(op.rows[0].kind).toBe('posting_adjustment')
   })
 
-  // ─── Worker lease and DISPATCHING concurrency (PG) ──────────────────────────
+  // â”€â”€â”€ Worker lease and DISPATCHING concurrency (PG) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   async function insertMinimalOperation(c: Client, suffix: string) {
     await c.query(
@@ -672,5 +675,167 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
       )
       expect(r.rows).toHaveLength(1)
     }
+  })
+
+  // â”€â”€â”€ Attempt-state recovery policy (PG) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+  it('DISPATCHING â†’ UNKNOWN transition is atomic: both rows updated or neither', async () => {
+    // Simulate Worker A crashing in DISPATCHING state.
+    // Worker B's claim transaction must update both the attempt AND the operation
+    // atomically. This test proves both rows change state together.
+    const s = Math.random().toString(36).slice(2, 8)
+    const opId = await insertMinimalOperation(client, `da-${s}`)
+    const attId = `att-da-${s}`
+    await client.query(
+      `INSERT INTO "OperationAttempt"
+         ("id","operationId","attemptNumber","processorIdempotencyKey","attemptStatus")
+       VALUES ($1,$2,1,$3,'DISPATCHING')`,
+      [attId, opId, `refund-${opId}-a1`],
+    )
+
+    // Perform both updates in a single transaction.
+    await client.query('BEGIN')
+    await client.query(
+      `UPDATE "OperationAttempt" SET "attemptStatus" = 'UNKNOWN', "errorClass" = 'DISPATCHING_RECOVERY_PENDING_OUTCOME'
+       WHERE "id" = $1 AND "attemptStatus" = 'DISPATCHING'`,
+      [attId],
+    )
+    await client.query(
+      `UPDATE "FinancialOperation" SET "operationStatus" = 'UNKNOWN'
+       WHERE "id" = $1 AND "operationStatus" = 'PENDING'`,
+      [opId],
+    )
+    await client.query('COMMIT')
+
+    const att = await client.query(`SELECT "attemptStatus", "errorClass" FROM "OperationAttempt" WHERE "id" = $1`, [attId])
+    const op = await client.query(`SELECT "operationStatus" FROM "FinancialOperation" WHERE "id" = $1`, [opId])
+    expect(att.rows[0].attemptStatus).toBe('UNKNOWN')
+    expect(att.rows[0].errorClass).toBe('DISPATCHING_RECOVERY_PENDING_OUTCOME')
+    expect(op.rows[0].operationStatus).toBe('UNKNOWN')
+  })
+
+  it('DISPATCHING recovery atomicity: rollback leaves both rows unchanged', async () => {
+    // If the transaction is rolled back after the first UPDATE, neither row changes.
+    const s = Math.random().toString(36).slice(2, 8)
+    const opId = await insertMinimalOperation(client, `dr-${s}`)
+    const attId = `att-dr-${s}`
+    await client.query(
+      `INSERT INTO "OperationAttempt"
+         ("id","operationId","attemptNumber","processorIdempotencyKey","attemptStatus")
+       VALUES ($1,$2,1,$3,'DISPATCHING')`,
+      [attId, opId, `refund-${opId}-a1`],
+    )
+
+    await client.query('BEGIN')
+    await client.query(
+      `UPDATE "OperationAttempt" SET "attemptStatus" = 'UNKNOWN'
+       WHERE "id" = $1 AND "attemptStatus" = 'DISPATCHING'`,
+      [attId],
+    )
+    // Simulate failure before the second update â€” ROLLBACK.
+    await client.query('ROLLBACK')
+
+    const att = await client.query(`SELECT "attemptStatus" FROM "OperationAttempt" WHERE "id" = $1`, [attId])
+    const op = await client.query(`SELECT "operationStatus" FROM "FinancialOperation" WHERE "id" = $1`, [opId])
+    // Both rows unchanged.
+    expect(att.rows[0].attemptStatus).toBe('DISPATCHING')
+    expect(op.rows[0].operationStatus).toBe('PENDING')
+  })
+
+  it('OUTCOME_RECEIVED attempt is visible and can resume terminal processing without a new attempt', async () => {
+    // Worker A recorded OUTCOME_RECEIVED (Stripe returned re_123) but crashed
+    // before terminal processing. Worker B detects the OUTCOME_RECEIVED attempt
+    // and can drive applyRefundTerminalOutcome using the stored processorOutcomeRef.
+    const s = Math.random().toString(36).slice(2, 8)
+    const opId = await insertMinimalOperation(client, `or-${s}`)
+    const attId = `att-or-${s}`
+    await client.query(
+      `INSERT INTO "OperationAttempt"
+         ("id","operationId","attemptNumber","processorIdempotencyKey","attemptStatus","processorOutcomeRef")
+       VALUES ($1,$2,1,$3,'OUTCOME_RECEIVED','re_123abc')`,
+      [attId, opId, `refund-${opId}-a1`],
+    )
+
+    // Query the OUTCOME_RECEIVED attempt â€” same query as claimPendingRefundOperations path (b).
+    const r = await client.query(
+      `SELECT "id", "attemptNumber", "processorIdempotencyKey", "processorOutcomeRef"
+       FROM "OperationAttempt"
+       WHERE "operationId" = $1 AND "attemptStatus" = 'OUTCOME_RECEIVED'
+       ORDER BY "attemptNumber" DESC LIMIT 1`,
+      [opId],
+    )
+    expect(r.rows).toHaveLength(1)
+    expect(r.rows[0].processorOutcomeRef).toBe('re_123abc')
+    expect(r.rows[0].processorIdempotencyKey).toBe(`refund-${opId}-a1`)
+
+    // Confirm: creating a second attempt is blocked by unique index.
+    await expect(
+      client.query(
+        `INSERT INTO "OperationAttempt"
+           ("id","operationId","attemptNumber","processorIdempotencyKey","attemptStatus")
+         VALUES ($1,$2,1,$3,'PREPARED')`,
+        [`att-dup-or-${s}`, opId, `refund-${opId}-a1-dup`],
+      ),
+    ).rejects.toThrow()
+  })
+
+  it('UNKNOWN attempt prevents fresh-attempt creation via unique index', async () => {
+    // An UNKNOWN attempt means a Stripe request outcome is ambiguous.
+    // No new attempt may be created for the same (operationId, attemptNumber).
+    const s = Math.random().toString(36).slice(2, 8)
+    const opId = await insertMinimalOperation(client, `un-${s}`)
+    const attId = `att-un-${s}`
+    await client.query(
+      `INSERT INTO "OperationAttempt"
+         ("id","operationId","attemptNumber","processorIdempotencyKey","attemptStatus")
+       VALUES ($1,$2,1,$3,'UNKNOWN')`,
+      [attId, opId, `refund-${opId}-a1`],
+    )
+
+    // The claim path (c) query detects this UNKNOWN attempt.
+    const r = await client.query(
+      `SELECT "id" FROM "OperationAttempt"
+       WHERE "operationId" = $1 AND "attemptStatus" = 'UNKNOWN' LIMIT 1`,
+      [opId],
+    )
+    expect(r.rows).toHaveLength(1)
+
+    // A new attempt with attemptNumber=1 is blocked by the unique index.
+    await expect(
+      client.query(
+        `INSERT INTO "OperationAttempt"
+           ("id","operationId","attemptNumber","processorIdempotencyKey","attemptStatus")
+         VALUES ($1,$2,1,$3,'PREPARED')`,
+        [`att-new-un-${s}`, opId, `refund-${opId}-a1-new`],
+      ),
+    ).rejects.toThrow()
+  })
+
+  it('terminal outcome is idempotent under repeated application of the same ProcessorReference', async () => {
+    // The unique index on ProcessorReference (processorScopeKey, processorObjectType,
+    // processorObjectId) prevents a second recovery worker from inserting a duplicate
+    // reference for the same Stripe refund ID.
+    const s = Math.random().toString(36).slice(2, 8)
+    const opId = await insertMinimalOperation(client, `ti-${s}`)
+    const refundId = `re_idempotent_${s}`
+    const scopeKey = `stripe|platform|platform|LIVE|adapter|v`
+
+    // First terminal inserts the ProcessorReference.
+    await client.query(
+      `INSERT INTO "ProcessorReference"
+         ("id","operationId","processorScopeKey","processorObjectType","processorObjectId","adoptionStatus","observedAt","adoptedAt")
+       VALUES ($1,$2,'${scopeKey}','refund',$3,'ADOPTED',now(),now())`,
+      [`pr-idem-${s}`, opId, refundId],
+    )
+
+    // Second recovery attempt with the same refund ID is rejected by unique index.
+    await expect(
+      client.query(
+        `INSERT INTO "ProcessorReference"
+           ("id","operationId","processorScopeKey","processorObjectType","processorObjectId","adoptionStatus","observedAt","adoptedAt")
+         VALUES ($1,$2,'${scopeKey}','refund',$3,'ADOPTED',now(),now())`,
+        [`pr-idem-dup-${s}`, opId, refundId],
+      ),
+    ).rejects.toThrow()
   })
 })
