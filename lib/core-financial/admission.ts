@@ -241,6 +241,15 @@ export async function admitFinancialOperation(db: any, input: AdmissionInput): P
       anchorId = anchor.id
       await tx.$queryRawUnsafe('SELECT "id" FROM "FinancialAnchor" WHERE "id" = $1 FOR UPDATE', anchor.id)
 
+      // Fifth-stage concurrency closure: serialize this admission against any
+      // concurrent legacy-evidence insertion for the same PaymentIntent by
+      // acquiring the PI-scoped provenance advisory lock before the evidence
+      // recheck. Both orderings are now safe: the insert either commits before
+      // the lock is acquired (recheck sees it) or blocks until admission
+      // completes (next admission's recheck sees it).
+      const { acquirePaymentIntentProvenanceLock } = await import('./provenance-lock')
+      await acquirePaymentIntentProvenanceLock(tx, a.paymentReferenceId)
+
       // U-2 race closure: legacy refund evidence inserted between classification
       // and this locked transaction must downgrade a NEW_NO_LEGACY-classified
       // anchor to UNRECONCILED and block admission pending G5. The evidence

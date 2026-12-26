@@ -50,6 +50,7 @@ export function makeFakeDb(fixtures: {
       return fn(db)
     },
     async $queryRawUnsafe(sql: string) {
+      if (sql.includes('pg_advisory_xact_lock')) return [{}]
       if (sql.includes('FROM "FinancialOperation"') && sql.includes('FOR UPDATE')) {
         const fixtureRow = Object.values(fixtures.operationById ?? {})[0]
         return [fixtureRow ?? { operationStatus: fixtures.operationStatusForLock ?? 'PENDING', kind: 'refund', amountMinorUnits: '5000', currency: 'AUD', anchorId: 'anchor-1' }]

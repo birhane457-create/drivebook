@@ -121,6 +121,38 @@ describe('admission contract', () => {
     expect(updates.financialAnchor?.[0]?.data.capturedMinorUnits).toBe(10000n)
   })
 
+  it('admits a posting_adjustment operation with its extension atomically and no anchor or reservation', async () => {
+    const { db, created } = makeFakeDb({ domain: { driving_marketplace: domainRow }, callerScope: { admin_route: scopeRow } })
+    const result = await admitFinancialOperation(db, {
+      ...baseInput(),
+      kind: 'posting_adjustment' as const,
+      anchor: undefined,
+      captures: undefined,
+      fundingAllocations: undefined,
+      compensation: null,
+      processorRequestAttrs: {
+        postingPurpose: 'wallet_correction',
+        originalPostingReference: 'wt-123',
+        adjustmentReason: 'insufficient_prior_debit',
+        adjustmentType: 'reversal',
+        authorizationReference: 'auth-1',
+      },
+      verticalAllocationRefs: [],
+    })
+    expect(result.status).toBe('admitted')
+    expect(created.financialOperation).toHaveLength(1)
+    expect(created.financialOperation[0]).toMatchObject({ kind: 'posting_adjustment', operationStatus: 'PENDING' })
+    expect(created.postingAdjustmentExtension).toHaveLength(1)
+    expect(created.postingAdjustmentExtension[0]).toMatchObject({
+      postingPurpose: 'wallet_correction',
+      adjustmentReason: 'insufficient_prior_debit',
+      adjustmentType: 'reversal',
+    })
+    expect(created.paymentRefundReservation ?? []).toHaveLength(0)
+    expect(created.verticalCompensationReservation ?? []).toHaveLength(0)
+    expect(created.financialAnchor ?? []).toHaveLength(0)
+  })
+
   it('routes over-capacity requests to MANUAL with the requested amount and no reservation', async () => {
     const { db, created } = makeFakeDb({
       domain: { driving_marketplace: domainRow },

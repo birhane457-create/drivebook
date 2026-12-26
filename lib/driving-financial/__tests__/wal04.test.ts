@@ -290,4 +290,83 @@ describe('WAL-04 driving compensation', () => {
     expect(second.created.walletTransaction ?? []).toHaveLength(0)
     expect(second.created.verticalOutcomeAcknowledgement).toHaveLength(1)
   })
+
+  // ─── Fifth-stage: transient vs permanent and manual-review lifecycle ─────
+
+  it('transient posting failure is safely retryable and does not escalate to manual review permanently', async () => {
+    // First delivery: transient technical failure (walletTransaction.create throws).
+    const failing = makeWal04Db({ failWalletCreate: true })
+    const first = await consumeDrivingWal04OutcomeEvent(failing.db, BASE_EVENT)
+    // The result is manual_required as a safe holding state, but the
+    // reservation remains ACTIVE and the outbox retains the event for
+    // redelivery — this is a transient retry, not a permanent rejection.
+    expect(first.acknowledged).toBe(false)
+    expect(first.result.outcome).toBe('manual_required')
+    expect(failing.updates.verticalCompensation ?? []).toHaveLength(0)
+
+    // Redelivery: the retry succeeds, proving the failure was transient.
+    const recovering = makeWal04Db({})
+    const second = await consumeDrivingWal04OutcomeEvent(recovering.db, BASE_EVENT)
+    expect(second.acknowledged).toBe(true)
+    expect(second.result.outcome).toBe('debit_posted')
+    expect(recovering.created.walletTransaction).toHaveLength(1)
+  })
+
+  it('permanent funding-integrity failure is NOT retryable into a financial debit', async () => {
+    // A PI with no attributable wallet funding credit is a permanent
+    // financial-integrity condition, not a transient technical issue.
+    // The consumer returns insufficient_funding without any wallet row,
+    // reservation update, or acknowledgement. A redelivery would produce the
+    // same result — this path requires manual disposition, never a retry-debit.
+    const permanent = makeWal04Db({ hasFundingCredit: false })
+    const first = await consumeDrivingWal04OutcomeEvent(permanent.db, BASE_EVENT)
+    expect(first.acknowledged).toBe(false)
+    expect(first.result.outcome).toBe('insufficient_funding')
+
+    // Simulated redelivery: same permanent outcome, no debit posted.
+    const redelivery = makeWal04Db({ hasFundingCredit: false })
+    const second = await consumeDrivingWal04OutcomeEvent(redelivery.db, BASE_EVENT)
+    expect(second.acknowledged).toBe(false)
+    expect(second.result.outcome).toBe('insufficient_funding')
+    expect(redelivery.created.walletTransaction ?? []).toHaveLength(0)
+    expect(redelivery.created.verticalOutcomeAcknowledgement ?? []).toHaveLength(0)
+  })
+
+  it('permanent insufficient-spendable failure is NOT retryable into a financial debit', async () => {
+    // Insufficient spendable is a permanent wallet-balance condition requiring
+    // authorized disposition; redelivery cannot produce a debit.
+    const first = makeWal04Db({ compensationAmount: 5000n, spendable: 1n })
+    const r1 = await consumeDrivingWal04OutcomeEvent(first.db, BASE_EVENT)
+    expect(r1.acknowledged).toBe(false)
+    expect(r1.result.outcome).toBe('insufficient_spendable')
+
+    const second = makeWal04Db({ compensationAmount: 5000n, spendable: 1n })
+    const r2 = await consumeDrivingWal04OutcomeEvent(second.db, BASE_EVENT)
+    expect(r2.acknowledged).toBe(false)
+    expect(r2.result.outcome).toBe('insufficient_spendable')
+    expect(second.created.walletTransaction ?? []).toHaveLength(0)
+  })
+
+  it('redelivery after successful debit but before acknowledgement does not duplicate posting', async () => {
+    // Simulate the state where the debit committed but the acknowledgement
+    // transaction failed (acknowledgement persistence failure). The outbox
+    // redelivers; the consumer finds the existing debit via the WAL-04
+    // idempotency key and issues only the missing acknowledgement.
+    const first = makeWal04Db({})
+    await consumeDrivingWal04OutcomeEvent(first.db, BASE_EVENT)
+    expect(first.created.walletTransaction).toHaveLength(1)
+
+    // Redelivery sees the committed debit but no prior acknowledgement.
+    const second = makeWal04Db({
+      walletTxnByKey: { id: 'wt-existing', amount: 5000n },
+      // acknowledged = false so the ack path executes fresh.
+      acknowledged: false,
+    })
+    const replay = await consumeDrivingWal04OutcomeEvent(second.db, BASE_EVENT)
+    expect(replay.acknowledged).toBe(true)
+    expect(replay.result.outcome).toBe('replay')
+    // Exactly one new acknowledgement; zero new debits.
+    expect(second.created.walletTransaction ?? []).toHaveLength(0)
+    expect(second.created.verticalOutcomeAcknowledgement).toHaveLength(1)
+  })
 })

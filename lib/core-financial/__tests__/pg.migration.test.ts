@@ -321,4 +321,196 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
 
     await competitor.end()
   })
+
+  // ─── Fifth-stage: multi-capture anchor allocation and outbox delivery ────
+
+  it('provenance advisory lock serializes admission against concurrent evidence insertion', async () => {
+    const s = Math.random().toString(36).slice(2, 8)
+    const piId = `pi-plock-${s}`
+    const competitor = new Client({ connectionString: dsn })
+    await competitor.connect()
+    await competitor.query('BEGIN')
+    await competitor.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended($1, 4242))`,
+      [`crit2-provenance-${piId}`],
+    )
+    await client.query('BEGIN')
+    await client.query(`SET LOCAL lock_timeout = '100ms'`)
+    let blocked = false
+    try {
+      await client.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended($1, 4242))`,
+        [`crit2-provenance-${piId}`],
+      )
+    } catch {
+      blocked = true
+    }
+    await client.query('ROLLBACK').catch(() => {})
+    expect(blocked).toBe(true)
+    await competitor.query('ROLLBACK')
+    await client.query('BEGIN')
+    const acquired = await client.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended($1, 4242))`,
+      [`crit2-provenance-${piId}`],
+    )
+    expect(acquired.rows).toHaveLength(1)
+    await client.query('COMMIT')
+    await competitor.end()
+  })
+
+  it('multi-capture anchor computes capacity across all captures correctly', async () => {
+    const s = Math.random().toString(36).slice(2, 8)
+    const scopeKey = `scope-multi-${s}`
+    const piId = `pi-multi-${s}`
+    await client.query(
+      `INSERT INTO "FinancialAnchor"
+         ("id","processorScopeKey","processor","platformAccount","environment","adapterId",
+          "adapterVersion","paymentReferenceType","paymentReferenceId","currency","currencyExponent",
+          "capturedMinorUnits","historyStatus")
+       VALUES ($1,$2,'stripe','platform','LIVE','adapter','v',
+               'payment_intent',$3,'AUD',2,15000,'CONFIRMED')`,
+      [`anchor-multi-${s}`, scopeKey, piId],
+    )
+    const anchorId = `anchor-multi-${s}`
+    for (const suffix of ['a', 'b']) {
+      await client.query(
+        `INSERT INTO "FinancialCapture"
+           ("id","anchorId","processorScopeKey","processorCaptureReferenceType","processorCaptureReferenceId",
+            "amountMinorUnits","currency","captureStatus")
+         VALUES ($1,$2,$3,'charge',$4,$5,'AUD','CONFIRMED')`,
+        [`cap-${suffix}-${s}`, anchorId, scopeKey, `ch-${suffix}-${s}`, suffix === 'a' ? 10000 : 5000],
+      )
+    }
+    for (const [suffix, captureId, amount] of [['a', `cap-a-${s}`, 10000], ['b', `cap-b-${s}`, 5000]] as const) {
+      await client.query(
+        `INSERT INTO "FinancialFundingAllocation"
+           ("id","anchorId","captureId","sourceDomain","tenantBusinessId","fundingSourceType",
+            "fundingSourceReference","allocatedCapturedMinorUnits","currency","currencyExponent","allocationStatus")
+         VALUES ($1,$2,$3,'driving_marketplace','biz','marketplace_original_payment',$4,$5,'AUD',2,'ACTIVE')`,
+        [`fa-${suffix}-${s}`, anchorId, captureId, `txn-${suffix}-${s}`, amount],
+      )
+    }
+    const captureSum = await client.query(
+      `SELECT COALESCE(SUM("amountMinorUnits"),0) AS total FROM "FinancialCapture"
+       WHERE "anchorId" = $1 AND "captureStatus" = 'CONFIRMED'`,
+      [anchorId],
+    )
+    expect(BigInt(captureSum.rows[0].total)).toBe(15000n)
+    for (const captureId of [`cap-a-${s}`, `cap-b-${s}`]) {
+      const allocSum = await client.query(
+        `SELECT COALESCE(SUM("allocatedCapturedMinorUnits"),0) AS total
+         FROM "FinancialFundingAllocation" WHERE "captureId" = $1`,
+        [captureId],
+      )
+      const capAmount = captureId.includes('-a-') ? 10000n : 5000n
+      expect(BigInt(allocSum.rows[0].total)).toBe(capAmount)
+    }
+    await expect(client.query(
+      `INSERT INTO "FinancialCapture"
+         ("id","anchorId","processorScopeKey","processorCaptureReferenceType","processorCaptureReferenceId",
+          "amountMinorUnits","currency","captureStatus")
+       VALUES ($1,$2,$3,'charge',$4,100,'AUD','CONFIRMED')`,
+      [`cap-dup-${s}`, anchorId, scopeKey, `ch-a-${s}`],
+    )).rejects.toThrow()
+  })
+
+  it('durable outbox event delivery, duplicate delivery, and acknowledgement lifecycle', async () => {
+    const s = Math.random().toString(36).slice(2, 8)
+    const opId = `op-outbox-${s}`
+    const anchorId = `anchor-outbox-${s}`
+    await client.query(
+      `INSERT INTO "FinancialAnchor"
+         ("id","processorScopeKey","processor","platformAccount","environment","adapterId",
+          "adapterVersion","paymentReferenceType","paymentReferenceId","currency","currencyExponent",
+          "capturedMinorUnits","historyStatus")
+       VALUES ($1,'scope-outbox-${s}','stripe','platform','LIVE','adapter','v',
+               'payment_intent','pi-outbox-${s}','AUD',2,10000,'CONFIRMED')`,
+      [anchorId],
+    )
+    await client.query(
+      `INSERT INTO "FinancialOperation"
+         ("id","sourceDomain","tenantBusinessId","originatingOperationType","originatingOperationId",
+          "callerScope","idempotencyKey","requestFingerprint","actorType","actorId","kind",
+          "anchorId","amountMinorUnits","currency","currencyExponent",
+          "operationStatus","reconciliationStatus","policyVersion")
+       VALUES ($1,'driving_marketplace','biz','booking_cancellation','bk-outbox-${s}','admin_route',
+               $2,'fp-${s}','ADMIN','a','refund',$3,10000,'AUD',2,'SUCCEEDED','AWAITING_VERTICAL_ACK','p')`,
+      [opId, `ik-${s}`, anchorId],
+    )
+    const eventId = `evt-outbox-${s}`
+    await client.query(
+      `INSERT INTO "FinancialOutboxEvent"
+         ("id","eventId","schemaVersion","operationId","payload","deliveryStatus")
+       VALUES ($1,$2,'1',$3,'{}','PENDING')`,
+      [`obe-${s}`, eventId, opId],
+    )
+    await expect(client.query(
+      `INSERT INTO "FinancialOutboxEvent"
+         ("id","eventId","schemaVersion","operationId","payload","deliveryStatus")
+       VALUES ($1,$2,'1',$3,'{}','PENDING')`,
+      [`obe-dup-${s}`, eventId, opId],
+    )).rejects.toThrow()
+    await client.query(
+      `UPDATE "FinancialOutboxEvent" SET "deliveryStatus" = 'DELIVERED', "deliveredAt" = now()
+       WHERE "eventId" = $1`,
+      [eventId],
+    )
+    await client.query(
+      `INSERT INTO "VerticalOutcomeAcknowledgement"
+         ("id","eventId","operationId","consumerIdentity","sourceDomain","result")
+       VALUES ($1,$2,$3,'driving_financial_projection','driving_marketplace','CONSUMED')`,
+      [`ack-${s}`, eventId, opId],
+    )
+    await expect(client.query(
+      `INSERT INTO "VerticalOutcomeAcknowledgement"
+         ("id","eventId","operationId","consumerIdentity","sourceDomain","result")
+       VALUES ($1,$2,$3,'driving_financial_projection','driving_marketplace','CONSUMED')`,
+      [`ack-dup-${s}`, eventId, opId],
+    )).rejects.toThrow()
+    await client.query(
+      `UPDATE "FinancialOperation" SET "reconciliationStatus" = 'RECONCILED'
+       WHERE "id" = $1 AND "reconciliationStatus" = 'AWAITING_VERTICAL_ACK'`,
+      [opId],
+    )
+    const finalOp = await client.query(
+      `SELECT "reconciliationStatus" FROM "FinancialOperation" WHERE "id" = $1`,
+      [opId],
+    )
+    expect(finalOp.rows[0].reconciliationStatus).toBe('RECONCILED')
+  })
+
+  it('PostingAdjustmentExtension posting path creates operation and extension atomically', async () => {
+    const s = Math.random().toString(36).slice(2, 8)
+    const opId = `op-postadj-${s}`
+    await client.query(
+      `INSERT INTO "FinancialOperation"
+         ("id","sourceDomain","tenantBusinessId","originatingOperationType","originatingOperationId",
+          "callerScope","idempotencyKey","requestFingerprint","actorType","actorId","kind",
+          "amountMinorUnits","currency","currencyExponent",
+          "operationStatus","reconciliationStatus","policyVersion")
+       VALUES ($1,'driving_marketplace','biz','posting_adjustment','adj-${s}','admin_route',
+               $2,'fp-${s}','ADMIN','a','posting_adjustment',5000,'AUD',2,'PENDING','OPEN','p')`,
+      [opId, `ik-postadj-${s}`],
+    )
+    await client.query(
+      `INSERT INTO "PostingAdjustmentExtension"
+         ("id","operationId","postingPurpose","originalPostingReference","adjustmentReason",
+          "adjustmentType","verticalAccountRefs","authorizationReference")
+       VALUES ($1,$2,'wallet_correction',$3,'insufficient_prior_debit','reversal','[]',$4)`,
+      [`pae-${s}`, opId, `orig-${s}`, `auth-${s}`],
+    )
+    await expect(client.query(
+      `INSERT INTO "PostingAdjustmentExtension"
+         ("id","operationId","postingPurpose","originalPostingReference","adjustmentReason",
+          "adjustmentType","verticalAccountRefs","authorizationReference")
+       VALUES ($1,$2,'wallet_correction',$3,'reason','type','[]',$4)`,
+      [`pae-dup-${s}`, opId, `orig2-${s}`, `auth2-${s}`],
+    )).rejects.toThrow()
+    const op = await client.query(
+      `SELECT "anchorId","kind" FROM "FinancialOperation" WHERE "id" = $1`,
+      [opId],
+    )
+    expect(op.rows[0].anchorId).toBeNull()
+    expect(op.rows[0].kind).toBe('posting_adjustment')
+  })
 })

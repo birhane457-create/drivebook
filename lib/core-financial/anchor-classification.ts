@@ -36,6 +36,50 @@
  */
 export const CORE_FINANCIAL_CONTRACT_EPOCH_MS = Date.parse('2026-12-26T00:00:00Z')
 
+/**
+ * Provenance record contract: the authoritative BOOKING_PAYMENT Transaction row
+ * for a PaymentIntent is the one carrying `stripePaymentIntentId` equal to the
+ * PI. Its `createdAt` is the database row-creation timestamp. Writers verified
+ * by source inventory:
+ *
+ *   Webhook payment confirmation paths (stripe webhook ~647, ~1356, ~1517):
+ *     createdAt = row creation at payment confirmation time; row carries
+ *     stripePaymentIntentId. These are the authoritative card-paid
+ *     confirmations — the classifier's target population.
+ *
+ *   Wallet-funded booking paths (batch ~763, authenticated ~658, package
+ *     confirm ~377, booking-service ~691/~1932, wallet-booking-post-commit
+ *     ~108, book-later ~323): these rows carry NO stripePaymentIntentId for
+ *     the PI being classified — they are wallet-funded, not card-paid, so the
+ *     classifier's `stripePaymentIntentId: piId` filter never selects them.
+ *     Their createdAt semantics are therefore irrelevant to PI provenance.
+ *
+ *   SaaS payment (~603): carries its own PI in a separate field path; the
+ *     classifier's `stripePaymentIntentId` filter selects it only when that
+ *     field matches the PI, which is the correct SaaS confirmation semantics.
+ *
+ *   Payment service (~126): creates status PENDING rows carrying an optional
+ *     `stripePaymentIntentId`; the classifier's filter selects only rows whose
+ *     PI matches, which is correct. PENDING rows created before payment
+ *     confirmation still carry the PI at creation time, so the row's createdAt
+ *     may precede the payment confirmation — but the epoch check is against
+ *     row creation, and a pre-epoch PI confirmed post-epoch would carry a
+ *     post-epoch row in the webhook path. The PENDING row from the payment
+ *     service predates it and would classify the PI as legacy — conservative,
+ *   which is safe.
+ *
+ * Delayed local record creation (a PI confirmed pre-epoch whose BOOKING_PAYMENT
+ * row arrives post-epoch) would misclassify as NEW_NO_LEGACY. This cannot
+ * occur for webhook-path rows (they are created synchronously inside the
+ * confirmation transaction), but the payment-service PENDING row could in
+ * principle arrive late for a pre-epoch PI. The conservative direction is
+ * preserved because the classifier queries the earliest createdAt row; a
+ * pre-epoch PENDING row from the payment service would dominate a post-epoch
+ * webhook row, classifying legacy — safe. The unsafe direction (post-epoch row
+ * for a pre-epoch PI with no earlier local row) is only constructible through
+ * the wallet-funded paths, which the `stripePaymentIntentId` filter excludes.
+ */
+
 export type AnchorClassification = 'NEW_NO_LEGACY' | 'LEGACY_IMPORT' | 'EXISTING_CONFIRMED'
 
 export async function classifyAnchorAdmissionMode(
