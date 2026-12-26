@@ -119,9 +119,11 @@ export async function classifyAnchorAdmissionMode(
   //       These rows do not carry stripePaymentIntentId; resolve through the
   //       parent Transaction.
   //    c) Booking.stripeRefundId set on the booking carrying this PI.
-  //    d) ExternalProcessorOutcome records from the out-of-band Stripe refund
-  //       webhook path (REFUND_SYNCED) that updates the original Transaction
-  //       but does not create a REFUND row.
+  //    d) LedgerEntry of type REFUND_SYNCED with metadata.piId = piId.
+  //       The handleChargeRefunded() webhook handler writes this entry for
+  //       out-of-band Stripe Dashboard refunds. It does NOT create an
+  //       ExternalProcessorOutcome and does NOT set Booking.stripeRefundId.
+  //       The entry's metadata stores the PI as key "piId", not "paymentIntentId".
 
   const legacyRefundRow = await (db as any).transaction.findFirst({
     where: {
@@ -164,12 +166,13 @@ export async function classifyAnchorAdmissionMode(
 
   if (legacyBookingMarker) return 'LEGACY_IMPORT'
 
-  const externalOutcomeRow = await db.externalProcessorOutcome.findFirst({
-    where: { metadata: { path: ['paymentIntentId'], equals: piId } } as any,
+  // Out-of-band Stripe refund: LedgerEntry REFUND_SYNCED with metadata.piId.
+  const refundSyncedEntry = await (db as any).ledgerEntry.findFirst({
+    where: { type: 'REFUND_SYNCED', metadata: { path: ['piId'], equals: piId } } as any,
     select: { id: true },
   })
 
-  if (externalOutcomeRow) return 'LEGACY_IMPORT'
+  if (refundSyncedEntry) return 'LEGACY_IMPORT'
 
   // 3. Provenance: NEW_NO_LEGACY requires affirmative contract-era creation
   //    evidence. The durable record is the BOOKING_PAYMENT Transaction row
@@ -297,8 +300,14 @@ export async function hasLegacyRefundEvidenceForPaymentIntent(
   // Check 3: ExternalProcessorOutcome rows recording an out-of-band Stripe
   // refund webhook (REFUND_SYNCED path that updates the original Transaction
   // but does not create a REFUND row).
-  const externalOutcome = await (db as any).externalProcessorOutcome.findFirst({
-    where: { metadata: { path: ['paymentIntentId'], equals: piId } } as any,
+  //
+  // The handleChargeRefunded() webhook handler writes a LedgerEntry of type
+  // REFUND_SYNCED with metadata { piId: piId, ... }. It does NOT create an
+  // ExternalProcessorOutcome, does NOT set Booking.stripeRefundId.
+  // The ExternalProcessorOutcome query path is therefore always empty for this
+  // evidence type. The correct query is against LedgerEntry by metadata.piId.
+  const externalOutcome = await (db as any).ledgerEntry.findFirst({
+    where: { type: 'REFUND_SYNCED', metadata: { path: ['piId'], equals: piId } } as any,
     select: { id: true },
   })
   if (externalOutcome) return true

@@ -1,4 +1,4 @@
-import { createNextAttempt, markAttemptDispatching, markAttemptUnknown, recordAttemptOutcome } from './attempts'
+import { markAttemptDispatching, markAttemptUnknown, recordAttemptOutcome } from './attempts'
 import { applyRefundTerminalOutcome } from './terminal'
 import { buildStripeProcessorScope } from '@/lib/driving-financial/refund-policy'
 
@@ -20,15 +20,36 @@ export type WorkerClaim = {
   processorScopeKey: string
   principalMinorUnits: bigint
   currency: string
+  /** Pre-committed attempt — created atomically inside the claim transaction. */
+  attemptId: string
+  attemptNumber: number
+  processorIdempotencyKey: string
 }
 
 export async function claimPendingRefundOperations(db: any, limit = 5): Promise<WorkerClaim[]> {
-  // Exclusive claim via SELECT FOR UPDATE SKIP LOCKED then immediate status
-  // stamp. This prevents two concurrent worker calls from claiming the same
-  // operation and creating two attempts with different idempotency keys.
-  // The status is set to 'DISPATCHING' atomically within the claim transaction;
-  // createNextAttempt subsequently asserts the PENDING state and will reject
-  // any row already stamped DISPATCHING by a competing worker.
+  // Claim via SELECT FOR UPDATE SKIP LOCKED + atomic attempt creation.
+  //
+  // Concurrency design:
+  //   The operation status stays PENDING throughout. 'DISPATCHING' is not in
+  //   the FinancialOperation_status_check constraint and must never be used as
+  //   an operation-level status.
+  //
+  //   The exclusive claim is established by the row lock held inside the
+  //   transaction. A second concurrent worker that runs SELECT FOR UPDATE
+  //   SKIP LOCKED in its own transaction will skip already-locked rows and
+  //   cannot select the same operation. After this transaction commits, the
+  //   lock is released — but the committed PREPARED attempt record is the
+  //   durable marker that this operation is in-flight.
+  //
+  // Crash recovery:
+  //   If the worker crashes after this transaction commits but before dispatch,
+  //   the next poll finds the operation still PENDING with a PREPARED attempt.
+  //   It reuses that attempt and its idempotency key rather than creating a
+  //   second attempt with a different key. See the existingAttempts check below.
+  //
+  // Idempotency key commitment:
+  //   The key is committed before any Stripe call. A worker crash mid-dispatch
+  //   will not create a second attempt with a different key on the next retry.
   const claims: WorkerClaim[] = []
   await db.$transaction(async (tx: any) => {
     const rows: any[] = await tx.$queryRawUnsafe(
@@ -42,20 +63,53 @@ export async function claimPendingRefundOperations(db: any, limit = 5): Promise<
        FOR UPDATE OF fo SKIP LOCKED`,
       limit,
     )
-    if (rows.length === 0) return
-    const ids = rows.map((r: any) => r.id)
-    await tx.$queryRawUnsafe(
-      `UPDATE "FinancialOperation" SET "operationStatus" = 'DISPATCHING'
-       WHERE "id" = ANY($1::text[])`,
-      ids,
-    )
     for (const r of rows) {
+      // Crash-recovery: reuse an existing PREPARED attempt if present.
+      const existingAttempts: any[] = await tx.$queryRawUnsafe(
+        `SELECT "id", "attemptNumber", "processorIdempotencyKey"
+         FROM "OperationAttempt"
+         WHERE "operationId" = $1 AND "attemptStatus" = 'PREPARED'
+         ORDER BY "attemptNumber" DESC
+         LIMIT 1`,
+        r.id,
+      )
+      let attemptId: string
+      let attemptNumber: number
+      let processorIdempotencyKey: string
+
+      if (existingAttempts.length > 0) {
+        const existing = existingAttempts[0]
+        attemptId = existing.id
+        attemptNumber = existing.attemptNumber
+        processorIdempotencyKey = existing.processorIdempotencyKey
+      } else {
+        const seqRows: any[] = await tx.$queryRawUnsafe(
+          `SELECT COALESCE(MAX("attemptNumber"),0)+1 AS n
+           FROM "OperationAttempt" WHERE "operationId" = $1`,
+          r.id,
+        )
+        attemptNumber = Number(seqRows?.[0]?.n ?? 1)
+        processorIdempotencyKey = `refund-${r.id}-a${attemptNumber}`
+        const created = await tx.operationAttempt.create({
+          data: {
+            operationId: r.id,
+            attemptNumber,
+            processorIdempotencyKey,
+            attemptStatus: 'PREPARED',
+          },
+        })
+        attemptId = created.id
+      }
+
       claims.push({
         operationId: r.id,
         anchorPaymentReferenceId: r.paymentReferenceId ?? '',
         processorScopeKey: r.processorScopeKey ?? buildStripeProcessorScope({}).processorScopeKey,
         principalMinorUnits: BigInt(r.amountMinorUnits),
         currency: r.currency,
+        attemptId,
+        attemptNumber,
+        processorIdempotencyKey,
       })
     }
   })
@@ -63,8 +117,9 @@ export async function claimPendingRefundOperations(db: any, limit = 5): Promise<
 }
 
 export async function executeRefundOperation(db: any, claim: WorkerClaim): Promise<{ status: string }> {
-  const attempt = await createNextAttempt(db, claim.operationId)
-  await markAttemptDispatching(db, attempt.attemptId)
+  // The attempt was committed atomically by claimPendingRefundOperations.
+  // Transition PREPARED → DISPATCHING immediately before the Stripe call.
+  await markAttemptDispatching(db, claim.attemptId)
 
   const { stripe } = await import('@/lib/services/stripe')
   try {
@@ -74,12 +129,12 @@ export async function executeRefundOperation(db: any, claim: WorkerClaim): Promi
         amount: Number(claim.principalMinorUnits),
         metadata: {
           drivebookOperationId: claim.operationId,
-          drivebookAttemptNumber: String(attempt.attemptNumber),
+          drivebookAttemptNumber: String(claim.attemptNumber),
         },
       },
-      { idempotencyKey: attempt.processorIdempotencyKey },
+      { idempotencyKey: claim.processorIdempotencyKey },
     )
-    await recordAttemptOutcome(db, attempt.attemptId, {
+    await recordAttemptOutcome(db, claim.attemptId, {
       status: 'OUTCOME_RECEIVED',
       processorOutcomeRef: refund.id,
     })
@@ -92,7 +147,7 @@ export async function executeRefundOperation(db: any, claim: WorkerClaim): Promi
           confirmedAmountMinorUnits: claim.principalMinorUnits,
           currency: claim.currency,
           processorStatus: refund.status,
-          processorRefs: [{ processorScopeKey: scopeKey, processorObjectType: 'refund', processorObjectId: refund.id, attemptId: attempt.attemptId }],
+          processorRefs: [{ processorScopeKey: scopeKey, processorObjectType: 'refund', processorObjectId: refund.id, attemptId: claim.attemptId }],
         },
       })
       return { status: terminal.status }
@@ -103,7 +158,7 @@ export async function executeRefundOperation(db: any, claim: WorkerClaim): Promi
         outcome: {
           kind: 'failed',
           failureReason: `stripe_refund_failed:${refund.failure_reason ?? 'unknown'}`,
-          processorRefs: [{ processorScopeKey: scopeKey, processorObjectType: 'refund', processorObjectId: refund.id, attemptId: attempt.attemptId }],
+          processorRefs: [{ processorScopeKey: scopeKey, processorObjectType: 'refund', processorObjectId: refund.id, attemptId: claim.attemptId }],
         },
       })
       return { status: terminal.status }
@@ -111,32 +166,31 @@ export async function executeRefundOperation(db: any, claim: WorkerClaim): Promi
     if (refund.status === 'canceled') {
       const terminal = await applyRefundTerminalOutcome(db, {
         operationId: claim.operationId,
-        outcome: { kind: 'canceled', processorRefs: [{ processorScopeKey: scopeKey, processorObjectType: 'refund', processorObjectId: refund.id, attemptId: attempt.attemptId }] },
+        outcome: { kind: 'canceled', processorRefs: [{ processorScopeKey: scopeKey, processorObjectType: 'refund', processorObjectId: refund.id, attemptId: claim.attemptId }] },
       })
       return { status: terminal.status }
     }
     const terminal = await applyRefundTerminalOutcome(db, {
       operationId: claim.operationId,
-      outcome: { kind: 'provider_pending', processorStatus: refund.status, processorRefs: [{ processorScopeKey: scopeKey, processorObjectType: 'refund', processorObjectId: refund.id, attemptId: attempt.attemptId }] },
+      outcome: { kind: 'provider_pending', processorStatus: refund.status, processorRefs: [{ processorScopeKey: scopeKey, processorObjectType: 'refund', processorObjectId: refund.id, attemptId: claim.attemptId }] },
     })
     return { status: terminal.status }
   } catch (err: any) {
     const message = String(err?.message ?? err)
+    // ECONNREFUSED/ENOTFOUND/EAI_AGAIN: connection rejected before any bytes
+    // reached Stripe. Safe to restore the attempt to PREPARED. The operation
+    // stays PENDING so the next poll selects it again via the same PREPARED
+    // attempt and idempotency key.
+    // Socket hang-up is NOT included — Stripe may have received that request.
     const neverBegan = /ECONNREFUSED|ENOTFOUND|EAI_AGAIN/i.test(message)
     if (neverBegan) {
-      // Connection-refused: the network layer rejected the outbound connection
-      // before any bytes were sent to Stripe's endpoint. This is safe to retry
-      // under the same idempotency key.
-      // Restore the attempt to PREPARED so the next poll can re-dispatch it.
-      // A socket hang-up after connection is NOT included here — Stripe may
-      // have received and processed the request; that case falls through to UNKNOWN.
       await db.operationAttempt.updateMany({
-        where: { id: attempt.attemptId, attemptStatus: 'DISPATCHING' },
+        where: { id: claim.attemptId, attemptStatus: 'DISPATCHING' },
         data: { attemptStatus: 'PREPARED' },
       })
       return { status: 'ATTEMPT_PREPARED_RETRYABLE' }
     }
-    await markAttemptUnknown(db, attempt.attemptId, 'AMBIGUOUS_TIMEOUT_OR_SERVER_ERROR')
+    await markAttemptUnknown(db, claim.attemptId, 'AMBIGUOUS_TIMEOUT_OR_SERVER_ERROR')
     await db.financialOperation.update({ where: { id: claim.operationId }, data: { operationStatus: 'UNKNOWN' } })
     return { status: 'UNKNOWN' }
   }

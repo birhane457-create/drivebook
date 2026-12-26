@@ -14,11 +14,8 @@ export async function createNextAttempt(db: any, operationId: string): Promise<{
       operationId,
     )
     const status = rows?.[0]?.operationStatus
-    // Accept DISPATCHING: claimPendingRefundOperations stamps the row to
-    // DISPATCHING before calling createNextAttempt, so the status here will
-    // be DISPATCHING for a legitimately claimed operation.
-    if (status !== 'PENDING' && status !== 'DISPATCHING') {
-      throw finError('FIN_ATTEMPT_INVALID_STATE', `operation ${operationId} is ${status}, not PENDING/DISPATCHING`, 409)
+    if (status !== 'PENDING') {
+      throw finError('FIN_ATTEMPT_INVALID_STATE', `operation ${operationId} is ${status}, not PENDING`, 409)
     }
     const seqRows = await tx.$queryRawUnsafe(
       'SELECT COALESCE(MAX("attemptNumber"),0)+1 AS n FROM "OperationAttempt" WHERE "operationId" = $1',

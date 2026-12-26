@@ -287,6 +287,9 @@ export function makeFakeDb(fixtures: {
         return { id: nextId('evt'), ...data }
       },
     },
+    ledgerEntry: {
+      async findFirst() { return null },
+    },
     verticalOutcomeAcknowledgement: {
       async findUnique({ where }: any) {
         const key = where?.eventId_consumerIdentity ?? where

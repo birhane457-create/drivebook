@@ -23,6 +23,7 @@ function dbWith(fixtures: {
   bookingRow?: any
   piPaymentTransaction?: any
   externalOutcome?: any
+  refundSyncedEntry?: any      // LedgerEntry REFUND_SYNCED with metadata.piId (charge.refunded webhook)
   failTransactionQuery?: boolean
 }) {
   return {
@@ -51,6 +52,9 @@ function dbWith(fixtures: {
     },
     externalProcessorOutcome: {
       async findFirst() { return fixtures.externalOutcome ?? null },
+    },
+    ledgerEntry: {
+      async findFirst() { return fixtures.refundSyncedEntry ?? null },
     },
   }
 }
@@ -113,10 +117,13 @@ describe('anchor provenance classification', () => {
     expect(r).toBe('LEGACY_IMPORT')
   })
 
-  it('classifies a PI with an external-outcome observation naming it as LEGACY_IMPORT', async () => {
+  it('classifies a PI with a LedgerEntry REFUND_SYNCED naming it as LEGACY_IMPORT (charge.refunded webhook)', async () => {
+    // handleChargeRefunded() writes a LedgerEntry REFUND_SYNCED with metadata.piId.
+    // It does not create an ExternalProcessorOutcome. The classifier must detect
+    // this entry as legacy refund evidence.
     const r = await classifyAnchorAdmissionMode(
-      dbWith({ externalOutcome: { id: 'obs' }, piPaymentTransaction: { createdAt: POST_EPOCH } }),
-      { processorScopeKey: 's', paymentReferenceType: 'payment_intent', paymentReferenceId: 'pi_obs' },
+      dbWith({ refundSyncedEntry: { id: 'ledger-1' }, piPaymentTransaction: { createdAt: POST_EPOCH } }),
+      { processorScopeKey: 's', paymentReferenceType: 'payment_intent', paymentReferenceId: 'pi_webhook' },
     )
     expect(r).toBe('LEGACY_IMPORT')
   })
@@ -177,8 +184,11 @@ describe('legacy refund evidence recheck (evidence-race detection)', () => {
     expect(r).toBe(true)
   })
 
-  it('returns true when an ExternalProcessorOutcome row names the PI (out-of-band Stripe webhook path)', async () => {
-    const db = dbWith({ externalOutcome: { id: 'obs' } })
+  it('returns true when a LedgerEntry REFUND_SYNCED row names the PI via metadata.piId (charge.refunded webhook)', async () => {
+    // handleChargeRefunded() writes a LedgerEntry with type REFUND_SYNCED and
+    // metadata { piId: piId, ... }. It does NOT create an ExternalProcessorOutcome
+    // and does NOT set Booking.stripeRefundId. This is the correct evidence path.
+    const db = dbWith({ refundSyncedEntry: { id: 'ledger-1' } })
     const r = await hasLegacyRefundEvidenceForPaymentIntent(db, { paymentReferenceId: 'pi_webhook' })
     expect(r).toBe(true)
   })
