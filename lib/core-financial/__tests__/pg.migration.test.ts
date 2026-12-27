@@ -1467,26 +1467,26 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
       processorOutcomeFailureReason: null,
     })
 
-    // Track connected clients so the finally block can close every one that
-    // successfully connected, even when setup fails partway through (e.g.
-    // c3.connect() throws after c2 is already connected, or a PID assertion
-    // throws — both would skip the existing try/finally if setup were there).
+    // All connection setup, PID assertions, and test execution are inside a
+    // single try/finally so every successfully opened client is closed by
+    // the finally regardless of which setup step fails.
     const extraClients: Client[] = []
-    const c2 = new Client({ connectionString: dsn! })
-    await c2.connect(); extraClients.push(c2)
-    const c3 = new Client({ connectionString: dsn! })
-    await c3.connect(); extraClients.push(c3)
-
-    const firstPid = (client as any).processID as number
-    const secondPid = (c2 as any).processID as number
-    expect(firstPid).toBeGreaterThan(0)
-    expect(secondPid).toBeGreaterThan(0)
-    const sleep = (ms: number) => new Promise(res => setTimeout(res, ms))
     let releaseFirst: (v: any) => void = () => {}
-    const release = new Promise<any>(res => { releaseFirst = res })
-    let firstRun!: Promise<{ ok: boolean; r?: any; e?: any }>
-    let secondRun!: Promise<any>
+    let firstRun: Promise<{ ok: boolean; r?: any; e?: any }> | undefined
+    let secondRun: Promise<any> | undefined
     try {
+      const c2 = new Client({ connectionString: dsn! })
+      await c2.connect(); extraClients.push(c2)
+      const c3 = new Client({ connectionString: dsn! })
+      await c3.connect(); extraClients.push(c3)
+
+      const firstPid = (client as any).processID as number
+      const secondPid = (c2 as any).processID as number
+      expect(firstPid).toBeGreaterThan(0)
+      expect(secondPid).toBeGreaterThan(0)
+      const sleep = (ms: number) => new Promise(res => setTimeout(res, ms))
+      const release = new Promise<any>(res => { releaseFirst = res })
+
       let firstLocked = false
       let secondAttempted = false
       let secondSettled = false
@@ -1564,14 +1564,15 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
       )
       expect(outbox.rows[0].n).toBe(1)
     } finally {
-      // Unconditionally release the barrier so the first transaction does not
-      // hang when an earlier assertion fails.
+      // Release the barrier so the first transaction does not hang when an
+      // earlier assertion fails. Calling a resolved Promise resolver again
+      // is a no-op.
       releaseFirst(undefined)
-      // Settle both started promises before closing their connections.
-      // Errors here are swallowed so that cleanup failures cannot obscure the
-      // original assertion error from the try block.
-      releaseFirst(undefined)
-      await Promise.allSettled([firstRun, secondRun])
+      // Settle started worker promises (filtering undefined for the case where
+      // the test threw before they were assigned).
+      await Promise.allSettled(
+        [firstRun, secondRun].filter((p): p is Promise<any> => p !== undefined),
+      )
       for (const ec of extraClients) await ec.end().catch(() => {})
     }
   })
