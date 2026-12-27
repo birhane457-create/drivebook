@@ -527,3 +527,43 @@ describe('dispatch path â€” observed-evidence recording and incomplete-resp
     expect(t.opUpdates[0].data.failureReason).toBe('FIN_OUTCOME_AMOUNT_MISMATCH')
   })
 })
+
+describe('dispatch path â€” remaining incomplete-response cases', () => {
+  function dispatchClaim(): WorkerClaim {
+    return {
+      operationId: 'op-1',
+      anchorPaymentReferenceId: 'pi_1',
+      processorScopeKey: 'stripe|test',
+      principalMinorUnits: 5000n,
+      currency: 'AUD',
+      attemptId: 'att-disp2',
+      attemptNumber: 1,
+      processorIdempotencyKey: 'refund-op-1-a1',
+      workerId: 'worker-Y',
+    }
+  }
+
+  it('processor response missing refund id is rejected: UNKNOWN, no fabricated evidence', async () => {
+    stripeMock.refunds.create.mockResolvedValueOnce({
+      status: 'succeeded', amount: 5000, currency: 'AUD',
+    })
+    const t = makeTerminalDb()
+    const r = await executeRefundOperation(t.db, dispatchClaim())
+    expect(r.status).toBe('UNKNOWN')
+    expect(t.attemptUpdates.find(u => u.data.attemptStatus === 'OUTCOME_RECEIVED')).toBeUndefined()
+    const unknown = t.attemptUpdates.find(u => u.data.attemptStatus === 'UNKNOWN')
+    expect(unknown!.data.errorClass).toBe('PROCESSOR_RESPONSE_INCOMPLETE')
+    expect(t.opUpdates[0].data.operationStatus).toBe('UNKNOWN')
+  })
+
+  it('processor response missing status is rejected: UNKNOWN, no fabricated evidence', async () => {
+    stripeMock.refunds.create.mockResolvedValueOnce({
+      id: 're_nostatus', amount: 5000, currency: 'AUD',
+    })
+    const t = makeTerminalDb()
+    const r = await executeRefundOperation(t.db, dispatchClaim())
+    expect(r.status).toBe('UNKNOWN')
+    expect(t.attemptUpdates.find(u => u.data.attemptStatus === 'OUTCOME_RECEIVED')).toBeUndefined()
+    expect(t.opUpdates[0].data.operationStatus).toBe('UNKNOWN')
+  })
+})

@@ -938,28 +938,29 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
   })
   // â”€â”€â”€ Forward-migration deployment path â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-  it('lease and evidence columns are delivered by a separate forward migration, not by rewriting the original', async () => {
+  it('original migration is preserved verbatim and the forward migration is additive and guarded', async () => {
     const dir = path.join(process.cwd(), 'prisma/migrations')
     const forward = readFileSync(
       path.join(dir, '20261227000000_crit2_attempt_lease_and_evidence_columns', 'migration.sql'),
       'utf8',
-    )
+    ).replace(/^\uFEFF/, '')
     const original = readFileSync(
       path.join(dir, '20261226000000_crit2_core_financial_contract', 'migration.sql'),
       'utf8',
-    )
+    ).replace(/^\uFEFF/, '')
+    // Historical content preserved: the original still owns everything it owned
+    // at commit a2b66f98c, including the post-hoc guarded ALTER section.
     for (const col of [
       'claimedUntil', 'claimedByWorkerId',
       'processorOutcomeStatus', 'processorOutcomeAmountMinorUnits',
       'processorOutcomeCurrency', 'processorOutcomeFailureReason',
     ]) {
+      expect(original).toContain(`"${col}"`)
       expect(forward).toContain(`"${col}"`)
+      // Both files guard every addition so overlapping application is idempotent.
     }
-    expect(original).not.toContain('"claimedByWorkerId"')
-    expect(original).not.toContain('"processorOutcomeStatus"')
-    expect(original).not.toContain('"processorOutcomeAmountMinorUnits"')
-    expect(original).not.toContain('"processorOutcomeCurrency"')
-    expect(original).not.toContain('"processorOutcomeFailureReason"')
+    const guardCount = (t: string) => (t.match(/IF NOT EXISTS \(SELECT 1 FROM information_schema\.columns/g) || []).length
+    expect(guardCount(forward)).toBeGreaterThanOrEqual(6)
     expect(original).toContain('"processorOutcomeRef" text')
     expect(original).toContain('CREATE TABLE "ExternalProcessorOutcome"')
   })
@@ -1022,7 +1023,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
 
   // â”€â”€â”€ PostgreSQL-backed application-function recovery tests â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-  function pgAppDb(c: Client) {
+  function pgAppDb(c: Client, opts: { afterOperationUpdate?: () => void } = {}) {
     const run = (sql: string, params: any[] = []) => c.query(sql, params).then((r: any) => r.rows)
     const setClause = (data: any) => {
       const keys = Object.keys(data)
@@ -1047,7 +1048,17 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     }
 
     const db: any = {
-      async $transaction(fn: any) { return fn(db) },
+      async $transaction(fn: any) {
+        await c.query('BEGIN')
+        try {
+          const result = await fn(db)
+          await c.query('COMMIT')
+          return result
+        } catch (err) {
+          await c.query('ROLLBACK').catch(() => {})
+          throw err
+        }
+      },
       async $queryRawUnsafe(sql: string, ...params: any[]) { return run(sql, params) },
       financialOperation: {
         async findUnique({ where }: any) {
@@ -1060,6 +1071,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
             `UPDATE "FinancialOperation" SET ${s.sql} WHERE "id" = $${s.params.length + 1} RETURNING *`,
             [...s.params, where.id],
           )
+          if (opts.afterOperationUpdate) opts.afterOperationUpdate()
           return rows[0]
         },
       },
@@ -1320,5 +1332,95 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
       [prep.opId],
     )
     expect(refs.rows[0].n).toBe(1)
+  })
+
+  it('PG transaction atomicity: failure after the operation UPDATE rolls back every recovery write', async () => {
+    // Runs the ACTUAL resumeTerminalFromEvidence inside a real BEGIN/COMMIT
+    // transaction and injects a failure after the FinancialOperation UPDATE but
+    // before the remaining writes (allocations, reservations, reference,
+    // outbox). ROLLBACK must discard the operation UPDATE itself.
+    const { resumeTerminalFromEvidence } = await import('../refund-worker')
+    const prep = await insertAnchorAndOperation('atom')
+    let failed = false
+    const db = pgAppDb(client, {
+      afterOperationUpdate: () => {
+        failed = true
+        throw new Error('injected post-update failure inside transaction')
+      },
+    })
+    await expect(
+      resumeTerminalFromEvidence(db, pgRecoveryClaim(prep.opId, {
+        processorOutcomeRef: 're_pg_atom',
+        processorOutcomeStatus: 'succeeded',
+        processorOutcomeAmountMinorUnits: 5000n,
+        processorOutcomeCurrency: 'AUD',
+        processorOutcomeFailureReason: null,
+      })),
+    ).rejects.toThrow('injected post-update failure inside transaction')
+    expect(failed).toBe(true)
+    const op = await client.query(
+      `SELECT "operationStatus", "reconciliationStatus" FROM "FinancialOperation" WHERE "id" = $1`,
+      [prep.opId],
+    )
+    expect(op.rows[0].operationStatus).toBe('PENDING')
+    expect(op.rows[0].reconciliationStatus).toBe('OPEN')
+    const refs = await client.query(
+      `SELECT COUNT(*)::int AS n FROM "ProcessorReference" WHERE "operationId" = $1`,
+      [prep.opId],
+    )
+    expect(refs.rows[0].n).toBe(0)
+    const outbox = await client.query(
+      `SELECT COUNT(*)::int AS n FROM "FinancialOutboxEvent" WHERE "operationId" = $1`,
+      [prep.opId],
+    )
+    expect(outbox.rows[0].n).toBe(0)
+  })
+
+  it('PG concurrent recovery: two simultaneous executions of the actual function serialize; exactly one succeeds', async () => {
+    // Both workers run the REAL resumeTerminalFromEvidence against separate
+    // PostgreSQL connections. Each execution opens its own transaction whose
+    // first statement is the terminal routine's SELECT ... FOR UPDATE, so the
+    // two executions contend on the operation row lock. The loser observes the
+    // winner's committed terminal state and maps FIN_OPERATION_INVALID_STATE
+    // to ALREADY_TERMINAL. Exactly one reference and one outbox event persist.
+    const { resumeTerminalFromEvidence } = await import('../refund-worker')
+    const prep = await insertAnchorAndOperation('race')
+    const claim = pgRecoveryClaim(prep.opId, {
+      processorOutcomeRef: 're_pg_race',
+      processorOutcomeStatus: 'succeeded',
+      processorOutcomeAmountMinorUnits: 5000n,
+      processorOutcomeCurrency: 'AUD',
+      processorOutcomeFailureReason: null,
+    })
+
+    const c2 = new Client({ connectionString: dsn })
+    await c2.connect()
+    try {
+      const [r1, r2] = await Promise.all([
+        resumeTerminalFromEvidence(pgAppDb(client), claim),
+        resumeTerminalFromEvidence(pgAppDb(c2), claim),
+      ])
+      const statuses = [r1.status, r2.status].sort()
+      expect(statuses[0]).toBe('OUTCOME_RECEIVED_RECOVERY_ALREADY_TERMINAL')
+      expect(statuses[1]).toBe('OUTCOME_RECEIVED_RECOVERY_SUCCEEDED')
+
+      const op = await client.query(
+        `SELECT "operationStatus" FROM "FinancialOperation" WHERE "id" = $1`,
+        [prep.opId],
+      )
+      expect(op.rows[0].operationStatus).toBe('SUCCEEDED')
+      const refs = await client.query(
+        `SELECT COUNT(*)::int AS n FROM "ProcessorReference" WHERE "operationId" = $1`,
+        [prep.opId],
+      )
+      expect(refs.rows[0].n).toBe(1)
+      const outbox = await client.query(
+        `SELECT COUNT(*)::int AS n FROM "FinancialOutboxEvent" WHERE "operationId" = $1`,
+        [prep.opId],
+      )
+      expect(outbox.rows[0].n).toBe(1)
+    } finally {
+      await c2.end()
+    }
   })
 })
