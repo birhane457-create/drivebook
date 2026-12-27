@@ -1467,17 +1467,21 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
       processorOutcomeFailureReason: null,
     })
 
-    const c2 = new Client({ connectionString: dsn })
-    await c2.connect()
-    const c3 = new Client({ connectionString: dsn })
-    await c3.connect()
+    // Track connected clients so the finally block can close every one that
+    // successfully connected, even when setup fails partway through (e.g.
+    // c3.connect() throws after c2 is already connected, or a PID assertion
+    // throws — both would skip the existing try/finally if setup were there).
+    const extraClients: Client[] = []
+    const c2 = new Client({ connectionString: dsn! })
+    await c2.connect(); extraClients.push(c2)
+    const c3 = new Client({ connectionString: dsn! })
+    await c3.connect(); extraClients.push(c3)
+
     const firstPid = (client as any).processID as number
     const secondPid = (c2 as any).processID as number
     expect(firstPid).toBeGreaterThan(0)
     expect(secondPid).toBeGreaterThan(0)
     const sleep = (ms: number) => new Promise(res => setTimeout(res, ms))
-    // Barrier variables declared OUTSIDE the try block so the finally can
-    // unconditionally release and settle without a ReferenceError.
     let releaseFirst: (v: any) => void = () => {}
     const release = new Promise<any>(res => { releaseFirst = res })
     let firstRun!: Promise<{ ok: boolean; r?: any; e?: any }>
@@ -1566,9 +1570,9 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
       // Settle both started promises before closing their connections.
       // Errors here are swallowed so that cleanup failures cannot obscure the
       // original assertion error from the try block.
+      releaseFirst(undefined)
       await Promise.allSettled([firstRun, secondRun])
-      await c3.end().catch(() => {})
-      await c2.end().catch(() => {})
+      for (const ec of extraClients) await ec.end().catch(() => {})
     }
   })
 
