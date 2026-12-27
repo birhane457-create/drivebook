@@ -1607,161 +1607,76 @@ async function handleBookingPaymentSuccess(
         })
         if (coreIssue.enabled) coreExpiredSkip = true
       } catch (coreErr: any) {
-        logger.error('[expired-refund] core admission failed; using legacy issuer', { error: coreErr?.message })
+        // INV-A7 (mandatory): core-admission failure aborts legacy issuance;
+        // webhook returns non-200 so Stripe retries into the core path again.
+        logger.error('[expired-refund] core admission failed; legacy fallback suppressed per INV-A7', { error: coreErr?.message })
+        throw coreErr
       }
       if (coreExpiredSkip) {
         expiredRefund = { id: `core-pending-${expiredBookingId}`, status: 'pending' } as any
-      } else try {
-        expiredRefund = await stripe.refunds.create({
-          payment_intent: expiredPaymentIntentId,
-          reason: 'duplicate', // closest Stripe reason code
+      } else {
+        // ── Contract A: durable intent orchestration for the expired-booking issuer ──
+        const expiredIntentKey = `expired-booking-refund-${expiredBookingId}-${expiredPaymentIntentId}`
+        const { executeLegacyRefundIssuance } = await import('@/lib/core-financial/legacy-issuer')
+        const issuance = await executeLegacyRefundIssuance(prisma, {
+          intentKey: expiredIntentKey,
+          paymentIntentId: expiredPaymentIntentId,
+          amountMinorUnits: BigInt(Math.round(Number((err as any).amountPaid ?? 0) * 100)),
+          currency: 'AUD',
+          issuerKind: 'webhook_expired',
+          bookingId: expiredBookingId,
+          reason: 'duplicate',
           metadata: {
             bookingId: expiredBookingId,
             reason: 'Booking expired before payment confirmed — automatic refund',
           },
-        }, {
-          idempotencyKey: `expired-booking-refund-${expiredBookingId}-${expiredPaymentIntentId}`
-        });
-        logger.info(`Auto-refund issued for expired booking ${expiredBookingId}: ${expiredRefund.id}`);
-      } catch (refundErr) {
-        // Refund failed — must flag for manual admin action
-        logger.error(`CRITICAL: Auto-refund FAILED for expired booking ${expiredBookingId}. Manual action required.`, {
-          error: refundErr instanceof Error ? refundErr.message : String(refundErr),
-        });
-        void sendAlert({
-          type: 'RECONCILIATION_ISSUES',
-          severity: 'CRITICAL',
-          message: `Auto-refund FAILED for expired booking ${expiredBookingId}. Student was charged but refund could not be issued. MANUAL REFUND REQUIRED via Stripe Dashboard. PaymentIntent: ${expiredPaymentIntentId}`,
-          entityId: expiredBookingId,
-          metadata: {
-            bookingId: expiredBookingId,
-            stripePaymentIntentId: expiredPaymentIntentId,
-            error: refundErr instanceof Error ? refundErr.message : String(refundErr),
-            outcome: 'auto_refund_failed',
-            action: 'Manual refund required via Stripe Dashboard',
-          },
-        });
-        // Re-throw so the outer handler returns HTTP 500 → Stripe retries
-        throw refundErr;
-      }
-
-      // ── Step 2: Durable DB state — SERIALIZABLE transaction ─────────────────
-      // MM-05-E-R / MM-05-E-S FIX:
-      // Refund is confirmed. Now write durable application state atomically.
-      //
-      // The booking transition uses updateMany with status='EXPIRED' guard (CAS).
-      // We then inspect the booking to verify correctness:
-      //
-      //   EXPIRED → CANCELLED  (count=1): normal path — write succeeded.
-      //   count=0 → booking is not EXPIRED. Read current state and verify:
-      //     CANCELLED + same refund ID  → already complete; idempotent.
-      //     CANCELLED + null refund ID  → prior partial write; repair refundId.
-      //     CANCELLED + different ID    → integrity error; alert, do not overwrite.
-      //     any other status            → unexpected; alert and fail.
-      //
-      // WebhookEvent is written inside the same tx. DuplicateWebhookEventError
-      // is only safe to ignore after the booking state is verified as correct.
-      try {
-        await withSerializableRetry(async () => {
-          await prisma.$transaction(async (tx) => {
-            // CAS: only transition if still EXPIRED
+          stripeClient: async () => stripe,
+          evidenceWriter: async (tx: any, ctx: { refund: any }) => {
             const transitioned = await tx.booking.updateMany({
               where: { id: expiredBookingId, status: 'EXPIRED' },
               data: {
                 status: 'CANCELLED',
-                stripeRefundId: expiredRefund.id,
-                notes: `EXPIRED_PAYMENT_REFUNDED: Auto-refund ${expiredRefund.id} issued. Original payment expired before confirmation.`,
+                stripeRefundId: ctx.refund.id,
+                notes: `EXPIRED_PAYMENT_REFUNDED: Auto-refund ${ctx.refund.id} issued. Original payment expired before confirmation.`,
               },
-            });
-
+            })
             if (transitioned.count === 0) {
-              // Booking not EXPIRED — inspect current state before deciding
               const current = await tx.booking.findUnique({
                 where: { id: expiredBookingId },
                 select: { status: true, stripeRefundId: true },
-              });
-
-              if (!current) {
-                throw new Error(`[MM-05-E] Booking ${expiredBookingId} not found during post-refund state repair`);
-              }
-
+              })
+              if (!current) throw new Error(`[MM-05-E] Booking ${expiredBookingId} not found during post-refund state repair`)
               if (current.status === 'CANCELLED') {
-                if (current.stripeRefundId === expiredRefund.id) {
-                  // Already in the correct terminal state — this is an idempotent retry
-                  logger.info(`[MM-05-E] Booking ${expiredBookingId} already CANCELLED with correct refundId — idempotent`);
-                  // Continue to WebhookEvent write below (may also be duplicate — handled there)
+                if (current.stripeRefundId === ctx.refund.id) {
+                  // idempotent retry
                 } else if (current.stripeRefundId === null) {
-                  // Partial prior write: CANCELLED but refundId not persisted — repair it
-                  logger.warn(`[MM-05-E] Repairing missing stripeRefundId on CANCELLED booking ${expiredBookingId}`);
                   await tx.booking.update({
                     where: { id: expiredBookingId },
-                    data: { stripeRefundId: expiredRefund.id },
-                  });
+                    data: { stripeRefundId: ctx.refund.id },
+                  })
                 } else {
-                  // CANCELLED with a DIFFERENT refundId — integrity error; do not overwrite
-                  void sendAlert({
-                    type: 'RECONCILIATION_ISSUES',
-                    severity: 'CRITICAL',
-                    message: `[MM-05-E] INTEGRITY ERROR: Booking ${expiredBookingId} is CANCELLED with refundId=${current.stripeRefundId} but incoming refundId=${expiredRefund.id}. Two refunds may exist. Manual investigation required.`,
-                    entityId: expiredBookingId,
-                    metadata: {
-                      bookingId: expiredBookingId,
-                      existingRefundId: current.stripeRefundId,
-                      incomingRefundId: expiredRefund.id,
-                      stripePaymentIntentId: expiredPaymentIntentId,
-                    },
-                  });
-                  throw new Error(`[MM-05-E] Integrity error: booking ${expiredBookingId} CANCELLED with different refundId (${current.stripeRefundId} vs ${expiredRefund.id})`);
+                  throw new Error(`[MM-05-E] Integrity error: booking ${expiredBookingId} CANCELLED with different refundId (${current.stripeRefundId} vs ${ctx.refund.id})`)
                 }
               } else {
-                // Unexpected status — fail loudly; do not silently accept
-                void sendAlert({
-                  type: 'RECONCILIATION_ISSUES',
-                  severity: 'CRITICAL',
-                  message: `[MM-05-E] Unexpected booking status '${current.status}' for ${expiredBookingId} after refund ${expiredRefund.id}. Expected EXPIRED or CANCELLED. Manual investigation required.`,
-                  entityId: expiredBookingId,
-                  metadata: { bookingId: expiredBookingId, status: current.status, refundId: expiredRefund.id },
-                });
-                throw new Error(`[MM-05-E] Unexpected booking status '${current.status}' for ${expiredBookingId} after successful refund`);
+                throw new Error(`[MM-05-E] Unexpected booking status '${current.status}' for ${expiredBookingId} after refund ${ctx.refund.id}`)
               }
             }
-
-            // WebhookEvent — written inside the same tx as the booking transition.
-            // Only safe to treat as duplicate if the booking state above is already correct.
             await recordWebhookEvent(tx, idempotencyKey, 'payment_intent.succeeded', paymentIntentId, {
               expiredBooking: true,
               bookingId: expiredBookingId,
-              stripeRefundId: expiredRefund.id,
+              stripeRefundId: ctx.refund.id,
               outcome: 'expired_booking_refunded',
-            });
-          }, SERIALIZABLE_TX);
-        }, { operationName: 'webhook-expired-booking-post-refund' });
-      } catch (dbErr: any) {
-        // DuplicateWebhookEventError is only safe to swallow if we already verified
-        // the booking is in the correct terminal state above (inside the tx).
-        // If the tx itself threw DuplicateWebhookEventError, the booking checks
-        // passed (or the tx rolled back), so the state is consistent.
-        if (dbErr?.name === 'DuplicateWebhookEventError') {
-          logger.info(`[MM-05-E] Duplicate WebhookEvent for expired booking ${expiredBookingId} — booking state already verified consistent`);
+            })
+          },
+        })
+        if (issuance.status === 'CORE_ROUTED') {
+          expiredRefund = { id: `core-pending-${expiredBookingId}`, status: 'pending' } as any
+        } else if (issuance.status === 'RECORDED' || issuance.status === 'DISPATCHED') {
+          expiredRefund = issuance.refund
         } else {
-          // DB write failed after Stripe succeeded — throw so webhook returns non-200
-          // and Stripe retries. The retry will use the same Stripe idempotency key
-          // (returns same refund object) and re-attempt this DB transaction.
-          logger.error(`[MM-05-E] Post-refund DB write failed for ${expiredBookingId} — webhook will be retried`, {
-            error: dbErr instanceof Error ? dbErr.message : String(dbErr),
-          });
-          void sendAlert({
-            type: 'RECONCILIATION_ISSUES',
-            severity: 'CRITICAL',
-            message: `[MM-05-E] Stripe refund succeeded (${expiredRefund.id}) but durable DB state write failed for booking ${expiredBookingId}. Stripe will retry. If retries exhausted, manual state repair required.`,
-            entityId: expiredBookingId,
-            metadata: {
-              bookingId: expiredBookingId,
-              stripeRefundId: expiredRefund.id,
-              error: dbErr instanceof Error ? dbErr.message : String(dbErr),
-            },
-          });
-          throw dbErr;
+          // INV-A9'/A11b: no duplicate dispatch; webhook returns non-200 so
+          // Stripe retries into the durable intent/recovery path.
+          throw new Error(`[expired-refund] issuance outcome ${issuance.status} for intent ${issuance.intentKey}; aborting for retry`)
         }
       }
 

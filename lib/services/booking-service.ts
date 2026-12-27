@@ -33,6 +33,8 @@ import { withSerializableRetry } from '@/lib/utils/transaction-retry'
 const SERIALIZABLE_TX_RESCHEDULE = { isolationLevel: 'Serializable' as const, maxWait: 5000, timeout: 10000 }
 import { emailService } from '@/lib/services/email'
 import { recordBookingPayment, recordFullRefund, recordPartialRefund } from '@/lib/services/ledger-operations'
+import { createOrClaimLegacyRefundIntent, markDispatchAttempt, dispatchStripeRefund, recordDispatchOutcome, findAnchorIdByPaymentIntent } from '@/lib/core-financial/refund-intent'
+import { insertExposureValidated } from '@/lib/core-financial/exposures'
 import { toDecimal, toNumber, multiplyAmount, subtractAmounts, roundAmount, addAmounts, calculatePercentage, isLessThan, isGreaterThanOrEqual } from '@/lib/utils/decimal-helpers'
 
 // â”€â”€ Types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -1275,20 +1277,47 @@ export async function approveCancellation(
       }
     }
   } catch (coreErr: any) {
-    console.error('[BookingService] core admission failed; falling back to legacy issuer:', coreErr?.code ?? coreErr?.message)
+    // INV-A7 (mandatory): suppress legacy fallback after core-admission failure.
+    console.error('[BookingService] core admission failed; legacy fallback suppressed per INV-A7:', coreErr?.code ?? coreErr?.message)
+    throw coreErr
   }
-  
   let stripeRefund: any
   let walletDebitId: string | null = null
-  
   try {
-    // Step 1: Issue Stripe refund with deterministic idempotency key (MM-05-A).
+    // â”€â”€ Contract A W3b: durable intent + leased/fenced dispatch marker â”€â”€â”€â”€â”€â”€
+    const singleIntentKey = `approve-cancel-${bookingId}-${Math.round(refundAmount * 100)}`
+    const singleClaim = await createOrClaimLegacyRefundIntent(prisma, {
+      intentKey: singleIntentKey,
+      paymentIntentId: paymentIntentId,
+      amountMinorUnits: BigInt(Math.round(refundAmount * 100)),
+      currency: 'AUD',
+      issuerKind: 'booking_service_single',
+      bookingId,
+      ensureExposure: async (tx, intentKey) => {
+        const anchorId = await findAnchorIdByPaymentIntent(tx, paymentIntentId)
+        if (!anchorId) return { exposureId: null }
+        const res = await insertExposureValidated(tx, {
+          anchorId,
+          observedEvidenceReference: `intent:${intentKey}`,
+          amountMinorUnits: BigInt(Math.round(refundAmount * 100)),
+          currency: 'AUD',
+          sourceKind: 'booking_service_single',
+        })
+        return { exposureId: res.exposureId }
+      },
+    })
+    const singleMarker = singleClaim.status === 'core_routed'
+      ? null
+      : await markDispatchAttempt(prisma, { intentKey: singleIntentKey, workerId: singleClaim.workerId })
+    // Step 1: bounded, metadata-stamped dispatch outside any DB transaction.
     // Phase F requirement 4: the key includes the refund amount in cents so a
-    // later, distinct partial refund on the same booking cannot collide with
-    // (and be silently deduplicated into) an earlier refund object.
-    stripeRefund = await stripe.refunds.create({
-      payment_intent: paymentIntentId,
-      amount: Math.round(refundAmount * 100),
+    // later, distinct partial refund cannot collide with an earlier object.
+    stripeRefund = await dispatchStripeRefund(stripe, {
+      paymentIntentId: paymentIntentId,
+      amountMinorUnits: BigInt(Math.round(refundAmount * 100)),
+      idempotencyKey: singleMarker?.idempotencyKey ?? singleIntentKey,
+      intentKey: singleIntentKey,
+      issuerKind: 'booking_service_single',
       reason: 'requested_by_customer',
       metadata: {
         bookingId,
@@ -1296,7 +1325,15 @@ export async function approveCancellation(
         calculatedRefund: refundAmount.toString(),
         adminNote: adminNote || '',
       },
-    }, { idempotencyKey: `approve-cancel-${bookingId}-${Math.round(refundAmount * 100)}` })
+    })
+    if (singleMarker) {
+      await recordDispatchOutcome(prisma, {
+        intentKey: singleIntentKey,
+        workerId: singleClaim.workerId,
+        epoch: singleMarker.epoch,
+        classification: { kind: 'refund_object', refund: stripeRefund },
+      })
+    }
     
     // Step 2: Debit wallet + update booking + write REFUND_ISSUED ledger entry (atomic)
     // MM-07: REFUND_ISSUED entry here allows handleChargeRefunded() to detect this
@@ -1638,14 +1675,44 @@ export async function cancelBooking(
         }
       }
     } catch (coreErr: any) {
-      console.error('[BookingService] core admission failed; falling back to legacy issuer:', coreErr?.code ?? coreErr?.message)
+      // INV-A7 (mandatory): suppress legacy fallback after core-admission failure.
+      console.error('[BookingService] core admission failed; legacy fallback suppressed per INV-A7:', coreErr?.code ?? coreErr?.message)
+      throw coreErr
     }
     const { stripe } = await import('@/lib/services/stripe')
+    // ── Contract A W3c: durable intent + leased/fenced dispatch marker ──────
+    const packageIntentKey = `cancel-refund-${bookingId}-${Math.round(refundAmount * 100)}`
+    const packageClaim = await createOrClaimLegacyRefundIntent(prisma, {
+      intentKey: packageIntentKey,
+      paymentIntentId: booking.paymentIntentId,
+      amountMinorUnits: BigInt(Math.round(refundAmount * 100)),
+      currency: 'AUD',
+      issuerKind: 'booking_service_package',
+      bookingId,
+      ensureExposure: async (tx, intentKey) => {
+        const anchorId = await findAnchorIdByPaymentIntent(tx, booking.paymentIntentId)
+        if (!anchorId) return { exposureId: null }
+        const res = await insertExposureValidated(tx, {
+          anchorId,
+          observedEvidenceReference: `intent:${intentKey}`,
+          amountMinorUnits: BigInt(Math.round(refundAmount * 100)),
+          currency: 'AUD',
+          sourceKind: 'booking_service_package',
+        })
+        return { exposureId: res.exposureId }
+      },
+    })
+    const packageMarker = packageClaim.status === 'core_routed'
+      ? null
+      : await markDispatchAttempt(prisma, { intentKey: packageIntentKey, workerId: packageClaim.workerId })
     // Phase F requirement 4: amount-suffixed idempotency key so a distinct
     // later partial refund cannot be deduplicated into an earlier object.
-    stripeRefund = await stripe.refunds.create({
-      payment_intent: booking.paymentIntentId,
-      amount: Math.round(refundAmount * 100),
+    stripeRefund = await dispatchStripeRefund(stripe, {
+      paymentIntentId: booking.paymentIntentId,
+      amountMinorUnits: BigInt(Math.round(refundAmount * 100)),
+      idempotencyKey: packageMarker?.idempotencyKey ?? packageIntentKey,
+      intentKey: packageIntentKey,
+      issuerKind: 'booking_service_package',
       reason: 'requested_by_customer',
       metadata: {
         bookingId,
@@ -1654,7 +1721,15 @@ export async function cancelBooking(
         calculatedRefund: refundAmount.toString(),
         reason: reason || '',
       },
-    }, { idempotencyKey: `cancel-refund-${bookingId}-${Math.round(refundAmount * 100)}` })
+    })
+    if (packageMarker) {
+      await recordDispatchOutcome(prisma, {
+        intentKey: packageIntentKey,
+        workerId: packageClaim.workerId,
+        epoch: packageMarker.epoch,
+        classification: { kind: 'refund_object', refund: stripeRefund },
+      })
+    }
   }
 
   let updated: any

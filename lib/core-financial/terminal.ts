@@ -78,6 +78,7 @@ export async function applyRefundTerminalOutcome(
       await persistReferences(tx, input.operationId, input.outcome.processorRefs, 'CREATED')
       await reconcileAttempts(tx, input.operationId)
       await enqueueOutcomeEvent(tx, input.operationId, 'FAILED')
+      await linkTerminalIntent(tx, input.operationId, 'RELEASED', 'TERMINAL_FAILURE')
       return { status: 'FAILED' as const }
     }
 
@@ -115,6 +116,9 @@ export async function applyRefundTerminalOutcome(
             currencyExponent: 2,
             observedEvidenceReference: `mismatch:${input.operationId}`,
             exposureStatus: 'ACTIVE',
+            capacityState: 'ACTIVE',
+            investigationState: 'OPEN',
+            sourceKind: 'terminal_mismatch',
           },
         })
       }
@@ -136,7 +140,51 @@ export async function applyRefundTerminalOutcome(
     await persistReferences(tx, input.operationId, input.outcome.processorRefs, 'ADOPTED')
     await reconcileAttempts(tx, input.operationId)
     await enqueueOutcomeEvent(tx, input.operationId, 'SUCCEEDED')
+    await linkTerminalIntent(tx, input.operationId, 'CONFIRMED_ALLOCATION', 'TERMINAL_SUCCESS')
     return { status: 'SUCCEEDED' as const }
+  })
+}
+
+/**
+ * Contract A: advance a core-linked intent's ownership within the terminal
+ * transaction. CONFIRMED_ALLOCATION on success; RELEASED on definitive
+ * failure — both with ledger events committed atomically. Canceled/manual
+ * holds retain CORE_RESERVATION ownership and produce no event.
+ */
+async function linkTerminalIntent(
+  tx: any,
+  operationId: string,
+  newOwner: 'CONFIRMED_ALLOCATION' | 'RELEASED',
+  reason: string,
+): Promise<void> {
+  const intent = await (tx.refundIntent?.findFirst?.({ where: { coreOperationId: operationId } }) ?? null)
+  if (!intent) return
+  const { appendOwnershipEvent } = await import('./refund-intent')
+  let artifactId: string | null = null
+  if (newOwner === 'CONFIRMED_ALLOCATION') {
+    const alloc = await tx.financialRefundAllocation.findFirst({ where: { financialOperationId: operationId } })
+    artifactId = alloc?.id ?? null
+  } else {
+    const resv = await tx.paymentRefundReservation.findFirst({ where: { operationId } })
+    artifactId = resv?.id ?? null
+  }
+  await tx.refundIntent.update({
+    where: { intentKey: intent.intentKey },
+    data: {
+      capacityOwner: newOwner,
+      intentStatus: newOwner === 'CONFIRMED_ALLOCATION' ? 'RECORDED' : 'REJECTED_DEFINITIVE',
+      dispatchState: 'RETURNED',
+      resolvedAt: new Date(),
+    },
+  })
+  await appendOwnershipEvent(tx, {
+    intentKey: intent.intentKey,
+    previousOwner: intent.capacityOwner ?? 'CORE_RESERVATION',
+    newOwner,
+    capacityArtifactId: artifactId,
+    operationId,
+    transitionReason: reason,
+    dispatchEpoch: Number(intent.dispatchEpoch ?? 0),
   })
 }
 

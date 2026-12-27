@@ -71,6 +71,20 @@ export type AdmissionInput = {
   processorRequestAttrs?: Record<string, unknown>
   parentOperationId?: string | null
   operationGroupId?: string | null
+  /** Contract A: durable intent linkage / route-switch supersede. */
+  intentLink?: AdmissionIntentLink
+}
+/**
+ * Contract A core-intent linkage. When present, admission links (or claims)
+ * the durable RefundIntent for this logical refund inside the admission
+ * transaction: capacityOwner → CORE_RESERVATION with the reservation id as
+ * the ledger artifact, superseding any LEGACY_EXPOSURE representation with
+ * exact identity/amount validation (FIN_SUPERSEDE_AMOUNT_MISMATCH otherwise).
+ */
+export type AdmissionIntentLink = {
+  intentKey: string
+  issuerKind?: string
+  supersedeExposureId?: string | null
 }
 
 export type AdmissionResult =
@@ -428,8 +442,9 @@ export async function admitFinancialOperation(db: any, input: AdmissionInput): P
       const exposureActive = await sumRaw(
         tx,
         `SELECT COALESCE(SUM("amountMinorUnits"),0) AS sum FROM "AnchorUnresolvedExposure"
-          WHERE "exposureStatus" <> 'RESOLVED' AND "anchorId" = $1`,
-        [anchor.id],
+          WHERE "capacityState" = 'ACTIVE' AND "anchorId" = $1
+            AND ("id" <> COALESCE($2, 'none'))`,
+        [anchor.id, input.intentLink?.supersedeExposureId ?? null],
       )
       const capturedAnchor = BigInt(
         (await tx.financialAnchor.findUnique({ where: { id: anchor.id }, select: { capturedMinorUnits: true } }))?.capturedMinorUnits ?? 0,
@@ -529,6 +544,21 @@ export async function admitFinancialOperation(db: any, input: AdmissionInput): P
             },
           })
         }
+
+        // ── Contract A: intent linkage / route-switch supersede ──────────────
+        if (input.intentLink) {
+          await linkAdmissionIntent(tx, {
+            intentKey: input.intentLink.intentKey,
+            issuerKind: input.intentLink.issuerKind,
+            supersedeExposureId: input.intentLink.supersedeExposureId ?? null,
+            anchorId: anchor.id,
+            paymentIntentId: a.paymentReferenceId,
+            operationId,
+            amountMinorUnits: input.amountMinorUnits,
+            currency: input.currency,
+            reservation: await tx.paymentRefundReservation.findFirst({ where: { operationId } }),
+          })
+        }
       }
 
       return { status: 'admitted', operationId, admissionSequence, anchorId: anchor.id }
@@ -537,6 +567,125 @@ export async function admitFinancialOperation(db: any, input: AdmissionInput): P
     // Posting/adjustment path: no anchor, no processor reservation.
     operationId = await createOperation(tx, input, fingerprint, registry, null, null, [])
     return { status: 'admitted', operationId, admissionSequence: 0, anchorId: null }
+  })
+}
+
+/**
+ * Contract A intent linkage executed inside the admission transaction.
+ * Supersede performs exact identity/amount validation before releasing the
+ * legacy exposure; reservation creation, exposure release, intent owner
+ * update, and both ledger events commit with the admission itself.
+ */
+async function linkAdmissionIntent(tx: any, ctx: {
+  intentKey: string
+  issuerKind?: string
+  supersedeExposureId: string | null
+  anchorId: string
+  paymentIntentId: string
+  operationId: string
+  amountMinorUnits: bigint
+  currency: string
+  reservation: any
+}): Promise<void> {
+  const { appendOwnershipEvent } = await import('./refund-intent')
+  const intentRows: any[] = await tx.$queryRawUnsafe(
+    `SELECT * FROM "RefundIntent" WHERE "intentKey" = $1 FOR UPDATE`,
+    ctx.intentKey,
+  )
+  let intent = intentRows?.[0] ?? null
+  if (!intent) {
+    intent = await tx.refundIntent.create({
+      data: {
+        intentKey: ctx.intentKey,
+        activeIdempotencyKey: ctx.intentKey,
+        paymentIntentId: ctx.paymentIntentId,
+        issuerKind: ctx.issuerKind ?? 'core_admission',
+        amountMinorUnits: ctx.amountMinorUnits,
+        currency: ctx.currency,
+        intentStatus: 'RESERVED',
+        capacityOwner: 'CORE_RESERVATION',
+        coreOperationId: ctx.operationId,
+        dispatchState: 'IDLE',
+        dispatchEpoch: 0,
+        dispatchAttempts: 0,
+      },
+    })
+    await appendOwnershipEvent(tx, {
+      intentKey: ctx.intentKey,
+      previousOwner: null,
+      newOwner: 'CORE_RESERVATION',
+      capacityArtifactId: ctx.reservation?.id ?? null,
+      operationId: ctx.operationId,
+      transitionReason: 'PHASE1_CREATE',
+      dispatchEpoch: 0,
+    })
+    return
+  }
+
+  if (intent.coreOperationId && intent.coreOperationId !== ctx.operationId) {
+    // Replay of an already-linked core intent under a new operation id is an
+    // ownership conflict: fail closed rather than relinking.
+    throw finError('FIN_INTENT_OWNER_CONFLICT', 'intent already linked to another core operation', 409)
+  }
+
+  let exposureId = ctx.supersedeExposureId
+  if (intent.capacityOwner === 'LEGACY_EXPOSURE' && !exposureId) {
+    const rows: any[] = await tx.$queryRawUnsafe(
+      `SELECT "id" FROM "AnchorUnresolvedExposure"
+       WHERE "anchorId" = $1 AND "observedEvidenceReference" = $2 LIMIT 1`,
+      ctx.anchorId,
+      `intent:${ctx.intentKey}`,
+    )
+    exposureId = rows?.[0]?.id ?? null
+  }
+
+  if (intent.capacityOwner === 'LEGACY_EXPOSURE') {
+    const exposureRows: any[] = exposureId
+      ? await tx.$queryRawUnsafe(
+          `SELECT * FROM "AnchorUnresolvedExposure" WHERE "id" = $1 FOR UPDATE`,
+          exposureId,
+        )
+      : []
+    const exposure = exposureRows[0]
+    const reservationAmount = ctx.reservation ? BigInt(ctx.reservation.amountMinorUnits) : ctx.amountMinorUnits
+    const validations = [
+      exposure != null,
+      exposure?.capacityState === 'ACTIVE',
+      exposure?.anchorId === ctx.anchorId,
+      exposure?.observedEvidenceReference === `intent:${ctx.intentKey}`,
+      BigInt(intent.amountMinorUnits) === ctx.amountMinorUnits,
+      intent.currency === ctx.currency,
+      BigInt(exposure?.amountMinorUnits ?? 0) === ctx.amountMinorUnits,
+      reservationAmount === ctx.amountMinorUnits,
+    ]
+    if (!validations.every(Boolean)) {
+      throw finError('FIN_SUPERSEDE_AMOUNT_MISMATCH', 'supersede identity/amount validation failed', 422)
+    }
+    await tx.$queryRawUnsafe(
+      `UPDATE "AnchorUnresolvedExposure"
+       SET "capacityState" = 'RELEASED', "investigationState" = 'RESOLVED',
+           "disposition" = 'SUPERSEDED_BY_RESERVATION', "resolvedAt" = now()
+       WHERE "id" = $1`,
+      exposure.id,
+    )
+    await appendOwnershipEvent(tx, {
+      intentKey: ctx.intentKey,
+      previousOwner: 'LEGACY_EXPOSURE',
+      newOwner: 'CORE_RESERVATION',
+      capacityArtifactId: ctx.reservation?.id ?? null,
+      operationId: ctx.operationId,
+      transitionReason: 'SUPERSEDE_BY_RESERVATION',
+      dispatchEpoch: Number(intent.dispatchEpoch ?? 0),
+    })
+  }
+
+  await tx.refundIntent.update({
+    where: { intentKey: ctx.intentKey },
+    data: {
+      capacityOwner: 'CORE_RESERVATION',
+      coreOperationId: ctx.operationId,
+      activeIdempotencyKey: intent.activeIdempotencyKey ?? ctx.intentKey,
+    },
   })
 }
 

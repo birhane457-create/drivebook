@@ -28,10 +28,15 @@ suite('CRIT-2 core contract PostgreSQL enforcement', () => {
       path.join(process.cwd(), 'prisma/migrations/20261227000000_crit2_attempt_lease_and_evidence_columns/migration.sql'),
       'utf8',
     ).replace(/^\uFEFF/, '')
+    const contractAMigration = readFileSync(
+      path.join(process.cwd(), 'prisma/migrations/20261228000000_crit2_contract_a_intent_and_ledger/migration.sql'),
+      'utf8',
+    ).replace(/^\uFEFF/, '')
     try {
       await client.query('BEGIN')
       await client.query(migration)
       await client.query(forwardMigration)
+      await client.query(contractAMigration)
       await client.query('COMMIT')
     } catch {
       // Concurrent suite may have applied the migration in a parallel worker.

@@ -1958,9 +1958,84 @@ model AnchorUnresolvedExposure {
   createdAt                 DateTime        @default(now())
   resolvedAt                DateTime?
   dispositionReference      String?
+  /// Contract A: financial capacity state — ACTIVE exposures reduce refundable capacity.
+  capacityState             String          @default("ACTIVE")
+  /// Contract A: operational investigation state — never affects capacity.
+  investigationState        String          @default("OPEN")
+  /// Contract A: evidence-source identity used for collision validation.
+  sourceKind                String?
+  /// Contract A: conflict/hold classification for reconciliation paths.
+  failureClass              String?
+  /// Contract A: transition disposition (e.g. SUPERSEDED_BY_RESERVATION).
+  disposition               String?
   anchor                    FinancialAnchor @relation(fields: [anchorId], references: [id], onDelete: Restrict)
 
   @@index([anchorId, exposureStatus])
+}
+
+/// Contract A: durable pre-dispatch refund intent with lease/fenced dispatch lifecycle.
+model RefundIntent {
+  id                        String          @id @default(cuid())
+  intentKey                 String          @unique
+  activeIdempotencyKey      String?
+  paymentIntentId           String
+  bookingId                 String?
+  originalTransactionId     String?
+  issuerKind                String
+  amountMinorUnits          BigInt
+  currency                  String
+  intentStatus              String          @default("RESERVED")
+  capacityOwner             String          @default("LEGACY_EXPOSURE")
+  coreOperationId           String?
+  stripeRefundId            String?
+  dispatchState             String          @default("IDLE")
+  dispatchEpoch             Int             @default(0)
+  dispatchAttempts          Int             @default(0)
+  firstDispatchedAt          DateTime?
+  replayWindowExpiresAt     DateTime?
+  claimedByWorkerId         String?
+  claimedUntil              DateTime?
+  failureClass              String?
+  failureEvidence           Json?
+  reconcileAttestation      Json?
+  createdAt                 DateTime        @default(now())
+  updatedAt                 DateTime        @default(now()) @updatedAt
+  resolvedAt                DateTime?
+
+  @@index([paymentIntentId, intentStatus])
+  @@index([coreOperationId])
+  @@index([dispatchState, claimedUntil])
+}
+
+/// Contract A: append-only capacity-ownership transition ledger.
+model RefundCapacityOwnershipEvent {
+  id                String   @id @default(cuid())
+  intentKey         String
+  sequence          Int
+  previousOwner     String?
+  newOwner          String
+  capacityArtifactId String?
+  operationId       String?
+  transitionReason  String
+  dispatchEpoch     Int
+  createdAt         DateTime @default(now())
+
+  @@unique([intentKey, sequence])
+}
+
+/// Contract A: append-only late dispatch results from fenced-out workers.
+model RefundDispatchObservation {
+  id               String    @id @default(cuid())
+  intentKey        String
+  epoch            Int
+  stripeRefundId   String?
+  refundStatus     String?
+  amountMinorUnits BigInt?
+  currency          String?
+  rawSummary       Json?
+  observedAt       DateTime  @default(now())
+
+  @@unique([intentKey, epoch])
 }
 
 /// Common operation envelope; typed extensions carry kind-specific fields.

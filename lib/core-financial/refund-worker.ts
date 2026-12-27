@@ -1,4 +1,5 @@
-import { markAttemptDispatchingWithLease, markAttemptUnknown, recordAttemptOutcome } from './attempts'
+﻿import { markAttemptDispatchingWithLease, markAttemptUnknown, recordAttemptOutcome } from './attempts'
+import { markDispatchAttempt, INTENT_REQUEST_TIMEOUT_MS } from './refund-intent'
 import { applyRefundTerminalOutcome } from './terminal'
 import { buildStripeProcessorScope } from '@/lib/driving-financial/refund-policy'
 
@@ -22,18 +23,18 @@ function newWorkerId(): string {
 }
 
 /**
- * Attempt-state recovery policy — complete specification
- * ───────────────────────────────────────────────────────
+ * Attempt-state recovery policy â€” complete specification
+ * â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
  * PREPARED (active lease):   Another worker is claiming. SKIP.
  * PREPARED (expired lease):  Crash before dispatch. RE-CLAIM with atomic RETURNING.
  * DISPATCHING:               Crash during Stripe call; outcome unknown. Atomic UNKNOWN.
  * OUTCOME_RECEIVED:          Crash after Stripe response recorded but before terminal.
  *                            RESUME-TERMINAL from persisted evidence. No Stripe call.
- * UNKNOWN:                   Ambiguous outcome. SKIP — manual reconciliation required.
+ * UNKNOWN:                   Ambiguous outcome. SKIP â€” manual reconciliation required.
  * RECONCILED:                Terminal. Operation not PENDING; invisible to claim query.
  *
  * OUTCOME_RECEIVED evidence contract
- * ───────────────────────────────────
+ * â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
  * recordAttemptOutcome() persists all four processor evidence fields alongside
  * the refund ID. Recovery reconstructs the terminal outcome from those fields
  * using identical status mapping to the original execution path. If any
@@ -43,7 +44,7 @@ function newWorkerId(): string {
 
 /**
  * Processor outcome evidence carried by an OUTCOME_RECEIVED recovery claim.
- * All fields come from the durable OperationAttempt row — never from the
+ * All fields come from the durable OperationAttempt row â€” never from the
  * WorkerClaim's principalMinorUnits/currency (those are requested values, not
  * observed values).
  */
@@ -95,7 +96,7 @@ export async function claimPendingRefundOperations(db: any, limit = 5): Promise<
     )
 
     for (const r of rows) {
-      // ── Path (a): DISPATCHING — atomically mark UNKNOWN, no fresh attempt ──
+      // â”€â”€ Path (a): DISPATCHING â€” atomically mark UNKNOWN, no fresh attempt â”€â”€
       const dispatchingAttempts: any[] = await tx.$queryRawUnsafe(
         `SELECT "id", "attemptNumber", "processorIdempotencyKey"
          FROM "OperationAttempt"
@@ -121,7 +122,7 @@ export async function claimPendingRefundOperations(db: any, limit = 5): Promise<
         continue
       }
 
-      // ── Path (b): OUTCOME_RECEIVED — resume terminal from persisted evidence ─
+      // â”€â”€ Path (b): OUTCOME_RECEIVED â€” resume terminal from persisted evidence â”€
       // Fetches ALL four evidence fields. If any required field is null, the
       // recovery path will route to MANUAL rather than inferring success.
       const outcomeReceivedAttempts: any[] = await tx.$queryRawUnsafe(
@@ -166,7 +167,7 @@ export async function claimPendingRefundOperations(db: any, limit = 5): Promise<
         continue
       }
 
-      // ── Path (c): UNKNOWN — skip; manual reconciliation required ────────────
+      // â”€â”€ Path (c): UNKNOWN â€” skip; manual reconciliation required â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
       const unknownAttempts: any[] = await tx.$queryRawUnsafe(
         `SELECT "id" FROM "OperationAttempt"
          WHERE "operationId" = $1 AND "attemptStatus" = 'UNKNOWN'
@@ -175,7 +176,7 @@ export async function claimPendingRefundOperations(db: any, limit = 5): Promise<
       )
       if (unknownAttempts.length > 0) continue
 
-      // ── Path (d): expired-lease PREPARED — crash before dispatch ────────────
+      // â”€â”€ Path (d): expired-lease PREPARED â€” crash before dispatch â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
       const expiredAttempts: any[] = await tx.$queryRawUnsafe(
         `SELECT "id", "attemptNumber", "processorIdempotencyKey"
          FROM "OperationAttempt"
@@ -214,7 +215,7 @@ export async function claimPendingRefundOperations(db: any, limit = 5): Promise<
         continue
       }
 
-      // ── Path (e): active-lease PREPARED — another worker owns it ────────────
+      // â”€â”€ Path (e): active-lease PREPARED â€” another worker owns it â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
       const activeLease: any[] = await tx.$queryRawUnsafe(
         `SELECT "id" FROM "OperationAttempt"
          WHERE "operationId" = $1
@@ -225,7 +226,7 @@ export async function claimPendingRefundOperations(db: any, limit = 5): Promise<
       )
       if (activeLease.length > 0) continue
 
-      // ── Path (f): no existing attempt — create fresh ────────────────────────
+      // â”€â”€ Path (f): no existing attempt â€” create fresh â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
       const seqRows: any[] = await tx.$queryRawUnsafe(
         `SELECT COALESCE(MAX("attemptNumber"),0)+1 AS n
          FROM "OperationAttempt" WHERE "operationId" = $1`,
@@ -276,7 +277,7 @@ export async function resumeTerminalFromEvidence(
 ): Promise<{ status: string }> {
   const ev = claim.processorEvidence
 
-  // Guard: missing evidence — route to MANUAL hold, never infer success or failure.
+  // Guard: missing evidence â€” route to MANUAL hold, never infer success or failure.
   if (!ev) {
     const terminal = await applyRefundTerminalOutcome(db, {
       operationId: claim.operationId,
@@ -334,7 +335,7 @@ export async function resumeTerminalFromEvidence(
       return { status: `OUTCOME_RECEIVED_RECOVERY_${terminal.status}` }
     }
 
-    // 'pending', 'requires_action', or any other non-terminal status —
+    // 'pending', 'requires_action', or any other non-terminal status â€”
     // same mapping as the original dispatch path.
     const terminal = await applyRefundTerminalOutcome(db, {
       operationId: claim.operationId,
@@ -356,15 +357,15 @@ export async function resumeTerminalFromEvidence(
 }
 
 export async function executeRefundOperation(db: any, claim: WorkerClaim): Promise<{ status: string }> {
-  // ── OUTCOME_RECEIVED recovery: resume terminal from persisted evidence ──────
+  // â”€â”€ OUTCOME_RECEIVED recovery: resume terminal from persisted evidence â”€â”€â”€â”€â”€â”€
   if (claim.recoveryKind === 'outcome_received') {
     return resumeTerminalFromEvidence(db, claim)
   }
 
-  // ── Normal dispatch path ────────────────────────────────────────────────────
+  // â”€â”€ Normal dispatch path â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   // Stripe module resolution happens BEFORE the attempt transitions to
   // DISPATCHING. An initialization failure therefore leaves the attempt
-  // PREPARED with its lease intact — no DISPATCHING state to recover, no DB
+  // PREPARED with its lease intact â€” no DISPATCHING state to recover, no DB
   // writes, and the next poll re-claims the same attempt and idempotency key.
   let stripeModule: any
   try {
@@ -374,30 +375,42 @@ export async function executeRefundOperation(db: any, claim: WorkerClaim): Promi
   }
   const stripe = stripeModule?.stripe
   if (!stripe || typeof stripe.refunds?.create !== 'function') {
-    // Module resolved but the adapter is malformed: same pre-dispatch posture —
+    // Module resolved but the adapter is malformed: same pre-dispatch posture â€”
     // no state mutated, attempt remains PREPARED under lease.
     return { status: 'STRIPE_MODULE_UNAVAILABLE' }
   }
 
-  // Transition PREPARED → DISPATCHING, asserting both worker identity and an
+  // Transition PREPARED â†’ DISPATCHING, asserting both worker identity and an
   // unexpired lease. Zero-row update throws FIN_ATTEMPT_RACE_LOST.
   await markAttemptDispatchingWithLease(db, claim.attemptId, claim.workerId)
 
   try {
-    const refund = await stripe.refunds.create(      {
+  // Contract A: core-linked intent marker + dispatch identity.
+  const linkedIntent = await db.refundIntent?.findFirst?.({ where: { coreOperationId: claim.operationId } }) ?? null
+  let intentMarker: { epoch: number; idempotencyKey: string } | null = null
+  if (linkedIntent) {
+    intentMarker = await markDispatchAttempt(db, {
+      intentKey: linkedIntent.intentKey,
+      workerId: claim.workerId,
+      idempotencyKeyOverride: claim.processorIdempotencyKey,
+    })
+  }
+
+    const refund = await stripe.refunds.create(
+    {
         payment_intent: claim.anchorPaymentReferenceId,
         amount: Number(claim.principalMinorUnits),
         metadata: {
           drivebookOperationId: claim.operationId,
-          drivebookAttemptNumber: String(claim.attemptNumber),
+          drivebookAttemptNumber: String(claim.attemptNumber),  ...(linkedIntent ? { intentKey: intentMarker?.idempotencyKey ?? linkedIntent.intentKey, issuerKind: 'core_worker' } : {}),
         },
       },
-      { idempotencyKey: claim.processorIdempotencyKey },
+      {         idempotencyKey: intentMarker?.idempotencyKey ?? claim.processorIdempotencyKey,         timeout: INTENT_REQUEST_TIMEOUT_MS,         maxNetworkRetries: 0,       },
     )
 
     // Evidence contract: only observed processor values may be recorded.
     // An incomplete processor response (missing id, status, amount or
-    // currency) must NOT be padded with requested values — that would
+    // currency) must NOT be padded with requested values â€” that would
     // fabricate apparently complete evidence. Reject and route UNKNOWN.
     if (
       !refund.id ||
@@ -427,6 +440,12 @@ export async function executeRefundOperation(db: any, claim: WorkerClaim): Promi
       processorOutcomeCurrency: refundCurrency,
       processorOutcomeFailureReason: (refund as any).failure_reason ?? null,
     })
+    if (linkedIntent && intentMarker) {
+      await db.refundIntent.update({
+        where: { intentKey: linkedIntent.intentKey },
+        data: { dispatchState: 'RETURNED', stripeRefundId: refund.id },
+      })
+    }
 
     const scopeKey = claim.processorScopeKey
     if (refund.status === 'succeeded') {

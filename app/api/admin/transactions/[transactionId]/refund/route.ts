@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server';
+﻿import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
@@ -8,6 +8,7 @@ import { recordFullRefund } from '@/lib/services/ledger-operations';
 import { checkPermission } from '@/lib/rbac/checkPermission';
 import { PERM } from '@/lib/rbac/permissions';
 import { issueDrivingRefundOperation } from '@/lib/core-financial/driving-issues';
+import { executeLegacyRefundIssuance } from '@/lib/core-financial/legacy-issuer';
 
 export const dynamic = 'force-dynamic';
 
@@ -64,7 +65,7 @@ export async function POST(
       return NextResponse.json({ error: 'Transaction not found' }, { status: 404 });
     }
 
-    // ── Phase F: payment-mode guard ────────────────────────────────────────────
+    // â”€â”€ Phase F: payment-mode guard â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     if (transaction.booking?.provider?.paymentMode === 'DIRECT') {
       return NextResponse.json(
         {
@@ -75,8 +76,8 @@ export async function POST(
       );
     }
 
-    // ── Phase F: prior-refund fetch ───────────────────────────────────────────
-    // F-REVIEW-01: query failures must abort — never default to empty-array.
+    // â”€â”€ Phase F: prior-refund fetch â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // F-REVIEW-01: query failures must abort â€” never default to empty-array.
     // F-REVIEW-05: deterministic ordering by (createdAt ASC, id ASC).
     // F-REVIEW-06: this fetch and the replay check intentionally run BEFORE
     // the transaction-status check. A delayed retry using a valid
@@ -92,7 +93,7 @@ export async function POST(
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
 
-    // ── Phase F requirements 4/5: replay detection ────────────────────────────
+    // â”€â”€ Phase F requirements 4/5: replay detection â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Key-based replay (primary): search ALL prior refund rows for the caller's
     // key BEFORE enforcing transaction status. A REFUNDED transaction (fully
     // consumed) must still replay a previously committed partial using its key.
@@ -114,11 +115,11 @@ export async function POST(
             amount: Math.abs(Number(keyMatchRow.amount ?? 0)),
             status: 'succeeded',
           },
-          message: 'This refund was already processed — returning the existing refund (matched by Idempotency-Key).',
+          message: 'This refund was already processed â€” returning the existing refund (matched by Idempotency-Key).',
         })
       }
       // F-REVIEW-06 safeguard: a matching key with no stripeRefundId indicates
-      // an incomplete record — the refund row was created but the Stripe refund ID
+      // an incomplete record â€” the refund row was created but the Stripe refund ID
       // was never stamped (partial DB failure after Stripe succeeded, or a row
       // written before the idempotency key mechanism was introduced with a null
       // stripeRefundId). Treat this as an unresolved conflict: refuse to initiate
@@ -138,7 +139,7 @@ export async function POST(
         )
       }
     } else {
-      // Fallback: amount-match on the latest row only (backward compat — no key).
+      // Fallback: amount-match on the latest row only (backward compat â€” no key).
       const latestRefundRow = priorRefundRows[priorRefundRows.length - 1]
       ;(latestRefundRow as any).stripeRefundId = (latestRefundRow as any).metadata?.stripeRefundId ?? null
       const requestedCents = amount != null ? Math.round(Number(amount) * 100) : null
@@ -154,26 +155,26 @@ export async function POST(
             amount: Math.abs(Number(latestRefundRow.amount ?? 0)),
             status: 'succeeded',
           },
-          message: 'This refund was already processed — returning the existing refund.',
+          message: 'This refund was already processed â€” returning the existing refund.',
         })
       }
     }
 
-    // ── Status gate (new refund attempts only) ────────────────────────────────
+    // â”€â”€ Status gate (new refund attempts only) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Replay paths above return before reaching here. Only enforce COMPLETED
     // for a genuinely new refund request.
     if (transaction.status !== 'COMPLETED') {
       return NextResponse.json({ error: 'Can only refund completed transactions' }, { status: 400 });
     }
 
-    // PaymentIntent validation — required for new refunds only. A replay does
+    // PaymentIntent validation â€” required for new refunds only. A replay does
     // not create a new Stripe charge and must not be blocked by a missing PI
     // (the PI could have been archived by Stripe while the refund is still valid).
     if (!transaction.stripePaymentIntentId) {
       return NextResponse.json({ error: 'No payment intent found' }, { status: 400 });
     }
 
-    // Remaining balance — computed here (after replay returned early) for use
+    // Remaining balance â€” computed here (after replay returned early) for use
     // in authorization, amount resolution, and cap checks below.
     const priorRefunded = priorRefundRows.reduce(
       (sum: number, r: any) => sum + Math.abs(Number(r.amount ?? 0)),
@@ -195,7 +196,7 @@ export async function POST(
       );
     }
 
-    // ── F-REVIEW-02: authorize BEFORE claiming ─────────────────────────────────
+    // â”€â”€ F-REVIEW-02: authorize BEFORE claiming â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // The staff refund-limit check previously ran AFTER the transaction was
     // claimed as REFUNDING. If it rejected (403), the transaction was stuck in
     // REFUNDING with no revert path. Authorization is now validated first so the
@@ -217,7 +218,7 @@ export async function POST(
       }
     }
 
-    // MM-05-C FIX: Atomic gate — CAS prevents concurrent admin refund requests both
+    // MM-05-C FIX: Atomic gate â€” CAS prevents concurrent admin refund requests both
     // passing the status check and both calling Stripe.
     const claimed = await (prisma as any).transaction.updateMany({
       where: { id: transactionId, status: 'COMPLETED' },
@@ -230,7 +231,7 @@ export async function POST(
       );
     }
 
-    // ── F-REVIEW-03: re-read refund history AFTER claiming ────────────────────
+    // â”€â”€ F-REVIEW-03: re-read refund history AFTER claiming â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // The prior-refund query above ran before the CAS claim. A concurrent
     // request could have committed a new REFUND row in the window between the
     // first read and this claim, leaving the sequence and remaining balance stale.
@@ -246,7 +247,7 @@ export async function POST(
       select: { id: true, amount: true, status: true, createdAt: true, metadata: true },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
-    // F-REVIEW-01: no catch — a failure here means we cannot safely proceed.
+    // F-REVIEW-01: no catch â€” a failure here means we cannot safely proceed.
     // Revert the claim and surface a 500.
 
     const freshPriorRefunded = freshRefundRows.reduce(
@@ -260,14 +261,14 @@ export async function POST(
       await (prisma as any).transaction.updateMany({
         where: { id: transactionId, status: 'REFUNDING' },
         data: { status: 'COMPLETED' },
-      }).catch((e: unknown) => console.error('[REFUND] Failed to revert REFUNDING→COMPLETED after concurrent exhaustion:', e));
+      }).catch((e: unknown) => console.error('[REFUND] Failed to revert REFUNDINGâ†’COMPLETED after concurrent exhaustion:', e));
       return NextResponse.json(
         { error: 'Transaction was fully refunded by a concurrent request.', code: 'ALREADY_FULLY_REFUNDED' },
         { status: 409 }
       );
     }
 
-    // Fresh sequence and amount — computed from the locked, current state.
+    // Fresh sequence and amount â€” computed from the locked, current state.
     const refundSeq = freshRefundRows.length;
     const freshRefundAmount = Math.round(
       Math.min(requestedAmount, freshRemaining) * 100
@@ -348,89 +349,128 @@ export async function POST(
         })
       }
     } catch (coreErr: any) {
-      console.error('[REFUND] core admission failed; falling back to legacy issuer:', coreErr?.code ?? coreErr?.message)
+      // INV-A7 (mandatory): core-admission failure aborts legacy issuance.
+      // No silent fallback to stripe.refunds.create on this path.
+      console.error('[REFUND] core admission failed; aborting legacy fallback per INV-A7:', coreErr?.code ?? coreErr?.message)
+      void sendAlert({
+        type: 'RECONCILIATION_ISSUES',
+        severity: 'CRITICAL',
+        message: `Core refund admission failed for transaction ${transactionId}; legacy fallback suppressed (INV-A7). Code: ${coreErr?.code ?? coreErr?.message}`,
+        entityId: transactionId,
+        metadata: { transactionId, error: String(coreErr?.message ?? coreErr) },
+      })
+      await (prisma as any).transaction.updateMany({
+        where: { id: transactionId, status: 'REFUNDING' },
+        data: { status: 'COMPLETED' },
+      }).catch(() => {})
+      return NextResponse.json(
+        {
+          error: 'Core financial admission failed; legacy refund issuance is suppressed by policy (INV-A7).',
+          code: 'CORE_ADMISSION_FAILED_LEGACY_SUPPRESSED',
+        },
+        { status: 503 },
+      )
     }
 
-    const rawRefundResult = await stripe.refunds.create(
-      {
-        payment_intent: transaction.stripePaymentIntentId,
-        amount: Math.round(refundAmount * 100),
-        reason: 'requested_by_customer',
-        metadata: { transactionId, adminId: session!.user!.id, reason: reason || 'Admin refund' },
-      },
-      { idempotencyKey: `admin-refund-${transactionId}-${refundSeq}-${Math.round(refundAmount * 100)}` }
-    );
-    const refund = { refundId: rawRefundResult.id, amount: rawRefundResult.amount / 100, status: rawRefundResult.status };
+    // â”€â”€ Contract A: durable intent orchestration (INV-A1/A2/A3) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // Phase 1 commits the refund intent (+ exposure when the anchor exists)
+    // before dispatch; tx-1.5 commits the leased/fenced dispatch marker; the
+    // Stripe call runs outside every retry callback; Phase 3 records the
+    // outcome under epoch fencing and runs this issuer's evidence writes.
+    const adminIntentKey = callerIdempotencyKey
+      ? `admin-refund-${transactionId}-${callerIdempotencyKey}`
+      : `admin-refund-${transactionId}-${refundSeq}-${Math.round(refundAmount * 100)}`;
 
-    // MM-05-C / MM-07: Wrap all post-Stripe DB writes atomically.
-    // REFUND_ISSUED must commit with the status change — if it fails, the whole
-    // block fails together and the catch handler reverts REFUNDING→COMPLETED so
-    // the admin can retry safely (Stripe will return the same refund via idempotency key).
-    let refundTransaction: any;
-    await prisma.$transaction(async (tx) => {
-      // Create refund transaction record
-      refundTransaction = await (tx as any).transaction.create({
-        data: {
-          bookingId: transaction.bookingId,
-          providerId: transaction.providerId,
-          type: 'REFUND',
-          amount: -refundAmount,
-          platformFee: 0,
-          providerPayout: 0,
-          status: 'COMPLETED',
-          description: reason || 'Refund processed by admin',
-          metadata: {
-            originalTransactionId: transactionId,
-            // F-02a: processor refund identity is metadata-carried; the linked
-            // core operation (when present) is the authoritative history.
-            stripeRefundId: refund.refundId,
-            ...(coreOperationId ? { financialOperationId: coreOperationId } : {}),
-            deductFromInstructor: deductFromInstructor || false,
-            // Phase F: replay/caps metadata
-            requestedAmount: refundAmount,
-            refundSeq,
-            remainingAfter:
-              Math.round((remainingRefundable - refundAmount) * 100) / 100,
-            // F-REVIEW-05 idempotency key: stored so a delayed retry with the
-            // same key can find this row even after a subsequent refund of the
-            // same amount. null when no key was supplied (backward compat).
-            callerIdempotencyKey: callerIdempotencyKey ?? null,
-          },
-        },
-      });
-
-      // Update original transaction status — terminal REFUNDED only when this
-      // refund exhausts the remaining balance; otherwise the transaction stays
-      // COMPLETED so further sequential partial refunds remain possible
-      // (Phase F requirement 4). Prior-refund netting guarantees the aggregate
-      // never exceeds the original charge (requirement 5).
-      const remainingAfter =
-        Math.round((remainingRefundable - refundAmount) * 100) / 100;
-      await (tx as any).transaction.update({
-        where: { id: transactionId },
-        data: { status: remainingAfter <= 0.005 ? 'REFUNDED' : 'COMPLETED' },
-      });
-
-      // MM-07/MM-05-C: Write REFUND_ISSUED atomically so handleChargeRefunded()
-      // is guaranteed to see this marker and skip writing a duplicate REFUND_SYNCED.
-      // Uses tx directly (not appendLedgerEntry) to stay inside this transaction.
-      if (transaction.bookingId) {
-        await tx.ledgerEntry.create({
+    let refundTransaction: any = null;
+    const issuance = await executeLegacyRefundIssuance(prisma, {
+      intentKey: adminIntentKey,
+      paymentIntentId: transaction.stripePaymentIntentId,
+      amountMinorUnits: BigInt(Math.round(refundAmount * 100)),
+      currency: 'AUD',
+      issuerKind: 'admin_route',
+      bookingId: transaction.bookingId ?? null,
+      originalTransactionId: transactionId,
+      reason: 'Admin refund',
+      metadata: { transactionId, adminId: session!.user!.id, reason: reason || 'Admin refund' },
+      stripeClient: async () => stripe,
+      evidenceWriter: async (tx: any, ctx: { refund: any }) => {
+        refundTransaction = await (tx as any).transaction.create({
           data: {
-            type: 'REFUND_ISSUED',
+            bookingId: transaction.bookingId,
+            providerId: transaction.providerId,
+            type: 'REFUND',
             amount: -refundAmount,
-            currency: 'AUD',
-            referenceId: transaction.bookingId,
-            referenceType: 'BOOKING',
-            providerId: transaction.providerId ?? undefined,
-            description: `Admin transaction refund — $${refundAmount.toFixed(2)} (ref: ${refund.refundId})`,
-            metadata: { stripeRefundId: refund.refundId, transactionId, adminId: session!.user!.id, source: 'adminTransactionRefund' } as any,
+            platformFee: 0,
+            providerPayout: 0,
+            status: 'COMPLETED',
+            description: reason || 'Refund processed by admin',
+            metadata: {
+              originalTransactionId: transactionId,
+              stripeRefundId: ctx.refund.id,
+              deductFromInstructor: deductFromInstructor || false,
+              requestedAmount: refundAmount,
+              refundSeq,
+              remainingAfter: Math.round((remainingRefundable - refundAmount) * 100) / 100,
+              callerIdempotencyKey: callerIdempotencyKey ?? null,
+            },
           },
         });
-      }
+
+        const remainingAfter = Math.round((remainingRefundable - refundAmount) * 100) / 100;
+        await (tx as any).transaction.update({
+          where: { id: transactionId },
+          data: { status: remainingAfter <= 0.005 ? 'REFUNDED' : 'COMPLETED' },
+        });
+
+        if (transaction.bookingId) {
+          await tx.ledgerEntry.create({
+            data: {
+              type: 'REFUND_ISSUED',
+              amount: -refundAmount,
+              currency: 'AUD',
+              referenceId: transaction.bookingId,
+              referenceType: 'BOOKING',
+              providerId: transaction.providerId ?? undefined,
+              description: `Admin transaction refund â€” $${refundAmount.toFixed(2)} (ref: ${ctx.refund.id})`,
+              metadata: { stripeRefundId: ctx.refund.id, transactionId, adminId: session!.user!.id, source: 'adminTransactionRefund' } as any,
+            },
+          });
+        }
+      },
     });
 
-    // ── Phase F: proportional allocation + card-destination ledger ────────────
+    if (issuance.status === 'CORE_ROUTED') {
+      return NextResponse.json({
+        success: true,
+        coreOperation: { id: null, state: 'core_routed_pending_worker' },
+        refund: { amount: refundAmount, status: 'pending_core_operation' },
+        message: 'Refund is owned by the core financial operation service; execution follows worker activation.',
+      })
+    }
+    if (issuance.status !== 'RECORDED' && issuance.status !== 'DISPATCHED') {
+      await (prisma as any).transaction.updateMany({
+        where: { id: transactionId, status: 'REFUNDING' },
+        data: { status: 'COMPLETED' },
+      }).catch(() => {})
+      return NextResponse.json(
+        {
+          error: `Refund dispatch outcome: ${issuance.status}. No duplicate issuance is permitted; reconciliation owns resolution.`,
+          code: `REFUND_INTENT_${issuance.status}`,
+          intentKey: issuance.intentKey,
+        },
+        { status: 503 },
+      )
+    }
+    const refund = {
+      refundId: issuance.refund.id,
+      amount: issuance.refund.amount / 100,
+      status: issuance.refund.status,
+    };
+
+    if (issuance.status === 'RECORDED') {
+
+
+    // â”€â”€ Phase F: proportional allocation + card-destination ledger â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Compute the refund's fee/payout split ONCE (proportional to the original
     // transaction split) and reuse it for both the ledger reversal and the
     // instructor deduction cap below.
@@ -441,7 +481,7 @@ export async function POST(
       ? Math.round((refundAmount * transaction.providerPayout / originalAmount) * 100) / 100
       : 0;
 
-    // Requirement 2: recordFullRefund with destination 'card' — the client-side
+    // Requirement 2: recordFullRefund with destination 'card' â€” the client-side
     // ledger entry routes to STRIPE_CLEARING, NOT CLIENT_WALLET. The Stripe
     // refund already returned the money to the customer's card; a wallet credit
     // on top would double-pay the customer.
@@ -464,7 +504,7 @@ export async function POST(
       // This should be investigated and retried
     }
 
-    // ── Phase F requirement 3: instructor deduction capped at payout share ────
+    // â”€â”€ Phase F requirement 3: instructor deduction capped at payout share â”€â”€â”€â”€
     // Previously the provider was debited the FULL refund amount, including the
     // platform-commission portion the provider never received. The deduction is
     // now bounded by this refund's proportional share of the stored payout
@@ -512,16 +552,26 @@ export async function POST(
     return NextResponse.json({
       success: true,
       refund,
-      message: 'Refund processed successfully'
+      message: issuance.status === 'DISPATCHED'
+        ? 'Refund dispatched; provider confirmation pending reconciliation.'
+        : 'Refund processed successfully'
+    });
+    } // end RECORDED-only issuer side effects
+
+    return NextResponse.json({
+      success: true,
+      refund,
+      message: 'Refund dispatched; provider confirmation pending reconciliation.',
+      intentKey: issuance.intentKey,
     });
   } catch (error) {
-    // MM-05-C FIX: Revert REFUNDING → COMPLETED so the refund remains retryable
+    // MM-05-C FIX: Revert REFUNDING â†’ COMPLETED so the refund remains retryable
     // Only revert if the Stripe call hasn't already succeeded (no rawRefundResult in scope).
     await (prisma as any).transaction.updateMany({
       where: { id: params.transactionId, status: 'REFUNDING' },
       data: { status: 'COMPLETED' },
     }).catch((revertErr: unknown) =>
-      console.error('[REFUND] Failed to revert REFUNDING→COMPLETED:', revertErr)
+      console.error('[REFUND] Failed to revert REFUNDINGâ†’COMPLETED:', revertErr)
     );
     console.error('Error processing refund:', error);
     return NextResponse.json(

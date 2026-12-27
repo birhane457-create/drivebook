@@ -23,11 +23,14 @@ function migrationSql() {
     path.join(process.cwd(), 'prisma/migrations/20261227000000_crit2_attempt_lease_and_evidence_columns/migration.sql'),
     'utf8',
   ))
-  // Both migrations are applied in directory-name order, mirroring the Prisma
-  // sequential deployment on a fresh database and exercising the forward
-  // migration path that delivers the lease/evidence columns to environments
-  // where the original migration is already recorded.
-  return `${original}\n${forward}`
+  const contractA = stripBom(readFileSync(
+    path.join(process.cwd(), 'prisma/migrations/20261228000000_crit2_contract_a_intent_and_ledger/migration.sql'),
+    'utf8',
+  ))
+  // All migrations apply in directory-name order, mirroring Prisma sequential
+  // deployment and exercising each forward-migration path on fresh databases
+  // and on environments where earlier migrations are already recorded.
+  return `${original}\n${forward}\n${contractA}`
 }
 
 suite('CRIT-2 migration and anchor historyStatus invariants', () => {

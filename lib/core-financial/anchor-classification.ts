@@ -174,6 +174,15 @@ export async function classifyAnchorAdmissionMode(
 
   if (refundSyncedEntry) return 'LEGACY_IMPORT'
 
+  // Contract A: durable refund-intent evidence. RESERVED / DISPATCHED /
+  // UNKNOWN_OUTCOME / RECORDED intents are admission-visible evidence;
+  // REJECTED_DEFINITIVE / ABANDONED intents are not.
+  const intentEvidence = await (db as any).refundIntent?.findFirst?.({
+    where: { paymentIntentId: piId, intentStatus: { in: ['RESERVED', 'DISPATCHED', 'UNKNOWN_OUTCOME', 'RECORDED'] } },
+    select: { id: true },
+  })
+  if (intentEvidence) return 'LEGACY_IMPORT'
+
   // 3. Provenance: NEW_NO_LEGACY requires affirmative contract-era creation
   //    evidence. The durable record is the BOOKING_PAYMENT Transaction row
   //    carrying this PaymentIntent — its createdAt is the payment-confirmation
@@ -311,6 +320,16 @@ export async function hasLegacyRefundEvidenceForPaymentIntent(
     select: { id: true },
   })
   if (externalOutcome) return true
+
+  // Contract A intent evidence also participates in the in-transaction recheck.
+  const intentEvidence = await (db as any).refundIntent?.findFirst?.({
+    where: {
+      paymentIntentId: piId,
+      intentStatus: { in: ['RESERVED', 'DISPATCHED', 'UNKNOWN_OUTCOME', 'RECORDED'] },
+    },
+    select: { id: true },
+  })
+  if (intentEvidence) return true
 
   // Check 4: Booking.stripeRefundId set on the booking that carried this PI.
   if (input.bookingId) {
