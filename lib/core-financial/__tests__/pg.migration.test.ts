@@ -1241,6 +1241,47 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     return { opId, anchorId }
   }
 
+  async function seedAllocationAndReservation(prep: { opId: string; anchorId: string }, tag: string) {
+    // Seeds the full allocation chain the terminal routine updates:
+    // capture → funding allocation → ADMITTED refund allocation → ACTIVE reservation.
+    const s = Math.random().toString(36).slice(2, 8)
+    const capId = `cap-${tag}-${s}`
+    const faId = `fa-${tag}-${s}`
+    const raId = `ra-${tag}-${s}`
+    const resId = `res-${tag}-${s}`
+    await client.query(
+      `INSERT INTO "FinancialCapture"
+         ("id","anchorId","processorScopeKey","processorCaptureReferenceType",
+          "processorCaptureReferenceId","amountMinorUnits","currency","captureStatus")
+       VALUES ($1,$2,$3,'charge',$4,10000,'AUD','CONFIRMED')`,
+      [capId, prep.anchorId, `scope-cap-${tag}-${s}`, `ch-${tag}-${s}`],
+    )
+    await client.query(
+      `INSERT INTO "FinancialFundingAllocation"
+         ("id","anchorId","captureId","sourceDomain","tenantBusinessId",
+          "fundingSourceType","fundingSourceReference","allocatedCapturedMinorUnits",
+          "currency","currencyExponent","allocationStatus")
+       VALUES ($1,$2,$3,'driving_marketplace','biz-fn',
+               'marketplace_original_payment',$4,10000,'AUD',2,'ACTIVE')`,
+      [faId, prep.anchorId, capId, `ref-${tag}-${s}`],
+    )
+    await client.query(
+      `INSERT INTO "FinancialRefundAllocation"
+         ("id","financialOperationId","fundingAllocationId",
+          "principalMinorUnits","currency","currencyExponent","allocationOutcomeStatus")
+       VALUES ($1,$2,$3,5000,'AUD',2,'ADMITTED')`,
+      [raId, prep.opId, faId],
+    )
+    await client.query(
+      `INSERT INTO "PaymentRefundReservation"
+         ("id","operationId","anchorId","fundingAllocationId",
+          "reservationLevel","amountMinorUnits","currency","reservationStatus")
+       VALUES ($1,$2,$3,$4,'ALLOCATION',5000,'AUD','ACTIVE')`,
+      [resId, prep.opId, prep.anchorId, faId],
+    )
+    return { raId, resId }
+  }
+
   function pgRecoveryClaim(opId: string, evidence: any) {
     return {
       operationId: opId,
@@ -1260,6 +1301,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
   it('PG application-function recovery: succeeded evidence persists SUCCEEDED, reference and outbox event', async () => {
     const { resumeTerminalFromEvidence } = await import('../refund-worker')
     const prep = await insertAnchorAndOperation('ok')
+    const seeded = await seedAllocationAndReservation(prep, 'ok')
     const result = await resumeTerminalFromEvidence(pgAppDb(client), pgRecoveryClaim(prep.opId, {
       processorOutcomeRef: 're_pg_ok',
       processorOutcomeStatus: 'succeeded',
@@ -1274,6 +1316,17 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     )
     expect(op.rows[0].operationStatus).toBe('SUCCEEDED')
     expect(op.rows[0].reconciliationStatus).toBe('AWAITING_VERTICAL_ACK')
+    const alloc = await client.query(
+      `SELECT "allocationOutcomeStatus" FROM "FinancialRefundAllocation" WHERE "id" = $1`,
+      [seeded.raId],
+    )
+    expect(alloc.rows[0].allocationOutcomeStatus).toBe('CONFIRMED')
+    const resv = await client.query(
+      `SELECT "reservationStatus", "releasedAt" FROM "PaymentRefundReservation" WHERE "id" = $1`,
+      [seeded.resId],
+    )
+    expect(resv.rows[0].reservationStatus).toBe('RELEASED')
+    expect(resv.rows[0].releasedAt).not.toBeNull()
     const ref = await client.query(
       `SELECT COUNT(*)::int AS n FROM "ProcessorReference"
        WHERE "operationId" = $1 AND "processorObjectId" = 're_pg_ok'`,
@@ -1414,6 +1467,13 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
 
     const c2 = new Client({ connectionString: dsn })
     await c2.connect()
+    // Observer connection used to read PostgreSQL's own lock-wait state.
+    const c3 = new Client({ connectionString: dsn })
+    await c3.connect()
+    const firstPid = (client as any).processID as number
+    const secondPid = (c2 as any).processID as number
+    expect(firstPid).toBeGreaterThan(0)
+    expect(secondPid).toBeGreaterThan(0)
     const sleep = (ms: number) => new Promise(res => setTimeout(res, ms))
     try {
       let releaseFirst!: (v: any) => void
@@ -1446,6 +1506,25 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
       for (let k = 0; k < 30 && !secondAttempted; k++) await sleep(100)
       expect(secondAttempted).toBe(true)
 
+      // Observe PostgreSQL's lock-wait state directly: the second backend must
+      // be waiting on a Lock and its blockers must include the first backend.
+      let blockedByFirst = false
+      let lockWaiting = false
+      for (let k = 0; k < 30 && !(blockedByFirst && lockWaiting); k++) {
+        const obs = await c3.query(
+          `SELECT
+             EXISTS (SELECT 1 FROM unnest(pg_blocking_pids($1)) AS b WHERE b = $2) AS blocked_by_first,
+             EXISTS (SELECT 1 FROM pg_stat_activity
+                     WHERE pid = $1 AND wait_event_type = 'Lock') AS lock_waiting`,
+          [secondPid, firstPid],
+        )
+        blockedByFirst = obs.rows[0].blocked_by_first === true
+        lockWaiting = obs.rows[0].lock_waiting === true
+        if (!(blockedByFirst && lockWaiting)) await sleep(100)
+      }
+      expect(blockedByFirst).toBe(true)
+      expect(lockWaiting).toBe(true)
+
       // While the first transaction is parked post-lock, the second must remain
       // unsettled — it cannot complete terminal processing.
       await sleep(500)
@@ -1476,17 +1555,21 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
       )
       expect(outbox.rows[0].n).toBe(1)
     } finally {
+      await c3.end()
       await c2.end()
     }
   })
 
   it('PG transaction atomicity: failure after the final outbox write rolls back all preceding recovery writes', async () => {
     // Injects the failure at the LAST write of the terminal routine's
-    // transaction — after the FinancialOperation UPDATE, allocation and
-    // reservation updates, and the ProcessorReference and FinancialOutboxEvent
-    // INSERTs. ROLLBACK must discard every one of those changes.
+    // transaction — after the FinancialOperation UPDATE, the ADMITTED refund
+    // allocation and ACTIVE payment reservation updates, and the
+    // ProcessorReference and FinancialOutboxEvent INSERTs. ROLLBACK must
+    // discard every one of those changes, including the seeded allocation and
+    // reservation rows' intended CONFIRMED/RELEASED transitions.
     const { resumeTerminalFromEvidence } = await import('../refund-worker')
     const prep = await insertAnchorAndOperation('late')
+    const seeded = await seedAllocationAndReservation(prep, 'late')
     let hookFired = false
     const db = pgAppDb(client, {
       afterOutboxEvent: () => {
@@ -1511,6 +1594,17 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     )
     expect(op.rows[0].operationStatus).toBe('PENDING')
     expect(op.rows[0].reconciliationStatus).toBe('OPEN')
+    const alloc = await client.query(
+      `SELECT "allocationOutcomeStatus" FROM "FinancialRefundAllocation" WHERE "id" = $1`,
+      [seeded.raId],
+    )
+    expect(alloc.rows[0].allocationOutcomeStatus).toBe('ADMITTED')
+    const resv = await client.query(
+      `SELECT "reservationStatus", "releasedAt" FROM "PaymentRefundReservation" WHERE "id" = $1`,
+      [seeded.resId],
+    )
+    expect(resv.rows[0].reservationStatus).toBe('ACTIVE')
+    expect(resv.rows[0].releasedAt).toBeNull()
     const refs = await client.query(
       `SELECT COUNT(*)::int AS n FROM "ProcessorReference" WHERE "operationId" = $1`,
       [prep.opId],
