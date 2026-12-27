@@ -362,19 +362,29 @@ export async function executeRefundOperation(db: any, claim: WorkerClaim): Promi
   }
 
   // ── Normal dispatch path ────────────────────────────────────────────────────
+  // Stripe module resolution happens BEFORE the attempt transitions to
+  // DISPATCHING. An initialization failure therefore leaves the attempt
+  // PREPARED with its lease intact — no DISPATCHING state to recover, no DB
+  // writes, and the next poll re-claims the same attempt and idempotency key.
+  let stripeModule: any
+  try {
+    stripeModule = await import('@/lib/services/stripe')
+  } catch {
+    return { status: 'STRIPE_INIT_FAILED' }
+  }
+  const stripe = stripeModule?.stripe
+  if (!stripe || typeof stripe.refunds?.create !== 'function') {
+    // Module resolved but the adapter is malformed: same pre-dispatch posture —
+    // no state mutated, attempt remains PREPARED under lease.
+    return { status: 'STRIPE_MODULE_UNAVAILABLE' }
+  }
+
   // Transition PREPARED → DISPATCHING, asserting both worker identity and an
   // unexpired lease. Zero-row update throws FIN_ATTEMPT_RACE_LOST.
   await markAttemptDispatchingWithLease(db, claim.attemptId, claim.workerId)
 
-  // Import Stripe before entering the try block so an initialization failure
-  // is not silently absorbed. The attempt is already DISPATCHING at this point;
-  // an import error will propagate up and the caller's error handler will mark
-  // it UNKNOWN via the outer catch on processPendingRefundOperations.
-  const { stripe } = await import('@/lib/services/stripe')
-
   try {
-    const refund = await stripe.refunds.create(
-      {
+    const refund = await stripe.refunds.create(      {
         payment_intent: claim.anchorPaymentReferenceId,
         amount: Number(claim.principalMinorUnits),
         metadata: {

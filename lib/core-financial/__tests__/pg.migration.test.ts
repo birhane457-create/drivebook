@@ -1023,7 +1023,11 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
 
   // â”€â”€â”€ PostgreSQL-backed application-function recovery tests â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-  function pgAppDb(c: Client, opts: { afterOperationUpdate?: () => void } = {}) {
+  function pgAppDb(c: Client, opts: {
+    afterOperationUpdate?: () => void
+    afterOutboxEvent?: () => void
+    gate?: { mode: 'first' | 'second'; onLockHeld?: () => void; release?: Promise<any>; onAttempt?: () => void }
+  } = {}) {
     const run = (sql: string, params: any[] = []) => c.query(sql, params).then((r: any) => r.rows)
     const setClause = (data: any) => {
       const keys = Object.keys(data)
@@ -1059,7 +1063,20 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
           throw err
         }
       },
-      async $queryRawUnsafe(sql: string, ...params: any[]) { return run(sql, params) },
+      async $queryRawUnsafe(sql: string, ...params: any[]) {
+        // Deterministic concurrency gate for the terminal routine's locking read.
+        if (sql.includes('FOR UPDATE') && sql.includes('FinancialOperation') && opts.gate) {
+          if (opts.gate.mode === 'first') {
+            const rows = await run(sql, params)
+            opts.gate.onLockHeld?.()
+            if (opts.gate.release) await opts.gate.release
+            return rows
+          }
+          opts.gate.onAttempt?.()
+          return run(sql, params)
+        }
+        return run(sql, params)
+      },
       financialOperation: {
         async findUnique({ where }: any) {
           const rows = await run(`SELECT * FROM "FinancialOperation" WHERE "id" = $1`, [where.id])
@@ -1189,6 +1206,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
               JSON.stringify(data.payload),
             ],
           )
+          if (opts.afterOutboxEvent) opts.afterOutboxEvent()
           return rows[0]
         },
       },
@@ -1376,13 +1394,14 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     expect(outbox.rows[0].n).toBe(0)
   })
 
-  it('PG concurrent recovery: two simultaneous executions of the actual function serialize; exactly one succeeds', async () => {
-    // Both workers run the REAL resumeTerminalFromEvidence against separate
-    // PostgreSQL connections. Each execution opens its own transaction whose
-    // first statement is the terminal routine's SELECT ... FOR UPDATE, so the
-    // two executions contend on the operation row lock. The loser observes the
-    // winner's committed terminal state and maps FIN_OPERATION_INVALID_STATE
-    // to ALREADY_TERMINAL. Exactly one reference and one outbox event persist.
+  it('PG concurrent recovery: deterministic barrier proves both real-function transactions contend on the row lock', async () => {
+    // Both workers execute the REAL resumeTerminalFromEvidence() on separate
+    // connections. The first transaction's locking SELECT acquires the row lock
+    // and then parks on an explicit release barrier inside its own open
+    // transaction. Only after the second transaction has demonstrably issued
+    // its competing locking read (attempted flag) and is confirmed unsettled
+    // does the barrier release, letting the first commit. This proves the two
+    // application-level transactions were simultaneously active and contending.
     const { resumeTerminalFromEvidence } = await import('../refund-worker')
     const prep = await insertAnchorAndOperation('race')
     const claim = pgRecoveryClaim(prep.opId, {
@@ -1395,14 +1414,51 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
 
     const c2 = new Client({ connectionString: dsn })
     await c2.connect()
+    const sleep = (ms: number) => new Promise(res => setTimeout(res, ms))
     try {
-      const [r1, r2] = await Promise.all([
-        resumeTerminalFromEvidence(pgAppDb(client), claim),
-        resumeTerminalFromEvidence(pgAppDb(c2), claim),
-      ])
-      const statuses = [r1.status, r2.status].sort()
-      expect(statuses[0]).toBe('OUTCOME_RECEIVED_RECOVERY_ALREADY_TERMINAL')
-      expect(statuses[1]).toBe('OUTCOME_RECEIVED_RECOVERY_SUCCEEDED')
+      let releaseFirst!: (v: any) => void
+      const release = new Promise<any>(res => { releaseFirst = res })
+      let firstLocked = false
+      let secondAttempted = false
+      let secondSettled = false
+
+      const dbFirst = pgAppDb(client, {
+        gate: { mode: 'first', onLockHeld: () => { firstLocked = true }, release },
+      })
+      const dbSecond = pgAppDb(c2, {
+        gate: { mode: 'second', onAttempt: () => { secondAttempted = true } },
+      })
+
+      const firstRun = resumeTerminalFromEvidence(dbFirst, claim)
+        .then(r => ({ ok: true as const, r }))
+        .catch(e => ({ ok: false as const, e }))
+
+      // Wait until the first transaction has verifiably acquired the row lock.
+      for (let k = 0; k < 30 && !firstLocked; k++) await sleep(100)
+      expect(firstLocked).toBe(true)
+
+      // Start the second real-function execution; its transaction issues the
+      // competing locking read and blocks server-side on the held lock.
+      const secondRun = resumeTerminalFromEvidence(dbSecond, claim)
+        .then(r => { secondSettled = true; return r })
+        .catch(e => { secondSettled = true; throw e })
+
+      for (let k = 0; k < 30 && !secondAttempted; k++) await sleep(100)
+      expect(secondAttempted).toBe(true)
+
+      // While the first transaction is parked post-lock, the second must remain
+      // unsettled — it cannot complete terminal processing.
+      await sleep(500)
+      expect(secondSettled).toBe(false)
+
+      // Release the barrier: first commits, second unblocks on the terminal state.
+      releaseFirst(undefined)
+
+      const first = await firstRun
+      expect(first.ok).toBe(true)
+      expect((first as any).r.status).toBe('OUTCOME_RECEIVED_RECOVERY_SUCCEEDED')
+      const second = await secondRun
+      expect(second.status).toBe('OUTCOME_RECEIVED_RECOVERY_ALREADY_TERMINAL')
 
       const op = await client.query(
         `SELECT "operationStatus" FROM "FinancialOperation" WHERE "id" = $1`,
@@ -1422,5 +1478,53 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     } finally {
       await c2.end()
     }
+  })
+
+  it('PG transaction atomicity: failure after the final outbox write rolls back all preceding recovery writes', async () => {
+    // Injects the failure at the LAST write of the terminal routine's
+    // transaction — after the FinancialOperation UPDATE, allocation and
+    // reservation updates, and the ProcessorReference and FinancialOutboxEvent
+    // INSERTs. ROLLBACK must discard every one of those changes.
+    const { resumeTerminalFromEvidence } = await import('../refund-worker')
+    const prep = await insertAnchorAndOperation('late')
+    let hookFired = false
+    const db = pgAppDb(client, {
+      afterOutboxEvent: () => {
+        hookFired = true
+        throw new Error('injected post-outbox failure inside transaction')
+      },
+    })
+    await expect(
+      resumeTerminalFromEvidence(db, pgRecoveryClaim(prep.opId, {
+        processorOutcomeRef: 're_pg_late',
+        processorOutcomeStatus: 'succeeded',
+        processorOutcomeAmountMinorUnits: 5000n,
+        processorOutcomeCurrency: 'AUD',
+        processorOutcomeFailureReason: null,
+      })),
+    ).rejects.toThrow('injected post-outbox failure inside transaction')
+    expect(hookFired).toBe(true)
+
+    const op = await client.query(
+      `SELECT "operationStatus", "reconciliationStatus" FROM "FinancialOperation" WHERE "id" = $1`,
+      [prep.opId],
+    )
+    expect(op.rows[0].operationStatus).toBe('PENDING')
+    expect(op.rows[0].reconciliationStatus).toBe('OPEN')
+    const refs = await client.query(
+      `SELECT COUNT(*)::int AS n FROM "ProcessorReference" WHERE "operationId" = $1`,
+      [prep.opId],
+    )
+    expect(refs.rows[0].n).toBe(0)
+    const outbox = await client.query(
+      `SELECT COUNT(*)::int AS n FROM "FinancialOutboxEvent" WHERE "operationId" = $1`,
+      [prep.opId],
+    )
+    expect(outbox.rows[0].n).toBe(0)
+    const exposures = await client.query(
+      `SELECT COUNT(*)::int AS n FROM "AnchorUnresolvedExposure" WHERE "anchorId" = $1`,
+      [prep.anchorId],
+    )
+    expect(exposures.rows[0].n).toBe(0)
   })
 })

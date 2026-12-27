@@ -567,3 +567,46 @@ describe('dispatch path â€” remaining incomplete-response cases', () => {
     expect(t.opUpdates[0].data.operationStatus).toBe('UNKNOWN')
   })
 })
+
+describe('dispatch path â€” Stripe initialization failure handling', () => {
+  function dispatchClaim(): WorkerClaim {
+    return {
+      operationId: 'op-1',
+      anchorPaymentReferenceId: 'pi_1',
+      processorScopeKey: 'stripe|test',
+      principalMinorUnits: 5000n,
+      currency: 'AUD',
+      attemptId: 'att-init',
+      attemptNumber: 1,
+      processorIdempotencyKey: 'refund-op-1-a1',
+      workerId: 'worker-Z',
+    }
+  }
+
+  it('module init failure returns STRIPE_INIT_FAILED with no attempt or operation writes', async () => {
+    vi.doMock('@/lib/services/stripe', () => { throw new Error('module init failed') })
+    try {
+      const t = makeTerminalDb()
+      const r = await executeRefundOperation(t.db, dispatchClaim())
+      expect(r.status).toBe('STRIPE_INIT_FAILED')
+      // Pre-dispatch posture preserved: nothing mutated, attempt stays PREPARED.
+      expect(t.attemptUpdates).toHaveLength(0)
+      expect(t.opUpdates).toHaveLength(0)
+    } finally {
+      vi.doMock('@/lib/services/stripe', () => ({ stripe: stripeMock }))
+    }
+  })
+
+  it('malformed adapter (stripe missing) returns STRIPE_MODULE_UNAVAILABLE with no writes', async () => {
+    vi.doMock('@/lib/services/stripe', () => ({ stripe: undefined }))
+    try {
+      const t = makeTerminalDb()
+      const r = await executeRefundOperation(t.db, dispatchClaim())
+      expect(r.status).toBe('STRIPE_MODULE_UNAVAILABLE')
+      expect(t.attemptUpdates).toHaveLength(0)
+      expect(t.opUpdates).toHaveLength(0)
+    } finally {
+      vi.doMock('@/lib/services/stripe', () => ({ stripe: stripeMock }))
+    }
+  })
+})
