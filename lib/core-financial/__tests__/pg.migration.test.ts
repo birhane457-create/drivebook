@@ -1302,8 +1302,9 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     const { resumeTerminalFromEvidence } = await import('../refund-worker')
     const prep = await insertAnchorAndOperation('ok')
     const seeded = await seedAllocationAndReservation(prep, 'ok')
+    const okRef = `re_pg_ok_${Math.random().toString(36).slice(2, 8)}`
     const result = await resumeTerminalFromEvidence(pgAppDb(client), pgRecoveryClaim(prep.opId, {
-      processorOutcomeRef: 're_pg_ok',
+      processorOutcomeRef: okRef,
       processorOutcomeStatus: 'succeeded',
       processorOutcomeAmountMinorUnits: 5000n,
       processorOutcomeCurrency: 'AUD',
@@ -1329,8 +1330,8 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     expect(resv.rows[0].releasedAt).not.toBeNull()
     const ref = await client.query(
       `SELECT COUNT(*)::int AS n FROM "ProcessorReference"
-       WHERE "operationId" = $1 AND "processorObjectId" = 're_pg_ok'`,
-      [prep.opId],
+       WHERE "operationId" = $1 AND "processorObjectId" = $2`,
+      [prep.opId, okRef],
     )
     expect(ref.rows[0].n).toBe(1)
     const outbox = await client.query(
@@ -1344,7 +1345,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     const { resumeTerminalFromEvidence } = await import('../refund-worker')
     const prep = await insertAnchorAndOperation('mm')
     const result = await resumeTerminalFromEvidence(pgAppDb(client), pgRecoveryClaim(prep.opId, {
-      processorOutcomeRef: 're_pg_mm',
+      processorOutcomeRef: `re_pg_mm_${Math.random().toString(36).slice(2,8)}`,
       processorOutcomeStatus: 'succeeded',
       processorOutcomeAmountMinorUnits: 4000n,
       processorOutcomeCurrency: 'AUD',
@@ -1383,7 +1384,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     const prep = await insertAnchorAndOperation('rep')
     const db = pgAppDb(client)
     const claim = pgRecoveryClaim(prep.opId, {
-      processorOutcomeRef: 're_pg_rep',
+      processorOutcomeRef: `re_pg_rep_${Math.random().toString(36).slice(2,8)}`,
       processorOutcomeStatus: 'succeeded',
       processorOutcomeAmountMinorUnits: 5000n,
       processorOutcomeCurrency: 'AUD',
@@ -1421,7 +1422,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     })
     await expect(
       resumeTerminalFromEvidence(db, pgRecoveryClaim(prep.opId, {
-        processorOutcomeRef: 're_pg_atom',
+        processorOutcomeRef: `re_pg_atom_${Math.random().toString(36).slice(2,8)}`,
         processorOutcomeStatus: 'succeeded',
         processorOutcomeAmountMinorUnits: 5000n,
         processorOutcomeCurrency: 'AUD',
@@ -1457,8 +1458,9 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     // application-level transactions were simultaneously active and contending.
     const { resumeTerminalFromEvidence } = await import('../refund-worker')
     const prep = await insertAnchorAndOperation('race')
+    const raceRefundId = `re_pg_race_${Math.random().toString(36).slice(2, 8)}`
     const claim = pgRecoveryClaim(prep.opId, {
-      processorOutcomeRef: 're_pg_race',
+      processorOutcomeRef: raceRefundId,
       processorOutcomeStatus: 'succeeded',
       processorOutcomeAmountMinorUnits: 5000n,
       processorOutcomeCurrency: 'AUD',
@@ -1467,7 +1469,6 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
 
     const c2 = new Client({ connectionString: dsn })
     await c2.connect()
-    // Observer connection used to read PostgreSQL's own lock-wait state.
     const c3 = new Client({ connectionString: dsn })
     await c3.connect()
     const firstPid = (client as any).processID as number
@@ -1475,9 +1476,13 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     expect(firstPid).toBeGreaterThan(0)
     expect(secondPid).toBeGreaterThan(0)
     const sleep = (ms: number) => new Promise(res => setTimeout(res, ms))
+    // Barrier variables declared OUTSIDE the try block so the finally can
+    // unconditionally release and settle without a ReferenceError.
+    let releaseFirst: (v: any) => void = () => {}
+    const release = new Promise<any>(res => { releaseFirst = res })
+    let firstRun!: Promise<{ ok: boolean; r?: any; e?: any }>
+    let secondRun!: Promise<any>
     try {
-      let releaseFirst!: (v: any) => void
-      const release = new Promise<any>(res => { releaseFirst = res })
       let firstLocked = false
       let secondAttempted = false
       let secondSettled = false
@@ -1489,7 +1494,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
         gate: { mode: 'second', onAttempt: () => { secondAttempted = true } },
       })
 
-      const firstRun = resumeTerminalFromEvidence(dbFirst, claim)
+      firstRun = resumeTerminalFromEvidence(dbFirst, claim)
         .then(r => ({ ok: true as const, r }))
         .catch(e => ({ ok: false as const, e }))
 
@@ -1499,7 +1504,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
 
       // Start the second real-function execution; its transaction issues the
       // competing locking read and blocks server-side on the held lock.
-      const secondRun = resumeTerminalFromEvidence(dbSecond, claim)
+      secondRun = resumeTerminalFromEvidence(dbSecond, claim)
         .then(r => { secondSettled = true; return r })
         .catch(e => { secondSettled = true; throw e })
 
@@ -1555,8 +1560,15 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
       )
       expect(outbox.rows[0].n).toBe(1)
     } finally {
-      await c3.end()
-      await c2.end()
+      // Unconditionally release the barrier so the first transaction does not
+      // hang when an earlier assertion fails.
+      releaseFirst(undefined)
+      // Settle both started promises before closing their connections.
+      // Errors here are swallowed so that cleanup failures cannot obscure the
+      // original assertion error from the try block.
+      await Promise.allSettled([firstRun, secondRun])
+      await c3.end().catch(() => {})
+      await c2.end().catch(() => {})
     }
   })
 
@@ -1579,7 +1591,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     })
     await expect(
       resumeTerminalFromEvidence(db, pgRecoveryClaim(prep.opId, {
-        processorOutcomeRef: 're_pg_late',
+        processorOutcomeRef: `re_pg_late_${Math.random().toString(36).slice(2,8)}`,
         processorOutcomeStatus: 'succeeded',
         processorOutcomeAmountMinorUnits: 5000n,
         processorOutcomeCurrency: 'AUD',
