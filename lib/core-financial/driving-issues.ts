@@ -117,6 +117,12 @@ export async function issueDrivingRefundOperation(db: any, spec: DrivingRefundIs
       walletFundingAvailableMinorUnits: spec.walletFundingAvailableMinorUnits ?? null,
     }),
     verticalAllocationRefs: spec.bookingId ? [{ bookingId: spec.bookingId }] : [],
+    intentLink: {
+      intentKey: spec.idempotencyKey,
+      issuerKind: spec.originatingOperationType,
+      bookingId: spec.bookingId ?? null,
+      originalTransactionId: spec.originalTransactionId ?? null,
+    },
   })
 
   return { enabled: true, result }

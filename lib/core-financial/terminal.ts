@@ -163,7 +163,10 @@ async function linkTerminalIntent(
   let artifactId: string | null = null
   if (newOwner === 'CONFIRMED_ALLOCATION') {
     const alloc = await tx.financialRefundAllocation.findFirst({ where: { financialOperationId: operationId } })
-    artifactId = alloc?.id ?? operationId
+    if (!alloc?.id) {
+      throw finError('FIN_CONFIRMED_ALLOCATION_MISSING', 'cannot transfer intent ownership without a confirmed FinancialRefundAllocation artifact', 409)
+    }
+    artifactId = alloc.id
   } else {
     const resv = await tx.paymentRefundReservation.findFirst({ where: { operationId } })
     artifactId = resv?.id ?? null
