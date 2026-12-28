@@ -23,6 +23,41 @@ export type ExposureInsertResult =
   | { kind: 'replayed'; exposureId: string }
   | { kind: 'conflict'; exposureId: string; holdExposureId?: string }
 
+/** Create or reactivate an ACTIVE anchor-level hold in the caller's transaction. */
+async function ensureFullAnchorHold(tx: any, input: {
+  anchorId: string
+  reference: string
+  amountMinorUnits: bigint
+  currency: string
+  reason: string
+}): Promise<string> {
+  if (input.amountMinorUnits <= 0n) {
+    throw new Error(`cannot create a non-positive anchor hold for ${input.anchorId}`)
+  }
+  const rows: any[] = await tx.$queryRawUnsafe(
+    `INSERT INTO "AnchorUnresolvedExposure"
+       ("id","anchorId","amountMinorUnits","currency","currencyExponent",
+        "observedEvidenceReference","exposureStatus","capacityState",
+        "investigationState","sourceKind","failureClass")
+     VALUES ($1,$2,$3,$4,2,$5,'ACTIVE','ACTIVE','OPEN','integrity_hold',$6)
+     ON CONFLICT ("anchorId","observedEvidenceReference") DO UPDATE
+       SET "amountMinorUnits" = GREATEST("AnchorUnresolvedExposure"."amountMinorUnits", EXCLUDED."amountMinorUnits"),
+           "exposureStatus" = 'ACTIVE',
+           "capacityState" = 'ACTIVE',
+           "investigationState" = 'OPEN',
+           "failureClass" = EXCLUDED."failureClass"
+     RETURNING "id"`,
+    `hold-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
+    input.anchorId,
+    input.amountMinorUnits.toString(),
+    input.currency,
+    input.reference,
+    input.reason,
+  )
+  if (!rows?.[0]?.id) throw new Error(`failed to establish full-anchor hold for ${input.anchorId}`)
+  return rows[0].id
+}
+
 /**
  * Canonical, PostgreSQL-safe exposure insertion with full-identity collision
  * validation. Uses INSERT ... ON CONFLICT DO NOTHING RETURNING so the
@@ -69,26 +104,43 @@ export async function insertExposureValidated(tx: any, input: ExposureIdentity):
     (existing.sourceKind ?? null) === (input.sourceKind ?? null)
 
   if (identityMatches) {
-    if (input.investigationState || input.failureClass) {
+    if (input.capacityState || input.investigationState || input.failureClass) {
       await tx.$queryRawUnsafe(
         `UPDATE "AnchorUnresolvedExposure"
-         SET "investigationState" = COALESCE($3, "investigationState"),
-             "failureClass" = COALESCE($4, "failureClass")
-         WHERE "id" = $1 AND "capacityState" = $2`,
-        existing.id, input.capacityState ?? 'ACTIVE',
+         SET "capacityState" = COALESCE($2, "capacityState"),
+             "investigationState" = COALESCE($3, "investigationState"),
+             "failureClass" = COALESCE($4, "failureClass"),
+             "exposureStatus" = CASE WHEN $2 = 'ACTIVE' THEN 'ACTIVE' ELSE "exposureStatus" END
+         WHERE "id" = $1`,
+        existing.id, input.capacityState ?? null,
         input.investigationState ?? null, input.failureClass ?? null,
       )
     }
     return { kind: 'replayed', exposureId: existing.id }
   }
 
-  // Collision with divergent identity — integrity escalation.
-  await tx.$queryRawUnsafe(
-    `UPDATE "AnchorUnresolvedExposure"
-     SET "investigationState" = 'OPEN', "failureClass" = 'EVIDENCE_CONFLICT'
-     WHERE "id" = $1`,
-    existing.id,
+  // Collision with divergent identity — retain the conflicting evidence and
+  // establish a separate full-anchor ACTIVE hold until reconciliation.
+  if (existing?.id) {
+    await tx.$queryRawUnsafe(
+      `UPDATE "AnchorUnresolvedExposure"
+       SET "investigationState" = 'OPEN', "failureClass" = 'EVIDENCE_CONFLICT'
+       WHERE "id" = $1`,
+      existing.id,
+    )
+  }
+  const anchorRows: any[] = await tx.$queryRawUnsafe(
+    `SELECT "capturedMinorUnits","currency" FROM "FinancialAnchor" WHERE "id" = $1 FOR UPDATE`,
+    input.anchorId,
   )
+  if (!anchorRows?.[0]) throw new Error(`evidence conflict has no anchor row: ${input.anchorId}`)
+  const holdId = await ensureFullAnchorHold(tx, {
+    anchorId: input.anchorId,
+    reference: `hold:evidence-conflict:${input.observedEvidenceReference}`,
+    amountMinorUnits: BigInt(anchorRows[0].capturedMinorUnits),
+    currency: anchorRows[0].currency ?? input.currency,
+    reason: 'EVIDENCE_CONFLICT',
+  })
   await tx.$queryRawUnsafe(
     `INSERT INTO "AnchorUnresolvedExposure"
        ("id","anchorId","amountMinorUnits","currency","currencyExponent",
@@ -103,7 +155,7 @@ export async function insertExposureValidated(tx: any, input: ExposureIdentity):
     `${input.observedEvidenceReference}:conflict:${input.sourceKind ?? 'unknown'}`,
     input.sourceKind,
   )
-  return { kind: 'conflict', exposureId: existing.id }
+  return { kind: 'conflict', exposureId: holdId, holdExposureId: holdId }
 }
 
 /** Full-anchor ACTIVE hold; unique per (anchor, reference) so exactly one hold exists. */
@@ -140,6 +192,112 @@ export async function replaceHoldWithRefundExposures(tx: any, input: {
   capturedMinorUnits: bigint
   refundExposures: Array<{ reference: string; amountMinorUnits: bigint; sourceKind: string }>
   attestation: { complete: boolean; reference?: string }
+}): Promise<{ held: 'retained' | 'residual' | 'released'; residualMinorUnits: bigint }> {
+  const holdRows: any[] = await tx.$queryRawUnsafe(
+    `SELECT "id","amountMinorUnits","capacityState" FROM "AnchorUnresolvedExposure"
+     WHERE "anchorId" = $1 AND "observedEvidenceReference" = $2 FOR UPDATE`,
+    input.anchorId,
+    input.holdReference,
+  )
+  const hold = holdRows[0]
+
+  if (!input.attestation.complete) {
+    if (!hold || hold.capacityState !== 'ACTIVE') {
+      await ensureFullAnchorHold(tx, {
+        anchorId: input.anchorId,
+        reference: input.holdReference,
+        amountMinorUnits: input.capturedMinorUnits,
+        currency: input.currency,
+        reason: 'EVIDENCE_INCOMPLETE',
+      })
+    }
+    return { held: 'retained', residualMinorUnits: input.capturedMinorUnits }
+  }
+
+  let accounted = 0n
+  const insertedIds: string[] = []
+  for (const r of input.refundExposures) {
+    if (r.amountMinorUnits <= 0n) {
+      await ensureFullAnchorHold(tx, {
+        anchorId: input.anchorId,
+        reference: `hold:refund-exposure-invalid:${input.holdReference}`,
+        amountMinorUnits: input.capturedMinorUnits,
+        currency: input.currency,
+        reason: 'EVIDENCE_CONFLICT',
+      })
+      return { held: 'retained', residualMinorUnits: input.capturedMinorUnits }
+    }
+    const res = await insertExposureValidated(tx, {
+      anchorId: input.anchorId,
+      observedEvidenceReference: r.reference,
+      amountMinorUnits: r.amountMinorUnits,
+      currency: input.currency,
+      sourceKind: r.sourceKind,
+    })
+    if (res.kind !== 'conflict') {
+      insertedIds.push(res.exposureId)
+      accounted += r.amountMinorUnits
+    }
+  }
+
+  if (accounted > input.capturedMinorUnits) {
+    await ensureFullAnchorHold(tx, {
+      anchorId: input.anchorId,
+      reference: `hold:refund-exposure-over-capacity:${input.holdReference}`,
+      amountMinorUnits: input.capturedMinorUnits,
+      currency: input.currency,
+      reason: 'EVIDENCE_EXCEEDS_CAPTURED_CAPACITY',
+    })
+    if (hold?.id) {
+      await tx.$queryRawUnsafe(
+        `UPDATE "AnchorUnresolvedExposure"
+         SET "capacityState" = 'ACTIVE', "exposureStatus" = 'ACTIVE',
+             "amountMinorUnits" = $2, "investigationState" = 'OPEN',
+             "failureClass" = 'EVIDENCE_EXCEEDS_CAPTURED_CAPACITY'
+         WHERE "id" = $1`,
+        hold.id, input.capturedMinorUnits.toString(),
+      )
+    }
+    return { held: 'retained', residualMinorUnits: input.capturedMinorUnits }
+  }
+
+  const residual = input.capturedMinorUnits - accounted
+  if (residual > 0n) {
+    if (hold?.id) {
+      await tx.$queryRawUnsafe(
+        `UPDATE "AnchorUnresolvedExposure"
+         SET "capacityState" = 'ACTIVE', "exposureStatus" = 'ACTIVE',
+             "amountMinorUnits" = $2, "failureClass" = 'HOLD_RESIDUAL',
+             "investigationState" = 'OPEN'
+         WHERE "id" = $1`,
+        hold.id, residual.toString(),
+      )
+    } else {
+      await ensureFullAnchorHold(tx, {
+        anchorId: input.anchorId,
+        reference: input.holdReference,
+        amountMinorUnits: residual,
+        currency: input.currency,
+        reason: 'HOLD_RESIDUAL_RECOVERED',
+      })
+    }
+    return { held: 'residual', residualMinorUnits: residual }
+  }
+
+  if (hold?.id) {
+    await tx.$queryRawUnsafe(
+      `UPDATE "AnchorUnresolvedExposure"
+       SET "capacityState" = 'RELEASED', "exposureStatus" = 'RESOLVED',
+           "investigationState" = 'RESOLVED',
+           "disposition" = 'COMPLETED_TO_REFUND_EXPOSURES',
+           "dispositionReference" = $2,
+           "resolvedAt" = now()
+       WHERE "id" = $1`,
+      hold.id,
+      JSON.stringify({ exposures: insertedIds, attestation: input.attestation.reference ?? null }),
+    )
+  }
+  return { held: 'released', residualMinorUnits: 0n }
 }): Promise<{ held: 'retained' | 'residual' | 'released'; residualMinorUnits: bigint }> {
   if (!input.attestation.complete) {
     return { held: 'retained', residualMinorUnits: input.capturedMinorUnits }

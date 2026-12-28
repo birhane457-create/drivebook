@@ -30,7 +30,12 @@ type Fixture = {
 }
 
 function makeDb(fx: Fixture = {}) {
-  const created: Record<string, any[]> = { exposures: [], events: [], observations: [], reservations: [] }
+  const created: Record<string, any[]> = {
+    exposures: [],
+    events: [...(fx.events ?? [])],
+    observations: [],
+    reservations: [],
+  }
   const updates: any[] = []
   const store = {
     intent: fx.intent
@@ -43,7 +48,10 @@ function makeDb(fx: Fixture = {}) {
       if (sql.includes('pg_advisory')) return []
       if (sql.includes('FROM "RefundIntent"') && sql.includes('FOR UPDATE')) return store.intent ? [store.intent] : []
       if (sql.includes('FROM "RefundIntent"')) return store.intent ? [store.intent] : []
-      if (sql.includes('MAX("sequence")')) return [{ n: (fx.ledgerSeq ?? 0) + 1 }]
+      if (sql.includes('MAX("sequence")')) {
+        const max = Math.max(0, ...created.events.map((e: any) => Number(e.sequence ?? 0)))
+        return [{ n: Math.max(max, fx.ledgerSeq ?? 0) + 1 }]
+      }
       if (sql.includes('INSERT INTO "AnchorUnresolvedExposure"') && sql.includes('ON CONFLICT')) {
         const isConflictPayload = params.length > 4 && String(params[4] ?? '').includes(':conflict:')
         if (fx.exposureConflict && !isConflictPayload) return []
@@ -64,7 +72,7 @@ function makeDb(fx: Fixture = {}) {
         return fx.exposureExisting ? [fx.exposureExisting] : []
       }
       if (sql.includes('FROM "FinancialAnchor"')) {
-        return fx.anchor === null ? [] : [fx.anchor ?? { id: 'anchor-1', capturedMinorUnits: '10000' }]
+        return fx.anchor === null ? [] : [fx.anchor ?? { id: 'anchor-1', capturedMinorUnits: '10000', currency: 'AUD' }]
       }
       return []
     },
@@ -76,7 +84,10 @@ function makeDb(fx: Fixture = {}) {
     },
     refundCapacityOwnershipEvent: {
       async create({ data }: any) { created.events.push(data); return { id: `ev-${created.events.length}`, ...data } },
-      async findMany() { return fx.events ?? [] },
+      async findMany() { return created.events },
+      async findFirst() {
+        return [...created.events].sort((a: any, b: any) => Number(b.sequence) - Number(a.sequence))[0] ?? null
+      },
     },
     refundDispatchObservation: {
       async create({ data }: any) { created.observations.push(data); return { id: `obs-${created.observations.length}`, ...data } },
@@ -165,6 +176,63 @@ describe('Contract A — intent lifecycle', () => {
   })
 })
 
+describe('Contract A — replay-window and dispatch authority regressions', () => {
+  it('keeps the replay expiry anchored to the first committed dispatch marker', async () => {
+    const firstAt = new Date(Date.now() - 60_000)
+    const originalExpiry = new Date(firstAt.getTime() + 22 * 60 * 60 * 1000)
+    const { db, store } = makeDb({
+      intent: {
+        ...BASE_INTENT(),
+        firstDispatchedAt: firstAt,
+        replayWindowExpiresAt: originalExpiry,
+        dispatchEpoch: 1,
+      },
+    })
+    await markDispatchAttempt(db, { intentKey: 'k1', workerId: 'w-1' })
+    expect(new Date(store.intent.replayWindowExpiresAt).getTime()).toBe(originalExpiry.getTime())
+  })
+
+  it('rejects dispatch after the original replay window has expired', async () => {
+    const { db } = makeDb({
+      intent: {
+        ...BASE_INTENT(),
+        firstDispatchedAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+        replayWindowExpiresAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+      },
+    })
+    await expect(markDispatchAttempt(db, { intentKey: 'k1', workerId: 'w-1' }))
+      .rejects.toMatchObject({ code: 'FIN_STALE_RECONCILE_REQUIRED' })
+  })
+
+  it('refuses to dispatch a released or terminal intent even if its lease is valid', async () => {
+    const { db } = makeDb({
+      intent: {
+        ...BASE_INTENT(),
+        capacityOwner: 'RELEASED',
+        intentStatus: 'ABANDONED',
+      },
+    })
+    await expect(markDispatchAttempt(db, { intentKey: 'k1', workerId: 'w-1' }))
+      .rejects.toMatchObject({ code: 'FIN_INTENT_CAPACITY_NOT_OWNED' })
+  })
+
+  it('does not adopt a succeeded Stripe object with a mismatched PI or amount', async () => {
+    const { db, store } = makeDb({
+      intent: { ...BASE_INTENT(), dispatchEpoch: 1, dispatchState: 'IN_FLIGHT' },
+    })
+    const result = await recordDispatchOutcome(db, {
+      intentKey: 'k1', workerId: 'w-1', epoch: 1,
+      classification: { kind: 'refund_object', refund: {
+        id: 're_wrong', status: 'succeeded', amount: 7000, currency: 'AUD',
+        payment_intent: 'pi_other', metadata: { intentKey: 'k1', issuerKind: 'admin_route' },
+      } },
+    })
+    expect(result.status).toBe('UNKNOWN_OUTCOME')
+    expect(store.intent.intentStatus).toBe('UNKNOWN_OUTCOME')
+    expect(store.intent.failureClass).toBe('STRIPE_REFUND_IDENTITY_MISMATCH')
+  })
+})
+
 describe('Contract A — dispatch adapter and outcome taxonomy', () => {
   it('dispatchStripeRefund carries intent metadata and bounded execution options', async () => {
     const calls: any[] = []
@@ -189,6 +257,7 @@ describe('Contract A — dispatch adapter and outcome taxonomy', () => {
   it('pre-send classification requires the narrow transport evidence class; everything else is ambiguous', () => {
     const pre = classifyDispatchOutcome({
       error: { name: 'StripeConnectionError', statusCode: undefined, raw: undefined, cause: { code: 'ECONNREFUSED' } },
+      transportObservable: true,
     })
     expect(pre.kind).toBe('pre_send')
 
@@ -200,6 +269,10 @@ describe('Contract A — dispatch adapter and outcome taxonomy', () => {
 
     const timeout = classifyDispatchOutcome({ error: { name: 'TimeoutError', message: 'socket hang up' } })
     expect(timeout.kind).toBe('ambiguous')
+    const unverifiedTransport = classifyDispatchOutcome({
+      error: { name: 'StripeConnectionError', cause: { code: 'ECONNREFUSED' } },
+    })
+    expect(unverifiedTransport.kind).toBe('ambiguous')
 
     const obj = classifyDispatchOutcome({ refund: { id: 're_9', status: 'succeeded' } })
     expect(obj.kind).toBe('refund_object')
@@ -207,11 +280,14 @@ describe('Contract A — dispatch adapter and outcome taxonomy', () => {
 
   it('recordDispatchOutcome records success, definitive failure, and fenced observations correctly', async () => {
     // Success
-    const ok = makeDb({ intent: { ...BASE_INTENT(), dispatchEpoch: 1 } })
+    const ok = makeDb({ intent: { ...BASE_INTENT(), dispatchEpoch: 1, dispatchState: 'IN_FLIGHT' } })
     let writerRefund: any = null
     const okRes = await recordDispatchOutcome(ok.db, {
       intentKey: 'k1', workerId: 'w-1', epoch: 1,
-      classification: { kind: 'refund_object', refund: { id: 're_ok', status: 'succeeded', amount: 5000, currency: 'AUD' } },
+      classification: { kind: 'refund_object', refund: {
+        id: 're_ok', status: 'succeeded', amount: 5000, currency: 'AUD',
+        payment_intent: 'pi_1', metadata: { intentKey: 'k1', issuerKind: 'admin_route' },
+      } },
       evidenceWriter: async (_tx, ctx) => { writerRefund = ctx.refund },
     })
     expect(okRes.status).toBe('RECORDED')
@@ -222,10 +298,16 @@ describe('Contract A — dispatch adapter and outcome taxonomy', () => {
     expect(ok.created.events.some(e => e.transitionReason === 'TERMINAL_FAILURE')).toBe(false)
 
     // Definitive failure → exposure release + TERMINAL_FAILURE ledger event
-    const fail = makeDb({ intent: { ...BASE_INTENT(), dispatchEpoch: 1 } })
+    const fail = makeDb({
+      intent: { ...BASE_INTENT(), dispatchEpoch: 1, dispatchState: 'IN_FLIGHT' },
+      events: [{ sequence: 1, previousOwner: null, newOwner: 'LEGACY_EXPOSURE', capacityArtifactId: 'exp-1', operationId: null, transitionReason: 'PHASE1_CREATE' }],
+    })
     const failRes = await recordDispatchOutcome(fail.db, {
       intentKey: 'k1', workerId: 'w-1', epoch: 1,
-      classification: { kind: 'refund_object', refund: { id: 're_f', status: 'failed', amount: 5000, currency: 'AUD' } },
+      classification: { kind: 'refund_object', refund: {
+        id: 're_f', status: 'failed', amount: 5000, currency: 'AUD',
+        payment_intent: 'pi_1', metadata: { intentKey: 'k1', issuerKind: 'admin_route' },
+      } },
     })
     expect(failRes.status).toBe('REJECTED_DEFINITIVE')
     expect(fail.store.intent.intentStatus).toBe('REJECTED_DEFINITIVE')
@@ -235,7 +317,7 @@ describe('Contract A — dispatch adapter and outcome taxonomy', () => {
     expect(termEvent.newOwner).toBe('RELEASED')
 
     // Fenced-out worker writes only an observation
-    const fenced = makeDb({ intent: { ...BASE_INTENT(), dispatchEpoch: 2 } })
+    const fenced = makeDb({ intent: { ...BASE_INTENT(), dispatchEpoch: 2, dispatchState: 'IN_FLIGHT' } })
     const fencedRes = await recordDispatchOutcome(fenced.db, {
       intentKey: 'k1', workerId: 'w-1', epoch: 1,
       classification: { kind: 'refund_object', refund: { id: 're_late', status: 'succeeded', amount: 5000, currency: 'AUD' } },
@@ -291,7 +373,7 @@ describe('Contract A — ownership chain validation and reversal restoration', (
     const built = makeDb(fx)
     const operationUpdates: any[] = []
     built.db.financialOperation.update = async (args: any) => { operationUpdates.push(args); return {} }
-    const res = await reconcileLateObservation(built.db, { intentKey: 'k1', observedRefundId: 're_divergent' })
+    const res = await reconcileLateObservation(built.db, { intentKey: 'k1', observedRefundId: 're_divergent', observedAmountMinorUnits: 5000n, observedCurrency: 'AUD' })
     expect(res.outcome).toBe('REVERSED_CORE')
     expect(built.created.reservations).toHaveLength(1)
     expect(built.created.reservations[0].reservationStatus).toBe('ACTIVE')
@@ -305,7 +387,7 @@ describe('Contract A — ownership chain validation and reversal restoration', (
       events: [ev(2, 'LEGACY_EXPOSURE', 'RELEASED', 'TERMINAL_FAILURE')],
     }
     const { db, store } = makeDb(fx)
-    const res = await reconcileLateObservation(db, { intentKey: 'k1', observedRefundId: 're_divergent' })
+    const res = await reconcileLateObservation(db, { intentKey: 'k1', observedRefundId: 're_divergent', observedAmountMinorUnits: 5000n, observedCurrency: 'AUD' })
     expect(res.outcome).toBe('REVERSED_UNKNOWN_HOLD')
     expect(store.intent.intentStatus).toBe('UNKNOWN_OUTCOME')
   })
@@ -313,7 +395,7 @@ describe('Contract A — ownership chain validation and reversal restoration', (
   it('a late observation matching the recorded refund id is an idempotent no-op', async () => {
     const fx: Fixture = { intent: { ...BASE_INTENT(), intentStatus: 'REJECTED_DEFINITIVE', stripeRefundId: 're_same' } }
     const { db } = makeDb(fx)
-    const res = await reconcileLateObservation(db, { intentKey: 'k1', observedRefundId: 're_same' })
+    const res = await reconcileLateObservation(db, { intentKey: 'k1', observedRefundId: 're_same', observedAmountMinorUnits: 5000n, observedCurrency: 'AUD' })
     expect(res.outcome).toBe('ALREADY_RECORDED')
   })
 })
@@ -441,7 +523,10 @@ describe('Contract A — legacy issuer orchestration end-to-end', () => {
       intentKey: 'k1', paymentIntentId: 'pi_1', amountMinorUnits: 5000n, currency: 'AUD',
       issuerKind: 'admin_route',
       stripeClient: async () => ({
-        refunds: { create: async () => ({ id: 're_ok', status: 'succeeded', amount: 5000, currency: 'AUD' }) },
+        refunds: { create: async () => ({
+          id: 're_ok', status: 'succeeded', amount: 5000, currency: 'AUD',
+          payment_intent: 'pi_1', metadata: { intentKey: 'k1', issuerKind: 'admin_route' },
+        }) },
       }),
       evidenceWriter: async () => { evidenceWritten = true },
     })

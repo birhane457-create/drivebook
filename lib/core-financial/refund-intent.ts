@@ -13,6 +13,7 @@
 
 import { acquirePaymentIntentProvenanceLock } from './provenance-lock'
 import { finError } from './errors'
+import { insertHoldExposure } from './exposures'
 
 export const INTENT_LEASE_MS = 90_000
 export const INTENT_REPLAY_WINDOW_MS = 23 * 60 * 60 * 1000
@@ -82,7 +83,7 @@ async function lockIntentRow(tx: any, intentKey: string): Promise<any> {
   return rows[0]
 }
 
-/** Append one ownership-ledger event; sequence allocated under the intent row lock. */
+/** Append one ownership-ledger event; sequence and owner transition are checked under the intent row lock. */
 export async function appendOwnershipEvent(tx: any, input: {
   intentKey: string
   previousOwner: CapacityOwner | null
@@ -93,11 +94,46 @@ export async function appendOwnershipEvent(tx: any, input: {
   dispatchEpoch: number
 }): Promise<void> {
   const intent = await lockIntentRow(tx, input.intentKey)
+  const latest = await tx.refundCapacityOwnershipEvent.findFirst({
+    where: { intentKey: input.intentKey },
+    orderBy: { sequence: 'desc' },
+  })
   const seqRows: any[] = await tx.$queryRawUnsafe(
     `SELECT COALESCE(MAX("sequence"),0)+1 AS n FROM "RefundCapacityOwnershipEvent" WHERE "intentKey" = $1`,
     input.intentKey,
   )
   const sequence = Number(seqRows?.[0]?.n ?? 1)
+  const artifactBearing = ['LEGACY_EXPOSURE', 'CORE_RESERVATION', 'CONFIRMED_ALLOCATION'].includes(input.newOwner)
+
+  if (!latest) {
+    if (
+      sequence !== 1 ||
+      input.previousOwner !== null ||
+      input.transitionReason !== 'PHASE1_CREATE' ||
+      intent.capacityOwner !== input.newOwner
+    ) {
+      throw finError('FIN_OWNERSHIP_CHAIN_INVALID', 'initial ownership event does not match the intent owner', 409)
+    }
+  } else if (
+    input.previousOwner === null ||
+    input.transitionReason === 'PHASE1_CREATE' ||
+    input.previousOwner !== latest.newOwner ||
+    intent.capacityOwner !== input.previousOwner ||
+    sequence !== Number(latest.sequence) + 1
+  ) {
+    throw finError('FIN_OWNERSHIP_CHAIN_INVALID', 'ownership transition breaks the append-only owner chain', 409)
+  }
+
+  // A no-anchor initial refund is represented by the intent row itself.
+  const noAnchorInitialIntent =
+    !latest && intent.failureClass === 'NO_ANCHOR_EVIDENCE_ONLY' && input.newOwner === 'LEGACY_EXPOSURE'
+  if (artifactBearing && !input.capacityArtifactId && !noAnchorInitialIntent) {
+    throw finError('FIN_OWNERSHIP_ARTIFACT_MISSING', 'artifact-bearing ownership transition has no capacity artifact', 409)
+  }
+  if (input.newOwner === 'CORE_RESERVATION' && !input.operationId && !noAnchorInitialIntent) {
+    throw finError('FIN_OWNERSHIP_OPERATION_MISSING', 'core reservation ownership requires its operation id', 409)
+  }
+
   await tx.refundCapacityOwnershipEvent.create({
     data: {
       intentKey: input.intentKey,
@@ -110,7 +146,12 @@ export async function appendOwnershipEvent(tx: any, input: {
       dispatchEpoch: input.dispatchEpoch,
     },
   })
-  void intent
+  if (intent.capacityOwner !== input.newOwner) {
+    await tx.refundIntent.update({
+      where: { intentKey: input.intentKey },
+      data: { capacityOwner: input.newOwner },
+    })
+  }
 }
 
 /** Resolve the anchor id for a PI under the stripe processor scope, if admitted. */
@@ -154,6 +195,16 @@ export async function createOrClaimLegacyRefundIntent(db: any, spec: {
       }
       if (existing.capacityOwner === 'CORE_RESERVATION' || existing.capacityOwner === 'CONFIRMED_ALLOCATION') {
         return { intentKey: spec.intentKey, workerId, status: 'core_routed' as const }
+      }
+      if (
+        existing.capacityOwner === 'RELEASED' ||
+        ['RECORDED', 'REJECTED_DEFINITIVE', 'ABANDONED'].includes(existing.intentStatus)
+      ) {
+        throw finError(
+          'FIN_INTENT_CAPACITY_RELEASED',
+          'terminal or released refund intent cannot be dispatched again; reconciliation or a new admitted intent is required',
+          409,
+        )
       }
       const leaseValid =
         existing.claimedByWorkerId === workerId ||
@@ -218,17 +269,44 @@ export async function markDispatchAttempt(db: any, input: {
     if (!leaseValid) {
       throw finError('FIN_DISPATCH_LEASE_LOST', `dispatch lease lost for worker ${input.workerId}`, 409)
     }
-    const epoch = Number(intent.dispatchEpoch ?? 0) + 1
+    if (!['LEGACY_EXPOSURE', 'CORE_RESERVATION'].includes(intent.capacityOwner)) {
+      throw finError('FIN_INTENT_CAPACITY_NOT_OWNED', 'dispatch requires an active legacy exposure or core reservation', 409)
+    }
+    if (['RECORDED', 'REJECTED_DEFINITIVE', 'ABANDONED'].includes(intent.intentStatus)) {
+      throw finError('FIN_INTENT_TERMINAL', 'terminal refund intent cannot be dispatched again', 409)
+    }
+    const now = Date.now()
+    const firstDispatchedAt = intent.firstDispatchedAt
+      ? new Date(intent.firstDispatchedAt)
+      : new Date(now)
+    const replayWindowExpiresAt = intent.replayWindowExpiresAt
+      ? new Date(intent.replayWindowExpiresAt)
+      : new Date(firstDispatchedAt.getTime() + INTENT_REPLAY_WINDOW_MS)
+    if (
+      (intent.firstDispatchedAt && !intent.replayWindowExpiresAt) ||
+      (!intent.firstDispatchedAt && intent.replayWindowExpiresAt) ||
+      replayWindowExpiresAt.getTime() <= now
+    ) {
+      throw finError(
+        'FIN_STALE_RECONCILE_REQUIRED',
+        'Stripe idempotency replay window has expired or its durable marker is inconsistent; reconcile before any further dispatch',
+        409,
+      )
+    }
     const key = input.idempotencyKeyOverride ?? currentDispatchKey(intent)
+    if (intent.activeIdempotencyKey && key !== intent.activeIdempotencyKey) {
+      throw finError('FIN_IDEMPOTENCY_KEY_IMMUTABLE', 'a refund intent cannot change its Stripe idempotency key', 409)
+    }
+    const epoch = Number(intent.dispatchEpoch ?? 0) + 1
     await tx.refundIntent.update({
       where: { intentKey: input.intentKey },
       data: {
         dispatchEpoch: epoch,
         dispatchAttempts: Number(intent.dispatchAttempts ?? 0) + 1,
-        firstDispatchedAt: intent.firstDispatchedAt ? new Date(intent.firstDispatchedAt) : new Date(),
-        replayWindowExpiresAt: new Date(Date.now() + INTENT_REPLAY_WINDOW_MS),
+        firstDispatchedAt,
+        replayWindowExpiresAt,
         dispatchState: 'IN_FLIGHT',
-        claimedUntil: new Date(Date.now() + INTENT_LEASE_MS),
+        claimedUntil: new Date(now + INTENT_LEASE_MS),
         activeIdempotencyKey: key,
       },
     })
@@ -275,11 +353,11 @@ export function classifyDispatchOutcome(outcome: { refund?: any; error?: any; tr
     hasStatusCode: err?.statusCode != null,
     hasRawResponse: err?.raw != null,
     causeCode: err?.cause?.code ?? null,
-    transportObservable: outcome.transportObservable !== false,
+    transportObservable: outcome.transportObservable === true,
   }
   const preSendCodes = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']
   const preSend =
-    outcome.transportObservable !== false &&
+    outcome.transportObservable === true &&
     err?.statusCode == null &&
     err?.raw == null &&
     preSendCodes.includes(String(err?.cause?.code ?? ''))
@@ -300,7 +378,13 @@ export async function recordDispatchOutcome(db: any, input: {
 }): Promise<{ status: 'RECORDED' | 'DISPATCHED' | 'REJECTED_DEFINITIVE' | 'ABANDONED' | 'UNKNOWN_OUTCOME' | 'FENCED_OUT' }> {
   return db.$transaction(async (tx: any) => {
     const intent = await lockIntentRow(tx, input.intentKey)
-    const fenced = Number(intent.dispatchEpoch ?? 0) !== input.epoch
+    const leaseValid =
+      intent.claimedByWorkerId === input.workerId &&
+      new Date(intent.claimedUntil ?? 0).getTime() >= Date.now()
+    const fenced =
+      Number(intent.dispatchEpoch ?? 0) !== input.epoch ||
+      !leaseValid ||
+      intent.dispatchState !== 'IN_FLIGHT'
     if (fenced) {
       const refund = input.classification.kind === 'refund_object' ? input.classification.refund : undefined
       try {
@@ -320,13 +404,75 @@ export async function recordDispatchOutcome(db: any, input: {
             },
           },
         })
-      } catch { /* unique(intentKey, epoch) replay — observation already durable */ }
+      } catch (err: any) {
+        if (err?.code !== 'P2002' && err?.code !== '23505') throw err
+      }
       return { status: 'FENCED_OUT' as const }
     }
 
     if (input.classification.kind === 'refund_object') {
       const refund = input.classification.refund
-      const evidence = { id: refund.id, status: refund.status, amount: refund.amount, currency: refund.currency }
+      const evidence = {
+        id: refund?.id ?? null,
+        status: refund?.status ?? null,
+        amount: refund?.amount ?? null,
+        currency: refund?.currency ?? null,
+        paymentIntentId: typeof refund?.payment_intent === 'string'
+          ? refund.payment_intent
+          : refund?.payment_intent?.id ?? null,
+        metadata: refund?.metadata ?? null,
+      }
+      const observedAmount = refund?.amount == null ? null : BigInt(refund.amount)
+      const observedCurrency = String(refund?.currency ?? '').toUpperCase()
+      const identityMatches =
+        typeof refund?.id === 'string' &&
+        evidence.paymentIntentId === intent.paymentIntentId &&
+        observedAmount === BigInt(intent.amountMinorUnits) &&
+        observedCurrency === String(intent.currency).toUpperCase() &&
+        refund?.metadata?.intentKey === intent.intentKey &&
+        refund?.metadata?.issuerKind === intent.issuerKind
+
+      if (!identityMatches) {
+        await tx.refundIntent.update({
+          where: { intentKey: input.intentKey },
+          data: {
+            intentStatus: 'UNKNOWN_OUTCOME',
+            dispatchState: 'RETURNED',
+            failureClass: 'STRIPE_REFUND_IDENTITY_MISMATCH',
+            failureEvidence: {
+              expected: {
+                paymentIntentId: intent.paymentIntentId,
+                amountMinorUnits: String(intent.amountMinorUnits),
+                currency: intent.currency,
+                intentKey: intent.intentKey,
+                issuerKind: intent.issuerKind,
+              },
+              observed: evidence,
+            },
+          },
+        })
+        const anchorRows: any[] = await tx.$queryRawUnsafe(
+          `SELECT "id","capturedMinorUnits","currency"
+           FROM "FinancialAnchor"
+           WHERE "paymentReferenceType" = 'payment_intent' AND "paymentReferenceId" = $1
+           LIMIT 1`,
+          intent.paymentIntentId,
+        )
+        if (anchorRows?.[0]) {
+          const captured = BigInt(anchorRows[0].capturedMinorUnits)
+          if (captured > 0n) {
+            await insertHoldExposure(tx, {
+              anchorId: anchorRows[0].id,
+              holdReference: `hold:refund-intent-identity-mismatch:${input.intentKey}`,
+              amountMinorUnits: captured,
+              currency: anchorRows[0].currency ?? intent.currency,
+              reason: 'STRIPE_REFUND_IDENTITY_MISMATCH',
+            })
+          }
+        }
+        return { status: 'UNKNOWN_OUTCOME' as const }
+      }
+
       if (refund.status === 'succeeded') {
         await tx.refundIntent.update({
           where: { intentKey: input.intentKey },
@@ -409,10 +555,6 @@ export async function releaseLegacyCapacity(tx: any, intentKey: string, reason: 
      RETURNING "id"`,
     `intent:${intentKey}`,
   )
-  await tx.refundIntent.update({
-    where: { intentKey },
-    data: { capacityOwner: 'RELEASED' },
-  })
   await appendOwnershipEvent(tx, {
     intentKey,
     previousOwner: 'LEGACY_EXPOSURE',

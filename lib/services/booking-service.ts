@@ -1306,9 +1306,13 @@ export async function approveCancellation(
         return { exposureId: res.exposureId }
       },
     })
-    const singleMarker = singleClaim.status === 'core_routed'
-      ? null
-      : await markDispatchAttempt(prisma, { intentKey: singleIntentKey, workerId: singleClaim.workerId })
+    if (singleClaim.status === 'core_routed') {
+      throw new Error('Refund intent is already owned by the core reservation; legacy booking issuer must not dispatch it')
+    }
+    const singleMarker = await markDispatchAttempt(prisma, {
+      intentKey: singleIntentKey,
+      workerId: singleClaim.workerId,
+    })
     // Step 1: bounded, metadata-stamped dispatch outside any DB transaction.
     // Phase F requirement 4: the key includes the refund amount in cents so a
     // later, distinct partial refund cannot collide with an earlier object.
@@ -1702,9 +1706,13 @@ export async function cancelBooking(
         return { exposureId: res.exposureId }
       },
     })
-    const packageMarker = packageClaim.status === 'core_routed'
-      ? null
-      : await markDispatchAttempt(prisma, { intentKey: packageIntentKey, workerId: packageClaim.workerId })
+    if (packageClaim.status === 'core_routed') {
+      throw new Error('Refund intent is already owned by the core reservation; legacy booking issuer must not dispatch it')
+    }
+    const packageMarker = await markDispatchAttempt(prisma, {
+      intentKey: packageIntentKey,
+      workerId: packageClaim.workerId,
+    })
     // Phase F requirement 4: amount-suffixed idempotency key so a distinct
     // later partial refund cannot be deduplicated into an earlier object.
     stripeRefund = await dispatchStripeRefund(stripe, {

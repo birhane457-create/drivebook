@@ -69,8 +69,22 @@ export async function reconcileLateObservation(db: any, input: {
   return db.$transaction(async (tx: any) => {
     const intent = await tx.refundIntent.findUnique({ where: { intentKey: input.intentKey } })
     if (!intent) return { outcome: 'INTENT_OPEN' as const }
+    if (input.observedRefundId) {
+      if (input.observedAmountMinorUnits == null || !input.observedCurrency) {
+        await applyReversalHold(tx, intent, 'LATE_OBSERVATION_IDENTITY_INCOMPLETE')
+        return { outcome: 'REVERSED_UNKNOWN_HOLD' as const }
+      }
+      if (
+        input.observedAmountMinorUnits !== BigInt(intent.amountMinorUnits) ||
+        input.observedCurrency.toUpperCase() !== String(intent.currency).toUpperCase()
+      ) {
+        await applyReversalHold(tx, intent, 'LATE_OBSERVATION_IDENTITY_MISMATCH')
+        return { outcome: 'CONFLICT_HOLD' as const }
+      }
+    }
     if (intent.intentStatus !== 'REJECTED_DEFINITIVE') {
       if (intent.stripeRefundId && input.observedRefundId && intent.stripeRefundId !== input.observedRefundId) {
+        await applyReversalHold(tx, intent, 'LATE_OBSERVATION_REFUND_ID_CONFLICT')
         return { outcome: 'CONFLICT_HOLD' as const }
       }
       return { outcome: 'INTENT_OPEN' as const }
@@ -108,10 +122,6 @@ export async function reconcileLateObservation(db: any, input: {
         investigationState: 'OPEN',
         capacityState: 'ACTIVE',
       })
-      await tx.refundIntent.update({
-        where: { intentKey: input.intentKey },
-        data: { intentStatus: 'UNKNOWN_OUTCOME', dispatchState: 'RETURNED', capacityOwner: 'LEGACY_EXPOSURE', resolvedAt: null },
-      })
       await appendOwnershipEvent(tx, {
         intentKey: input.intentKey,
         previousOwner: 'RELEASED',
@@ -120,13 +130,22 @@ export async function reconcileLateObservation(db: any, input: {
         transitionReason: 'REVERSAL_REOPEN',
         dispatchEpoch: epoch,
       })
+      await tx.refundIntent.update({
+        where: { intentKey: input.intentKey },
+        data: { intentStatus: 'UNKNOWN_OUTCOME', dispatchState: 'RETURNED', resolvedAt: null },
+      })
       return { outcome: 'REVERSED_LEGACY' as const }
     }
 
     if (pivot.newOwner === 'CORE_RESERVATION') {
+      const coreOperationId = pivot.operationId ?? intent.coreOperationId ?? null
+      if (!coreOperationId) {
+        await applyReversalHold(tx, intent, 'REVERSAL_CORE_OPERATION_MISSING')
+        return { outcome: 'REVERSED_UNKNOWN_HOLD' as const }
+      }
       const reservation = await tx.paymentRefundReservation.create({
         data: {
-          operationId: pivot.operationId ?? intent.coreOperationId ?? 'reversal-missing-operation',
+          operationId: coreOperationId,
           anchorId: await anchorIdFor(tx, intent.paymentIntentId),
           fundingAllocationId: null,
           reservationLevel: 'ANCHOR',
@@ -141,18 +160,18 @@ export async function reconcileLateObservation(db: any, input: {
           data: { operationStatus: 'UNKNOWN' },
         })
       }
-      await tx.refundIntent.update({
-        where: { intentKey: input.intentKey },
-        data: { intentStatus: 'UNKNOWN_OUTCOME', dispatchState: 'RETURNED', capacityOwner: 'CORE_RESERVATION', resolvedAt: null },
-      })
       await appendOwnershipEvent(tx, {
         intentKey: input.intentKey,
         previousOwner: 'RELEASED',
         newOwner: 'CORE_RESERVATION',
         capacityArtifactId: reservation.id,
-        operationId: pivot.operationId ?? intent.coreOperationId ?? null,
+        operationId: coreOperationId,
         transitionReason: 'REVERSAL_REOPEN',
         dispatchEpoch: epoch,
+      })
+      await tx.refundIntent.update({
+        where: { intentKey: input.intentKey },
+        data: { intentStatus: 'UNKNOWN_OUTCOME', dispatchState: 'RETURNED', resolvedAt: null },
       })
       return { outcome: 'REVERSED_CORE' as const }
     }

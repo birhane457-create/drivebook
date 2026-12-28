@@ -168,15 +168,6 @@ async function linkTerminalIntent(
     const resv = await tx.paymentRefundReservation.findFirst({ where: { operationId } })
     artifactId = resv?.id ?? null
   }
-  await tx.refundIntent.update({
-    where: { intentKey: intent.intentKey },
-    data: {
-      capacityOwner: newOwner,
-      intentStatus: newOwner === 'CONFIRMED_ALLOCATION' ? 'RECORDED' : 'REJECTED_DEFINITIVE',
-      dispatchState: 'RETURNED',
-      resolvedAt: new Date(),
-    },
-  })
   await appendOwnershipEvent(tx, {
     intentKey: intent.intentKey,
     previousOwner: intent.capacityOwner ?? 'CORE_RESERVATION',
@@ -185,6 +176,14 @@ async function linkTerminalIntent(
     operationId,
     transitionReason: reason,
     dispatchEpoch: Number(intent.dispatchEpoch ?? 0),
+  })
+  await tx.refundIntent.update({
+    where: { intentKey: intent.intentKey },
+    data: {
+      intentStatus: newOwner === 'CONFIRMED_ALLOCATION' ? 'RECORDED' : 'REJECTED_DEFINITIVE',
+      dispatchState: 'RETURNED',
+      resolvedAt: new Date(),
+    },
   })
 }
 
