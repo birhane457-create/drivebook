@@ -549,6 +549,44 @@ describe('Contract A — exposure collisions and hold residual retention', () =>
   })
 })
 
+
+describe('Contract A — duplicate reconciliation evidence', () => {
+  it('counts a repeated refund reference once when narrowing the full-anchor hold', async () => {
+    const fx = makeDb({ anchor: { id: 'anchor-1', capturedMinorUnits: '10000' } })
+    ;(fx.db as any).__holdRow = { id: 'hold-dup', amountMinorUnits: '10000', capacityState: 'ACTIVE' }
+    const result = await replaceHoldWithRefundExposures(fx.db, {
+      anchorId: 'anchor-1',
+      holdReference: 'hold:duplicate-test',
+      currency: 'AUD',
+      capturedMinorUnits: 10000n,
+      refundExposures: [
+        { reference: 'refund:re_dup', amountMinorUnits: 4000n, sourceKind: 'stripe' },
+        { reference: 'refund:re_dup', amountMinorUnits: 4000n, sourceKind: 'stripe' },
+      ],
+      attestation: { complete: true, reference: 'complete-list' },
+    })
+    expect(result.held).toBe('residual')
+    expect(result.residualMinorUnits).toBe(6000n)
+  })
+
+  it('retains a full-anchor hold when the same reference carries conflicting amounts', async () => {
+    const fx = makeDb({ anchor: { id: 'anchor-1', capturedMinorUnits: '10000' } })
+    ;(fx.db as any).__holdRow = { id: 'hold-conflict', amountMinorUnits: '10000', capacityState: 'ACTIVE' }
+    const result = await replaceHoldWithRefundExposures(fx.db, {
+      anchorId: 'anchor-1',
+      holdReference: 'hold:duplicate-conflict',
+      currency: 'AUD',
+      capturedMinorUnits: 10000n,
+      refundExposures: [
+        { reference: 'refund:re_dup', amountMinorUnits: 4000n, sourceKind: 'stripe' },
+        { reference: 'refund:re_dup', amountMinorUnits: 3000n, sourceKind: 'stripe' },
+      ],
+      attestation: { complete: true, reference: 'complete-list' },
+    })
+    expect(result.held).toBe('retained')
+    expect(result.residualMinorUnits).toBe(10000n)
+  })
+})
 describe('Contract A — classifier intent evidence', () => {
   function dbWithIntent(intentStatus: string | null) {
     const base: any = {

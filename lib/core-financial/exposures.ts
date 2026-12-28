@@ -215,7 +215,25 @@ export async function replaceHoldWithRefundExposures(tx: any, input: {
 
   let accounted = 0n
   const insertedIds: string[] = []
+  const seenReferences = new Map<string, { amountMinorUnits: bigint; sourceKind: string }>()
   for (const r of input.refundExposures) {
+    const prior = seenReferences.get(r.reference)
+    if (prior) {
+      if (prior.amountMinorUnits !== r.amountMinorUnits || prior.sourceKind !== r.sourceKind) {
+        await ensureFullAnchorHold(tx, {
+          anchorId: input.anchorId,
+          reference: `hold:refund-reference-conflict:${input.holdReference}`,
+          amountMinorUnits: input.capturedMinorUnits,
+          currency: input.currency,
+          reason: 'EVIDENCE_CONFLICT',
+        })
+        return { held: 'retained', residualMinorUnits: input.capturedMinorUnits }
+      }
+      // The same Stripe refund can appear only once in the capacity total even
+      // if the caller accidentally supplies a duplicate page row.
+      continue
+    }
+    seenReferences.set(r.reference, { amountMinorUnits: r.amountMinorUnits, sourceKind: r.sourceKind })
     if (r.amountMinorUnits <= 0n) {
       await ensureFullAnchorHold(tx, {
         anchorId: input.anchorId,

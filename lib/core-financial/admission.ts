@@ -719,30 +719,37 @@ async function linkAdmissionIntent(tx: any, ctx: {
       )
     : []
   const exposure = exposureRows[0]
+  const noAnchorInitialIntent =
+    !exposure &&
+    intent.failureClass === 'NO_ANCHOR_EVIDENCE_ONLY' &&
+    exposureId == null
   const validations = [
-    exposure != null,
-    exposure?.capacityState === 'ACTIVE',
-    exposure?.anchorId === ctx.anchorId,
-    exposure?.observedEvidenceReference === `intent:${ctx.intentKey}`,
-    (exposure?.sourceKind ?? null) === (intent.issuerKind ?? null),
+    exposure != null || noAnchorInitialIntent,
+    noAnchorInitialIntent || exposure?.capacityState === 'ACTIVE',
+    noAnchorInitialIntent || exposure?.anchorId === ctx.anchorId,
+    noAnchorInitialIntent || exposure?.observedEvidenceReference === `intent:${ctx.intentKey}`,
+    noAnchorInitialIntent || (exposure?.sourceKind ?? null) === (intent.issuerKind ?? null),
     intent.paymentIntentId === ctx.paymentIntentId,
     BigInt(intent.amountMinorUnits) === ctx.amountMinorUnits,
     String(intent.currency).toUpperCase() === ctx.currency.toUpperCase(),
-    BigInt(exposure?.amountMinorUnits ?? 0) === ctx.amountMinorUnits,
-    String(exposure?.currency ?? '').toUpperCase() === ctx.currency.toUpperCase(),
+    noAnchorInitialIntent || BigInt(exposure?.amountMinorUnits ?? 0) === ctx.amountMinorUnits,
+    noAnchorInitialIntent || String(exposure?.currency ?? '').toUpperCase() === ctx.currency.toUpperCase(),
   ]
   if (!validations.every(Boolean)) {
     throw finError('FIN_SUPERSEDE_AMOUNT_MISMATCH', 'supersede identity/amount validation failed', 422)
   }
 
-  // The replacement reservation and exposure release commit atomically.
-  await tx.$queryRawUnsafe(
-    `UPDATE "AnchorUnresolvedExposure"
-     SET "capacityState" = 'RELEASED', "investigationState" = 'RESOLVED',
-         "disposition" = 'SUPERSEDED_BY_RESERVATION', "resolvedAt" = now()
-     WHERE "id" = $1 AND "capacityState" = 'ACTIVE'`,
-    exposure.id,
-  )
+  // The replacement reservation and (when one existed) exposure release
+  // commit atomically. A no-anchor initial intent has no exposure to release.
+  if (exposure) {
+    await tx.$queryRawUnsafe(
+      `UPDATE "AnchorUnresolvedExposure"
+       SET "capacityState" = 'RELEASED', "investigationState" = 'RESOLVED',
+           "disposition" = 'SUPERSEDED_BY_RESERVATION', "resolvedAt" = now()
+       WHERE "id" = $1 AND "capacityState" = 'ACTIVE'`,
+      exposure.id,
+    )
+  }
   await appendOwnershipEvent(tx, {
     intentKey: ctx.intentKey,
     previousOwner: 'LEGACY_EXPOSURE',
