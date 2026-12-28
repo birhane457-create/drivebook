@@ -1,4 +1,4 @@
-﻿/**
+/**
  * CRIT-2 migration and anchor-classification PostgreSQL tests (Priorities 1 & 2).
  *
  * Requires CRIT2_PG_DSN pointing to a disposable PostgreSQL 14 instance.
@@ -64,7 +64,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
   // â”€â”€â”€ Migration idempotency â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   it('migration is idempotent: re-applying produces no errors', async () => {
-    // Run the migration a second time â€” all CREATE TABLE and CREATE INDEX
+    // Run the migration a second time  --  all CREATE TABLE and CREATE INDEX
     // statements are guarded with IF NOT EXISTS.
     await expect(client.query(migrationSql())).resolves.not.toThrow()
   })
@@ -692,7 +692,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
 
   // â”€â”€â”€ Attempt-state recovery policy (PG) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-  it('DISPATCHING â†’ UNKNOWN transition is atomic: both rows updated or neither', async () => {
+  it('DISPATCHING  ->  UNKNOWN transition is atomic: both rows updated or neither', async () => {
     // Simulate Worker A crashing in DISPATCHING state.
     // The claim transaction for worker B must update both the attempt AND the operation
     // atomically. This test proves both rows change state together.
@@ -745,7 +745,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
        WHERE "id" = $1 AND "attemptStatus" = 'DISPATCHING'`,
       [attId],
     )
-    // Simulate failure before the second update â€” ROLLBACK.
+    // Simulate failure before the second update  --  ROLLBACK.
     await client.query('ROLLBACK')
 
     const att = await client.query(`SELECT "attemptStatus" FROM "OperationAttempt" WHERE "id" = $1`, [attId])
@@ -769,7 +769,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
       [attId, opId, `refund-${opId}-a1`],
     )
 
-    // Query the OUTCOME_RECEIVED attempt â€” same query as claimPendingRefundOperations path (b).
+    // Query the OUTCOME_RECEIVED attempt  --  same query as claimPendingRefundOperations path (b).
     const r = await client.query(
       `SELECT "id", "attemptNumber", "processorIdempotencyKey", "processorOutcomeRef"
        FROM "OperationAttempt"
