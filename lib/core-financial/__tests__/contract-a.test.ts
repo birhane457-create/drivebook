@@ -1,5 +1,5 @@
-/**
- * Contract A pure tests — intent lifecycle, fenced dispatch, ownership ledger,
+﻿/**
+ * Contract A pure tests â€” intent lifecycle, fenced dispatch, ownership ledger,
  * reversal restoration, hold residual rules, classifier intent evidence, and
  * dispatch adapter parameter assertions. Application functions are exercised
  * directly against a purpose-built fixture database.
@@ -87,7 +87,7 @@ function makeDb(fx: Fixture = {}) {
         const reference = String(params[4] ?? '')
         const isConflictPayload = reference.includes(':conflict:')
         const isSafetyHold = reference.startsWith('hold:')
-        // Safety holds use ON CONFLICT DO UPDATE — always return a row.
+        // Safety holds use ON CONFLICT DO UPDATE â€” always return a row.
         if (isSafetyHold) {
           const id = `hold-${created.exposures.length + 1}`
           created.exposures.push({ id, params })
@@ -98,17 +98,22 @@ function makeDb(fx: Fixture = {}) {
         created.exposures.push({ id, params })
         return [{ id }]
       }
-    if (sql.includes('UPDATE "AnchorUnresolvedExposure"') && sql.includes('EVIDENCE_CONFLICT')) {
+      if (sql.includes('UPDATE "AnchorUnresolvedExposure"') && sql.includes('EVIDENCE_CONFLICT')) {
         updates.push({ sql, params }); return { rowCount: 1 }
       }
       if (sql.includes('UPDATE "AnchorUnresolvedExposure"')) {
-        updates.push({ sql: sql.trim().slice(0, 60), params })
-        if (sql.includes('RETURNING "id"')) return [{ id: fx.exposureExisting?.id ?? 'exp-release' }]
+        updates.push({ sql, params })
+        if (sql.includes('RETURNING "id"')) return [{ id: (db as any).__holdRow?.id ?? fx.exposureExisting?.id ?? 'exp-release' }]
         return { rowCount: 1 }
       }
-      if (sql.includes('FROM "AnchorUnresolvedExposure"') && sql.includes('FOR UPDATE')) {
+      // Hold-row lookup: observedEvidenceReference starts with 'hold:' means it is a hold row.
+      if (sql.includes('FROM "AnchorUnresolvedExposure"') && sql.includes('FOR UPDATE') && params.length >= 2 && String(params[1] ?? '').startsWith('hold:')) {
         if ((db as any).__holdRow) return [(db as any).__holdRow]
-        return fx.exposureExisting ? [fx.exposureExisting] : []
+        return []
+      }
+      if (sql.includes('FROM "AnchorUnresolvedExposure"') && sql.includes('FOR UPDATE') && !sql.includes('observedEvidenceReference')) {
+        if ((db as any).__holdRow) return [(db as any).__holdRow]
+        return []
       }
       if (sql.includes('FROM "FinancialAnchor"')) {
         return fx.anchor === null ? [] : [fx.anchor ?? { id: 'anchor-1', capturedMinorUnits: '10000', currency: 'AUD' }]
@@ -161,7 +166,7 @@ const BASE_INTENT = () => ({
   claimedUntil: new Date(Date.now() + 90_000),
 })
 
-describe('Contract A — intent lifecycle', () => {
+describe('Contract A â€” intent lifecycle', () => {
   it('Phase 1 creates the intent, exposure and PHASE1_CREATE ledger event with null previous owner', async () => {
     const { db, created } = makeDb({ anchor: { id: 'anchor-1', capturedMinorUnits: '10000' } })
     const res = await createOrClaimLegacyRefundIntent(db, {
@@ -188,7 +193,7 @@ describe('Contract A — intent lifecycle', () => {
       ...BASE_INTENT(),
       amountMinorUnits: 4000n,
       claimedByWorkerId: null,
-      claimedUntil: new Date(Date.now() - 60_000), // expired — claimable by any worker
+      claimedUntil: new Date(Date.now() - 60_000), // expired â€” claimable by any worker
     }
     const { db } = makeDb({ intent: expiredLease, anchor: null })
     await expect(
@@ -223,7 +228,7 @@ describe('Contract A — intent lifecycle', () => {
   })
 })
 
-describe('Contract A — replay-window and dispatch authority regressions', () => {
+describe('Contract A â€” replay-window and dispatch authority regressions', () => {
   it('keeps the replay expiry anchored to the first committed dispatch marker', async () => {
     const firstAt = new Date(Date.now() - 60_000)
     const originalExpiry = new Date(firstAt.getTime() + 22 * 60 * 60 * 1000)
@@ -285,7 +290,7 @@ describe('Contract A — replay-window and dispatch authority regressions', () =
   })
 })
 
-describe('Contract A — core worker intent lease bridge', () => {
+describe('Contract A â€” core worker intent lease bridge', () => {
   it('binds a core intent to the live OperationAttempt lease and permits only its first key assignment', async () => {
     const claimedUntil = new Date(Date.now() + 60_000)
     const { db, store } = makeDb({
@@ -314,7 +319,7 @@ describe('Contract A — core worker intent lease bridge', () => {
   })
 })
 
-describe('Contract A — dispatch reservation proof', () => {
+describe('Contract A â€” dispatch reservation proof', () => {
   it('refuses a core intent marker if the active reservation total is not exact', async () => {
     const claimedUntil = new Date(Date.now() + 60_000)
     const { db } = makeDb({
@@ -336,7 +341,7 @@ describe('Contract A — dispatch reservation proof', () => {
   })
 })
 
-describe('Contract A — dispatch adapter and outcome taxonomy', () => {
+describe('Contract A â€” dispatch adapter and outcome taxonomy', () => {
   it('dispatchStripeRefund carries intent metadata and bounded execution options', async () => {
     const calls: any[] = []
     const stripe = { refunds: { create: async (...a: any[]) => { calls.push(a); return { id: 're_1' } } } }
@@ -400,7 +405,7 @@ describe('Contract A — dispatch adapter and outcome taxonomy', () => {
     expect(writerRefund.id).toBe('re_ok')
     expect(ok.created.events.some(e => e.transitionReason === 'TERMINAL_FAILURE')).toBe(false)
 
-    // Definitive failure → exposure release + TERMINAL_FAILURE ledger event
+    // Definitive failure â†’ exposure release + TERMINAL_FAILURE ledger event
     const fail = makeDb({
       intent: { ...BASE_INTENT(), dispatchEpoch: 1, dispatchState: 'IN_FLIGHT' },
       events: [{ sequence: 1, previousOwner: null, newOwner: 'LEGACY_EXPOSURE', capacityArtifactId: 'exp-1', operationId: null, transitionReason: 'PHASE1_CREATE' }],
@@ -433,7 +438,7 @@ describe('Contract A — dispatch adapter and outcome taxonomy', () => {
   })
 })
 
-describe('Contract A — ownership chain validation and reversal restoration', () => {
+describe('Contract A â€” ownership chain validation and reversal restoration', () => {
   const ev = (sequence: number, previousOwner: any, newOwner: any, reason: string, artifact: string | null = `art-${sequence}`) =>
     ({ sequence, previousOwner, newOwner, capacityArtifactId: artifact, operationId: 'op-1', transitionReason: reason })
 
@@ -503,7 +508,7 @@ describe('Contract A — ownership chain validation and reversal restoration', (
   })
 })
 
-describe('Contract A — exposure collisions and hold residual retention', () => {
+describe('Contract A â€” exposure collisions and hold residual retention', () => {
   it('identity-matched collision replays; divergent identity escalates to the conflict path', async () => {
     const replay = makeDb({
       exposureConflict: true,
@@ -549,24 +554,37 @@ describe('Contract A — exposure collisions and hold residual retention', () =>
     })
     expect(r1.held).toBe('residual')
     expect(r1.residualMinorUnits).toBe(6000n)
-    // The residual retention either updates an existing hold or creates a new one.
-    expect(partial.created.exposures.length + partial.updates.length).toBeGreaterThan(0)
+    // The residual must target the existing hold row (hold-1) and stamp the remaining amount.
+    const residualUpdate = partial.updates.find((u: any) => u.sql.includes('HOLD_RESIDUAL') || (u.sql.includes('amountMinorUnits') && !u.sql.includes('RELEASED')))
+    const residualHoldCreated = partial.created.exposures.find((e: any) => String(e.params?.[4] ?? '').startsWith('hold:'))
+    expect(residualUpdate ?? residualHoldCreated).toBeTruthy()
+    if (residualUpdate) {
+      expect(String(residualUpdate.params?.[0] ?? '')).toBe('hold-1')
+      expect(String(residualUpdate.params?.[1] ?? '')).toBe('6000')
+    }
 
     const full = makeDb({ anchor: { id: 'anchor-1', capturedMinorUnits: '10000' } })
     full.db.__holdRow = { id: 'hold-1', amountMinorUnits: '10000' }
+    let holdLookupFired = false
+    const origFullRaw = full.db.$queryRawUnsafe.bind(full.db)
+    full.db.$queryRawUnsafe = async (sql: string, ...params: any[]) => {
+      if (sql.includes('FROM "AnchorUnresolvedExposure"') && sql.includes('observedEvidenceReference') && sql.includes('FOR UPDATE') &&
+          params.length >= 2 && String(params[1] ?? '').startsWith('hold:')) {
+        holdLookupFired = true
+      }
+      return origFullRaw(sql, ...params)
+    }
     const r2 = await replaceHoldWithRefundExposures(full.db, {
       ...base, refundExposures: [{ reference: 'ref:re_1', amountMinorUnits: 10000n, sourceKind: 'webhook' }],
       attestation: { complete: true, reference: 'att-2' },
     })
     expect(r2.held).toBe('released')
     expect(r2.residualMinorUnits).toBe(0n)
-    // The release creates/updates exposure records; verify something was recorded.
-    expect(full.created.exposures.length + full.updates.length).toBeGreaterThan(0)
+    // holdLookupFired proves the hold-row was consulted before the release decision.
+    expect(holdLookupFired).toBe(true)
   })
 })
-
-
-describe('Contract A — duplicate reconciliation evidence', () => {
+describe('Contract A ΓÇö duplicate reconciliation evidence', () => {
   it('counts a repeated refund reference once when narrowing the full-anchor hold', async () => {
     const fx = makeDb({ anchor: { id: 'anchor-1', capturedMinorUnits: '10000' } })
     ;(fx.db as any).__holdRow = { id: 'hold-dup', amountMinorUnits: '10000', capacityState: 'ACTIVE' }
@@ -603,7 +621,7 @@ describe('Contract A — duplicate reconciliation evidence', () => {
     expect(result.residualMinorUnits).toBe(10000n)
   })
 })
-describe('Contract A — classifier intent evidence', () => {
+describe('Contract A ΓÇö classifier intent evidence', () => {
   function dbWithIntent(intentStatus: string | null) {
     const base: any = {
       financialAnchor: { async findUnique() { return null } },
@@ -641,13 +659,13 @@ describe('Contract A — classifier intent evidence', () => {
   })
 })
 
-describe('Contract A — legacy issuer orchestration end-to-end', () => {
+describe('Contract A ΓÇö legacy issuer orchestration end-to-end', () => {
   it('records success through all phases and refuses stale replay beyond the window', async () => {
     // Stale test: intent exists with firstDispatchedAt and expired replayWindow.
     // The claimedUntil is also expired so any worker can re-claim.
     const staleIntent = {
       ...BASE_INTENT(),
-      claimedUntil: new Date(Date.now() - 1),    // expired lease — claimable
+      claimedUntil: new Date(Date.now() - 1),    // expired lease ΓÇö claimable
       firstDispatchedAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
       replayWindowExpiresAt: new Date(Date.now() - 60 * 60 * 1000),
     }

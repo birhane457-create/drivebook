@@ -1641,4 +1641,90 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     )
     expect(exposures.rows[0].n).toBe(0)
   })
+
+  it('PG hold narrowing and release: replaceHoldWithRefundExposures persists correct capacityState on the actual hold row', async () => {
+    // Insert a real anchor and hold-exposure row, then run the application
+    // function and assert the final DB state matches the expected outcome.
+    const { resumeTerminalFromEvidence: _ } = await import('../refund-worker')
+    const { replaceHoldWithRefundExposures: replace, insertExposureValidated: insertExp } = await import('../exposures')
+    const s = Math.random().toString(36).slice(2, 8)
+
+    // Seed anchor
+    const anchorId = `anchor-hold-${s}`
+    await client.query(
+      `INSERT INTO "FinancialAnchor"
+         ("id","processorScopeKey","processor","platformAccount","environment","adapterId",
+          "adapterVersion","paymentReferenceType","paymentReferenceId","currency","currencyExponent",
+          "capturedMinorUnits","historyStatus")
+       VALUES ($1,'scope-hold-${s}','stripe','platform','LIVE','adapter','v',
+               'payment_intent','pi-hold-${s}','AUD',2,10000,'CONFIRMED')`,
+      [anchorId],
+    )
+
+    // Seed the hold-exposure row representing incomplete evidence
+    const holdRef = `hold:evidence-incomplete:pi-hold-${s}`
+    await client.query(
+      `INSERT INTO "AnchorUnresolvedExposure"
+         ("id","anchorId","amountMinorUnits","currency","currencyExponent",
+          "observedEvidenceReference","exposureStatus","capacityState","investigationState",
+          "sourceKind","failureClass")
+       VALUES ($1,$2,10000,'AUD',2,$3,'ACTIVE','ACTIVE','OPEN','hold','EVIDENCE_INCOMPLETE')`,
+      [`hold-row-${s}`, anchorId, holdRef],
+    )
+
+    const db = pgAppDb(client)
+
+    // ── Residual narrowing: 4000 of the 10000 accounted ──────────────────────
+    const r1 = await replace(db, {
+      anchorId,
+      holdReference: holdRef,
+      currency: 'AUD',
+      capturedMinorUnits: 10000n,
+      refundExposures: [{ reference: `refund:re_narrow_${s}`, amountMinorUnits: 4000n, sourceKind: 'webhook' }],
+      attestation: { complete: true, reference: 'att-narrow' },
+    })
+    expect(r1.held).toBe('residual')
+    expect(r1.residualMinorUnits).toBe(6000n)
+    // The hold row must reflect the residual amount and remain ACTIVE.
+    const holdAfterNarrow = await client.query(
+      `SELECT "amountMinorUnits","capacityState","failureClass" FROM "AnchorUnresolvedExposure"
+       WHERE "id" = $1`,
+      [`hold-row-${s}`],
+    )
+    expect(holdAfterNarrow.rows[0].capacityState).toBe('ACTIVE')
+    expect(BigInt(holdAfterNarrow.rows[0].amountMinorUnits)).toBe(6000n)
+    expect(holdAfterNarrow.rows[0].failureClass).toBe('HOLD_RESIDUAL')
+
+    // ── Full release: account for the remaining 6000 ─────────────────────────
+    const r2 = await replace(db, {
+      anchorId,
+      holdReference: holdRef,
+      currency: 'AUD',
+      capturedMinorUnits: 10000n,
+      refundExposures: [
+        { reference: `refund:re_narrow_${s}`, amountMinorUnits: 4000n, sourceKind: 'webhook' },
+        { reference: `refund:re_release_${s}`, amountMinorUnits: 6000n, sourceKind: 'webhook' },
+      ],
+      attestation: { complete: true, reference: 'att-release' },
+    })
+    expect(r2.held).toBe('released')
+    expect(r2.residualMinorUnits).toBe(0n)
+    // The hold row must now be RELEASED.
+    const holdAfterRelease = await client.query(
+      `SELECT "capacityState","investigationState","disposition" FROM "AnchorUnresolvedExposure"
+       WHERE "id" = $1`,
+      [`hold-row-${s}`],
+    )
+    expect(holdAfterRelease.rows[0].capacityState).toBe('RELEASED')
+    expect(holdAfterRelease.rows[0].investigationState).toBe('RESOLVED')
+    // Two per-refund exposures were created.
+    const refundExps = await client.query(
+      `SELECT COUNT(*)::int AS n FROM "AnchorUnresolvedExposure"
+       WHERE "anchorId" = $1
+         AND "observedEvidenceReference" LIKE 'refund:re_%${s}'
+         AND "capacityState" = 'ACTIVE'`,
+      [anchorId],
+    )
+    expect(refundExps.rows[0].n).toBe(2)
+  })
 })
