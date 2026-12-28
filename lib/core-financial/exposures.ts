@@ -1,5 +1,5 @@
-/**
- * Contract A — exposure capacity artifacts and collision-safe insertion.
+﻿/**
+ * Contract A â€” exposure capacity artifacts and collision-safe insertion.
  *
  * Capacity rule (INV-B2'): an AnchorUnresolvedExposure reduces refundable
  * capacity while capacityState = 'ACTIVE'. investigationState is operational
@@ -120,7 +120,7 @@ export async function insertExposureValidated(tx: any, input: ExposureIdentity):
     return { kind: 'replayed', exposureId: existing.id }
   }
 
-  // Collision with divergent identity — retain the conflicting evidence and
+  // Collision with divergent identity â€” retain the conflicting evidence and
   // establish a separate full-anchor ACTIVE hold until reconciliation.
   if (existing?.id) {
     await tx.$queryRawUnsafe(
@@ -314,55 +314,5 @@ export async function replaceHoldWithRefundExposures(tx: any, input: {
       JSON.stringify({ exposures: insertedIds, attestation: input.attestation.reference ?? null }),
     )
   }
-  return { held: 'released', residualMinorUnits: 0n }
-}): Promise<{ held: 'retained' | 'residual' | 'released'; residualMinorUnits: bigint }> {
-  if (!input.attestation.complete) {
-    return { held: 'retained', residualMinorUnits: input.capturedMinorUnits }
-  }
-  const insertedIds: string[] = []
-  let accounted = 0n
-  for (const r of input.refundExposures) {
-    const res = await insertExposureValidated(tx, {
-      anchorId: input.anchorId,
-      observedEvidenceReference: r.reference,
-      amountMinorUnits: r.amountMinorUnits,
-      currency: input.currency,
-      sourceKind: r.sourceKind,
-    })
-    if (res.kind !== 'conflict') {
-      insertedIds.push(res.exposureId)
-      accounted += r.amountMinorUnits
-    }
-  }
-  const holdRows: any[] = await tx.$queryRawUnsafe(
-    `SELECT "id","amountMinorUnits" FROM "AnchorUnresolvedExposure"
-     WHERE "anchorId" = $1 AND "observedEvidenceReference" = $2
-       AND "capacityState" = 'ACTIVE' FOR UPDATE`,
-    input.anchorId,
-    input.holdReference,
-  )
-  const hold = holdRows[0]
-  const residual = input.capturedMinorUnits - accounted
-  if (!hold) return { held: 'released', residualMinorUnits: residual }
-  if (residual > 0n) {
-    await tx.$queryRawUnsafe(
-      `UPDATE "AnchorUnresolvedExposure"
-       SET "amountMinorUnits" = $2, "failureClass" = 'HOLD_RESIDUAL'
-       WHERE "id" = $1`,
-      hold.id,
-      residual.toString(),
-    )
-    return { held: 'residual', residualMinorUnits: residual }
-  }
-  await tx.$queryRawUnsafe(
-    `UPDATE "AnchorUnresolvedExposure"
-     SET "capacityState" = 'RELEASED', "investigationState" = 'RESOLVED',
-         "disposition" = 'COMPLETED_TO_REFUND_EXPOSURES',
-         "dispositionReference" = $2,
-         "resolvedAt" = now()
-     WHERE "id" = $1`,
-    hold.id,
-    JSON.stringify({ exposures: insertedIds, attestation: input.attestation.reference ?? null }),
-  )
   return { held: 'released', residualMinorUnits: 0n }
 }
