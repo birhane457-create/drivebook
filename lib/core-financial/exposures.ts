@@ -202,15 +202,13 @@ export async function replaceHoldWithRefundExposures(tx: any, input: {
   const hold = holdRows[0]
 
   if (!input.attestation.complete) {
-    if (!hold || hold.capacityState !== 'ACTIVE') {
-      await ensureFullAnchorHold(tx, {
-        anchorId: input.anchorId,
-        reference: input.holdReference,
-        amountMinorUnits: input.capturedMinorUnits,
-        currency: input.currency,
-        reason: 'EVIDENCE_INCOMPLETE',
-      })
-    }
+    await ensureFullAnchorHold(tx, {
+      anchorId: input.anchorId,
+      reference: input.holdReference,
+      amountMinorUnits: input.capturedMinorUnits,
+      currency: input.currency,
+      reason: 'EVIDENCE_INCOMPLETE',
+    })
     return { held: 'retained', residualMinorUnits: input.capturedMinorUnits }
   }
 

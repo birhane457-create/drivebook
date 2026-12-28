@@ -1,5 +1,5 @@
 ﻿import { markAttemptDispatchingWithLease, markAttemptUnknown, recordAttemptOutcome } from './attempts'
-import { markDispatchAttempt, INTENT_REQUEST_TIMEOUT_MS } from './refund-intent'
+import { markDispatchAttempt, recordDispatchOutcome, INTENT_REQUEST_TIMEOUT_MS } from './refund-intent'
 import { applyRefundTerminalOutcome } from './terminal'
 import { buildStripeProcessorScope } from '@/lib/driving-financial/refund-policy'
 
@@ -393,6 +393,7 @@ export async function executeRefundOperation(db: any, claim: WorkerClaim): Promi
       intentKey: linkedIntent.intentKey,
       workerId: claim.workerId,
       idempotencyKeyOverride: claim.processorIdempotencyKey,
+      operationAttemptId: claim.attemptId,
     })
   }
 
@@ -402,7 +403,8 @@ export async function executeRefundOperation(db: any, claim: WorkerClaim): Promi
         amount: Number(claim.principalMinorUnits),
         metadata: {
           drivebookOperationId: claim.operationId,
-          drivebookAttemptNumber: String(claim.attemptNumber),  ...(linkedIntent ? { intentKey: intentMarker?.idempotencyKey ?? linkedIntent.intentKey, issuerKind: 'core_worker' } : {}),
+          drivebookAttemptNumber: String(claim.attemptNumber),
+          ...(linkedIntent ? { intentKey: linkedIntent.intentKey, issuerKind: linkedIntent.issuerKind } : {}),
         },
       },
       {         idempotencyKey: intentMarker?.idempotencyKey ?? claim.processorIdempotencyKey,         timeout: INTENT_REQUEST_TIMEOUT_MS,         maxNetworkRetries: 0,       },
@@ -429,6 +431,25 @@ export async function executeRefundOperation(db: any, claim: WorkerClaim): Promi
     const refundAmountMinorUnits = BigInt(refund.amount)
     const refundCurrency = refund.currency
 
+    // Validate the Stripe object against the durable core intent before the
+    // operation can adopt it as an outcome.
+    if (linkedIntent && intentMarker) {
+      const intentOutcome = await recordDispatchOutcome(db, {
+        intentKey: linkedIntent.intentKey,
+        workerId: claim.workerId,
+        epoch: intentMarker.epoch,
+        classification: { kind: 'refund_object', refund },
+      })
+      if (!['RECORDED', 'DISPATCHED', 'REJECTED_DEFINITIVE'].includes(intentOutcome.status)) {
+        await markAttemptUnknown(db, claim.attemptId, 'REFUND_INTENT_IDENTITY_OR_FENCE_UNRESOLVED')
+        await db.financialOperation.update({
+          where: { id: claim.operationId },
+          data: { operationStatus: 'UNKNOWN' },
+        })
+        return { status: 'UNKNOWN' }
+      }
+    }
+
     // Persist full processor evidence before terminal processing.
     // If the process crashes after this write but before terminal, the
     // recovery path reconstructs the outcome from these fields.
@@ -440,13 +461,6 @@ export async function executeRefundOperation(db: any, claim: WorkerClaim): Promi
       processorOutcomeCurrency: refundCurrency,
       processorOutcomeFailureReason: (refund as any).failure_reason ?? null,
     })
-    if (linkedIntent && intentMarker) {
-      await db.refundIntent.update({
-        where: { intentKey: linkedIntent.intentKey },
-        data: { dispatchState: 'RETURNED', stripeRefundId: refund.id },
-      })
-    }
-
     const scopeKey = claim.processorScopeKey
     if (refund.status === 'succeeded') {
       const terminal = await applyRefundTerminalOutcome(db, {

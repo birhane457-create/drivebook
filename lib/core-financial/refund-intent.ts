@@ -260,12 +260,38 @@ export async function markDispatchAttempt(db: any, input: {
   intentKey: string
   workerId: string
   idempotencyKeyOverride?: string
+  operationAttemptId?: string
 }): Promise<{ epoch: number; idempotencyKey: string }> {
   return db.$transaction(async (tx: any) => {
     const intent = await lockIntentRow(tx, input.intentKey)
-    const leaseValid =
+    let leaseValid =
       intent.claimedByWorkerId === input.workerId &&
       new Date(intent.claimedUntil ?? 0).getTime() >= Date.now()
+
+    // Core admissions create the intent before a worker has claimed it. Bind
+    // the live OperationAttempt lease to RefundIntent under this row lock.
+    if (!leaseValid && intent.capacityOwner === 'CORE_RESERVATION' && input.operationAttemptId) {
+      const attemptRows: any[] = await tx.$queryRawUnsafe(
+        `SELECT "claimedUntil" FROM "OperationAttempt"
+         WHERE "id" = $1 AND "operationId" = $2
+           AND "claimedByWorkerId" = $3 AND "attemptStatus" = 'DISPATCHING'
+           AND "claimedUntil" >= now()
+         FOR UPDATE`,
+        input.operationAttemptId,
+        intent.coreOperationId,
+        input.workerId,
+      )
+      if (attemptRows?.[0]) {
+        const attemptLeaseUntil = new Date(attemptRows[0].claimedUntil)
+        await tx.refundIntent.update({
+          where: { intentKey: input.intentKey },
+          data: { claimedByWorkerId: input.workerId, claimedUntil: attemptLeaseUntil },
+        })
+        intent.claimedByWorkerId = input.workerId
+        intent.claimedUntil = attemptLeaseUntil
+        leaseValid = true
+      }
+    }
     if (!leaseValid) {
       throw finError('FIN_DISPATCH_LEASE_LOST', `dispatch lease lost for worker ${input.workerId}`, 409)
     }
@@ -294,8 +320,13 @@ export async function markDispatchAttempt(db: any, input: {
       )
     }
     const key = input.idempotencyKeyOverride ?? currentDispatchKey(intent)
-    if (intent.activeIdempotencyKey && key !== intent.activeIdempotencyKey) {
-      throw finError('FIN_IDEMPOTENCY_KEY_IMMUTABLE', 'a refund intent cannot change its Stripe idempotency key', 409)
+    const firstCoreAttempt =
+      intent.capacityOwner === 'CORE_RESERVATION' &&
+      Number(intent.dispatchAttempts ?? 0) === 0 &&
+      !intent.firstDispatchedAt &&
+      intent.dispatchState === 'IDLE'
+    if (intent.activeIdempotencyKey && key !== intent.activeIdempotencyKey && !firstCoreAttempt) {
+      throw finError('FIN_IDEMPOTENCY_KEY_IMMUTABLE', 'a refund intent cannot change its Stripe idempotency key after the first dispatch marker', 409)
     }
     const epoch = Number(intent.dispatchEpoch ?? 0) + 1
     await tx.refundIntent.update({
@@ -399,7 +430,16 @@ export async function recordDispatchOutcome(db: any, input: {
             rawSummary: {
               kind: input.classification.kind,
               evidence: input.classification.kind === 'refund_object'
-                ? { id: refund?.id, status: refund?.status }
+                ? {
+                    id: refund?.id,
+                    status: refund?.status,
+                    amount: refund?.amount,
+                    currency: refund?.currency,
+                    paymentIntentId: typeof refund?.payment_intent === 'string'
+                      ? refund.payment_intent
+                      : refund?.payment_intent?.id ?? null,
+                    metadata: refund?.metadata ?? null,
+                  }
                 : input.classification.evidence,
             },
           },

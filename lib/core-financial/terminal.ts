@@ -163,7 +163,7 @@ async function linkTerminalIntent(
   let artifactId: string | null = null
   if (newOwner === 'CONFIRMED_ALLOCATION') {
     const alloc = await tx.financialRefundAllocation.findFirst({ where: { financialOperationId: operationId } })
-    artifactId = alloc?.id ?? null
+    artifactId = alloc?.id ?? operationId
   } else {
     const resv = await tx.paymentRefundReservation.findFirst({ where: { operationId } })
     artifactId = resv?.id ?? null

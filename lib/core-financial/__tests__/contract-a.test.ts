@@ -27,6 +27,7 @@ type Fixture = {
   ledgerSeq?: number
   events?: any[]
   observations?: any[]
+  operationAttemptLease?: { claimedUntil: Date }
 }
 
 function makeDb(fx: Fixture = {}) {
@@ -46,6 +47,9 @@ function makeDb(fx: Fixture = {}) {
     async $transaction(fn: any) { return fn(db) },
     async $queryRawUnsafe(sql: string, ...params: any[]) {
       if (sql.includes('pg_advisory')) return []
+      if (sql.includes('FROM "OperationAttempt"') && sql.includes('FOR UPDATE')) {
+        return fx.operationAttemptLease ? [fx.operationAttemptLease] : []
+      }
       if (sql.includes('FROM "RefundIntent"') && sql.includes('FOR UPDATE')) return store.intent ? [store.intent] : []
       if (sql.includes('FROM "RefundIntent"')) return store.intent ? [store.intent] : []
       if (sql.includes('MAX("sequence")')) {
@@ -53,8 +57,10 @@ function makeDb(fx: Fixture = {}) {
         return [{ n: Math.max(max, fx.ledgerSeq ?? 0) + 1 }]
       }
       if (sql.includes('INSERT INTO "AnchorUnresolvedExposure"') && sql.includes('ON CONFLICT')) {
-        const isConflictPayload = params.length > 4 && String(params[4] ?? '').includes(':conflict:')
-        if (fx.exposureConflict && !isConflictPayload) return []
+        const reference = String(params[4] ?? '')
+        const isConflictPayload = reference.includes(':conflict:')
+        const isSafetyHold = reference.startsWith('hold:')
+        if (fx.exposureConflict && !isConflictPayload && !isSafetyHold) return []
         const id = `exp-${created.exposures.length + 1}`
         created.exposures.push({ id, params })
         return [{ id }]
@@ -230,6 +236,34 @@ describe('Contract A — replay-window and dispatch authority regressions', () =
     expect(result.status).toBe('UNKNOWN_OUTCOME')
     expect(store.intent.intentStatus).toBe('UNKNOWN_OUTCOME')
     expect(store.intent.failureClass).toBe('STRIPE_REFUND_IDENTITY_MISMATCH')
+  })
+})
+
+describe('Contract A — core worker intent lease bridge', () => {
+  it('binds a core intent to the live OperationAttempt lease and permits only its first key assignment', async () => {
+    const claimedUntil = new Date(Date.now() + 60_000)
+    const { db, store } = makeDb({
+      intent: {
+        ...BASE_INTENT(),
+        intentKey: 'core-intent',
+        capacityOwner: 'CORE_RESERVATION',
+        coreOperationId: 'op-1',
+        activeIdempotencyKey: 'core-intent',
+        claimedByWorkerId: null,
+        claimedUntil: null,
+      },
+      operationAttemptLease: { claimedUntil },
+    })
+    const marker = await markDispatchAttempt(db, {
+      intentKey: 'core-intent',
+      workerId: 'worker-1',
+      operationAttemptId: 'attempt-1',
+      idempotencyKeyOverride: 'refund-op-1-a1',
+    })
+    expect(marker.idempotencyKey).toBe('refund-op-1-a1')
+    expect(store.intent.activeIdempotencyKey).toBe('refund-op-1-a1')
+    expect(store.intent.claimedByWorkerId).toBe('worker-1')
+    expect(store.intent.dispatchState).toBe('IN_FLIGHT')
   })
 })
 

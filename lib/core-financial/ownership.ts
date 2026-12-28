@@ -82,7 +82,7 @@ export async function reconcileLateObservation(db: any, input: {
         return { outcome: 'CONFLICT_HOLD' as const }
       }
     }
-    if (intent.intentStatus !== 'REJECTED_DEFINITIVE') {
+    if (!['REJECTED_DEFINITIVE', 'ABANDONED'].includes(intent.intentStatus)) {
       if (intent.stripeRefundId && input.observedRefundId && intent.stripeRefundId !== input.observedRefundId) {
         await applyReversalHold(tx, intent, 'LATE_OBSERVATION_REFUND_ID_CONFLICT')
         return { outcome: 'CONFLICT_HOLD' as const }
@@ -117,7 +117,7 @@ export async function reconcileLateObservation(db: any, input: {
         observedEvidenceReference: `intent:${input.intentKey}`,
         amountMinorUnits: amount,
         currency,
-        sourceKind: 'reversal',
+        sourceKind: intent.issuerKind,
         failureClass: 'REVERSAL_REOPEN',
         investigationState: 'OPEN',
         capacityState: 'ACTIVE',
