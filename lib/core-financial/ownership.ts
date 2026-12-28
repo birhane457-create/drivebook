@@ -69,6 +69,10 @@ export async function reconcileLateObservation(db: any, input: {
   return db.$transaction(async (tx: any) => {
     const intent = await tx.refundIntent.findUnique({ where: { intentKey: input.intentKey } })
     if (!intent) return { outcome: 'INTENT_OPEN' as const }
+    if (['REJECTED_DEFINITIVE', 'ABANDONED'].includes(intent.intentStatus) && !input.observedRefundId) {
+      await applyReversalHold(tx, intent, 'LATE_OBSERVATION_REFUND_ID_MISSING')
+      return { outcome: 'REVERSED_UNKNOWN_HOLD' as const }
+    }
     if (input.observedRefundId) {
       if (input.observedAmountMinorUnits == null || !input.observedCurrency) {
         await applyReversalHold(tx, intent, 'LATE_OBSERVATION_IDENTITY_INCOMPLETE')

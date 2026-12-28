@@ -28,6 +28,8 @@ type Fixture = {
   events?: any[]
   observations?: any[]
   operationAttemptLease?: { claimedUntil: Date }
+  reservationRows?: Array<{ id: string; amountMinorUnits: bigint; currency: string }>
+  legacyExposureRows?: Array<{ id: string; amountMinorUnits: bigint; currency: string; sourceKind: string }>
 }
 
 function makeDb(fx: Fixture = {}) {
@@ -49,6 +51,22 @@ function makeDb(fx: Fixture = {}) {
       if (sql.includes('pg_advisory')) return []
       if (sql.includes('FROM "OperationAttempt"') && sql.includes('FOR UPDATE')) {
         return fx.operationAttemptLease ? [fx.operationAttemptLease] : []
+      }
+      if (sql.includes('FROM "PaymentRefundReservation"') && sql.includes('FOR UPDATE')) {
+        return fx.reservationRows ?? []
+      }
+      if (sql.includes('FROM "FinancialAnchor"') && sql.includes('paymentReferenceType')) {
+        return fx.anchor === null ? [] : [{ id: (fx.anchor ?? { id: 'anchor-1' }).id }]
+      }
+      if (sql.includes('FROM "AnchorUnresolvedExposure"') && sql.includes('observedEvidenceReference') && sql.includes('FOR UPDATE')) {
+        if (fx.legacyExposureRows) return fx.legacyExposureRows
+        const match = created.exposures.find((e: any) => e.params?.[1] === params[0] && e.params?.[4] === params[1])
+        return match ? [{
+          id: match.id,
+          amountMinorUnits: match.params[2],
+          currency: match.params[3],
+          sourceKind: match.params[7],
+        }] : []
       }
       if (sql.includes('FROM "RefundIntent"') && sql.includes('FOR UPDATE')) return store.intent ? [store.intent] : []
       if (sql.includes('FROM "RefundIntent"')) return store.intent ? [store.intent] : []
@@ -167,7 +185,11 @@ describe('Contract A — intent lifecycle', () => {
   })
 
   it('tx-1.5 marker increments epoch under a valid lease and rejects a foreign worker', async () => {
-    const { db, store } = makeDb({ intent: { ...BASE_INTENT() } })
+    const { db, store } = makeDb({
+      intent: { ...BASE_INTENT() },
+      anchor: { id: 'anchor-1', capturedMinorUnits: '10000' },
+      legacyExposureRows: [{ id: 'exp-1', amountMinorUnits: 5000n, currency: 'AUD', sourceKind: 'admin_route' }],
+    })
     const marker = await markDispatchAttempt(db, { intentKey: 'k1', workerId: 'w-1' })
     expect(marker.epoch).toBe(1)
     expect(store.intent.dispatchState).toBe('IN_FLIGHT')
@@ -175,7 +197,11 @@ describe('Contract A — intent lifecycle', () => {
     expect(store.intent.firstDispatchedAt).toBeTruthy()
     expect(store.intent.replayWindowExpiresAt).toBeTruthy()
 
-    const foreign = makeDb({ intent: { ...BASE_INTENT(), dispatchEpoch: 1 } })
+    const foreign = makeDb({
+      intent: { ...BASE_INTENT(), dispatchEpoch: 1 },
+      anchor: { id: 'anchor-1', capturedMinorUnits: '10000' },
+      legacyExposureRows: [{ id: 'exp-1', amountMinorUnits: 5000n, currency: 'AUD', sourceKind: 'admin_route' }],
+    })
     await expect(
       markDispatchAttempt(foreign.db, { intentKey: 'k1', workerId: 'w-2' }),
     ).rejects.toMatchObject({ code: 'FIN_DISPATCH_LEASE_LOST' })
@@ -193,6 +219,8 @@ describe('Contract A — replay-window and dispatch authority regressions', () =
         replayWindowExpiresAt: originalExpiry,
         dispatchEpoch: 1,
       },
+      anchor: { id: 'anchor-1', capturedMinorUnits: '10000' },
+      legacyExposureRows: [{ id: 'exp-1', amountMinorUnits: 5000n, currency: 'AUD', sourceKind: 'admin_route' }],
     })
     await markDispatchAttempt(db, { intentKey: 'k1', workerId: 'w-1' })
     expect(new Date(store.intent.replayWindowExpiresAt).getTime()).toBe(originalExpiry.getTime())
@@ -205,6 +233,8 @@ describe('Contract A — replay-window and dispatch authority regressions', () =
         firstDispatchedAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
         replayWindowExpiresAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
       },
+      anchor: { id: 'anchor-1', capturedMinorUnits: '10000' },
+      legacyExposureRows: [{ id: 'exp-1', amountMinorUnits: 5000n, currency: 'AUD', sourceKind: 'admin_route' }],
     })
     await expect(markDispatchAttempt(db, { intentKey: 'k1', workerId: 'w-1' }))
       .rejects.toMatchObject({ code: 'FIN_STALE_RECONCILE_REQUIRED' })
@@ -253,6 +283,7 @@ describe('Contract A — core worker intent lease bridge', () => {
         claimedUntil: null,
       },
       operationAttemptLease: { claimedUntil },
+      reservationRows: [{ id: 'resv-1', amountMinorUnits: 5000n, currency: 'AUD' }],
     })
     const marker = await markDispatchAttempt(db, {
       intentKey: 'core-intent',
@@ -264,6 +295,28 @@ describe('Contract A — core worker intent lease bridge', () => {
     expect(store.intent.activeIdempotencyKey).toBe('refund-op-1-a1')
     expect(store.intent.claimedByWorkerId).toBe('worker-1')
     expect(store.intent.dispatchState).toBe('IN_FLIGHT')
+  })
+})
+
+describe('Contract A — dispatch reservation proof', () => {
+  it('refuses a core intent marker if the active reservation total is not exact', async () => {
+    const claimedUntil = new Date(Date.now() + 60_000)
+    const { db } = makeDb({
+      intent: {
+        ...BASE_INTENT(),
+        capacityOwner: 'CORE_RESERVATION',
+        coreOperationId: 'op-1',
+        claimedByWorkerId: null,
+        claimedUntil: null,
+      },
+      operationAttemptLease: { claimedUntil },
+      reservationRows: [{ id: 'resv-short', amountMinorUnits: 4000n, currency: 'AUD' }],
+    })
+    await expect(markDispatchAttempt(db, {
+      intentKey: 'k1',
+      workerId: 'worker-1',
+      operationAttemptId: 'attempt-1',
+    })).rejects.toMatchObject({ code: 'FIN_INTENT_CAPACITY_NOT_OWNED' })
   })
 })
 

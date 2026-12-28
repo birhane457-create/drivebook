@@ -264,13 +264,13 @@ export async function markDispatchAttempt(db: any, input: {
 }): Promise<{ epoch: number; idempotencyKey: string }> {
   return db.$transaction(async (tx: any) => {
     const intent = await lockIntentRow(tx, input.intentKey)
-    let leaseValid =
-      intent.claimedByWorkerId === input.workerId &&
-      new Date(intent.claimedUntil ?? 0).getTime() >= Date.now()
+    const now = Date.now()
+    let dispatchLeaseUntil = new Date(now + INTENT_LEASE_MS)
 
-    // Core admissions create the intent before a worker has claimed it. Bind
-    // the live OperationAttempt lease to RefundIntent under this row lock.
-    if (!leaseValid && intent.capacityOwner === 'CORE_RESERVATION' && input.operationAttemptId) {
+    if (intent.capacityOwner === 'CORE_RESERVATION') {
+      if (!input.operationAttemptId || !intent.coreOperationId) {
+        throw finError('FIN_DISPATCH_LEASE_LOST', 'core intent dispatch requires its owning operation attempt', 409)
+      }
       const attemptRows: any[] = await tx.$queryRawUnsafe(
         `SELECT "claimedUntil" FROM "OperationAttempt"
          WHERE "id" = $1 AND "operationId" = $2
@@ -281,27 +281,80 @@ export async function markDispatchAttempt(db: any, input: {
         intent.coreOperationId,
         input.workerId,
       )
-      if (attemptRows?.[0]) {
-        const attemptLeaseUntil = new Date(attemptRows[0].claimedUntil)
-        await tx.refundIntent.update({
-          where: { intentKey: input.intentKey },
-          data: { claimedByWorkerId: input.workerId, claimedUntil: attemptLeaseUntil },
-        })
-        intent.claimedByWorkerId = input.workerId
-        intent.claimedUntil = attemptLeaseUntil
-        leaseValid = true
+      if (!attemptRows?.[0]) {
+        throw finError('FIN_DISPATCH_LEASE_LOST', 'core OperationAttempt lease is absent, expired or owned by another worker', 409)
       }
-    }
-    if (!leaseValid) {
-      throw finError('FIN_DISPATCH_LEASE_LOST', `dispatch lease lost for worker ${input.workerId}`, 409)
-    }
-    if (!['LEGACY_EXPOSURE', 'CORE_RESERVATION'].includes(intent.capacityOwner)) {
+      dispatchLeaseUntil = new Date(attemptRows[0].claimedUntil)
+      intent.claimedByWorkerId = input.workerId
+      intent.claimedUntil = dispatchLeaseUntil
+    } else if (intent.capacityOwner === 'LEGACY_EXPOSURE') {
+      const leaseValid =
+        intent.claimedByWorkerId === input.workerId &&
+        new Date(intent.claimedUntil ?? 0).getTime() >= now
+      if (!leaseValid) {
+        throw finError('FIN_DISPATCH_LEASE_LOST', `dispatch lease lost for worker ${input.workerId}`, 409)
+      }
+    } else {
       throw finError('FIN_INTENT_CAPACITY_NOT_OWNED', 'dispatch requires an active legacy exposure or core reservation', 409)
     }
+
+    // The owner discriminator is not enough: prove the backing capacity artifact.
+    if (intent.capacityOwner === 'LEGACY_EXPOSURE') {
+      const anchorRows: any[] = await tx.$queryRawUnsafe(
+        `SELECT "id" FROM "FinancialAnchor"
+         WHERE "paymentReferenceType" = 'payment_intent' AND "paymentReferenceId" = $1
+         LIMIT 1`,
+        intent.paymentIntentId,
+      )
+      if (!anchorRows?.[0]) {
+        if (intent.failureClass !== 'NO_ANCHOR_EVIDENCE_ONLY') {
+          throw finError('FIN_INTENT_CAPACITY_NOT_OWNED', 'legacy dispatch has neither an anchor nor a recorded no-anchor exception', 409)
+        }
+      } else {
+        const exposureRows: any[] = await tx.$queryRawUnsafe(
+          `SELECT "id","amountMinorUnits","currency","sourceKind"
+           FROM "AnchorUnresolvedExposure"
+           WHERE "anchorId" = $1 AND "observedEvidenceReference" = $2
+             AND "capacityState" = 'ACTIVE'
+           FOR UPDATE`,
+          anchorRows[0].id,
+          `intent:${input.intentKey}`,
+        )
+        const exposure = exposureRows?.[0]
+        if (
+          !exposure ||
+          BigInt(exposure.amountMinorUnits) !== BigInt(intent.amountMinorUnits) ||
+          String(exposure.currency).toUpperCase() !== String(intent.currency).toUpperCase() ||
+          (exposure.sourceKind ?? null) !== (intent.issuerKind ?? null)
+        ) {
+          throw finError('FIN_INTENT_CAPACITY_NOT_OWNED', 'legacy dispatch lacks its exact active exposure artifact', 409)
+        }
+      }
+    } else {
+      const reservationRows: any[] = await tx.$queryRawUnsafe(
+        `SELECT "id","amountMinorUnits","currency"
+         FROM "PaymentRefundReservation"
+         WHERE "operationId" = $1 AND "reservationStatus" = 'ACTIVE'
+         FOR UPDATE`,
+        intent.coreOperationId,
+      )
+      const reservationTotal = (reservationRows ?? []).reduce(
+        (sum: bigint, row: any) => sum + BigInt(row.amountMinorUnits),
+        0n,
+      )
+      const reservationsMatch =
+        reservationRows.length > 0 &&
+        reservationTotal === BigInt(intent.amountMinorUnits) &&
+        reservationRows.every((row: any) => String(row.currency).toUpperCase() === String(intent.currency).toUpperCase())
+      if (!reservationsMatch) {
+        throw finError('FIN_INTENT_CAPACITY_NOT_OWNED', 'core intent lacks the exact active reservation total', 409)
+      }
+    }
+
     if (['RECORDED', 'REJECTED_DEFINITIVE', 'ABANDONED'].includes(intent.intentStatus)) {
       throw finError('FIN_INTENT_TERMINAL', 'terminal refund intent cannot be dispatched again', 409)
     }
-    const now = Date.now()
+
     const firstDispatchedAt = intent.firstDispatchedAt
       ? new Date(intent.firstDispatchedAt)
       : new Date(now)
@@ -319,6 +372,7 @@ export async function markDispatchAttempt(db: any, input: {
         409,
       )
     }
+
     const key = input.idempotencyKeyOverride ?? currentDispatchKey(intent)
     const firstCoreAttempt =
       intent.capacityOwner === 'CORE_RESERVATION' &&
@@ -328,16 +382,18 @@ export async function markDispatchAttempt(db: any, input: {
     if (intent.activeIdempotencyKey && key !== intent.activeIdempotencyKey && !firstCoreAttempt) {
       throw finError('FIN_IDEMPOTENCY_KEY_IMMUTABLE', 'a refund intent cannot change its Stripe idempotency key after the first dispatch marker', 409)
     }
+
     const epoch = Number(intent.dispatchEpoch ?? 0) + 1
     await tx.refundIntent.update({
       where: { intentKey: input.intentKey },
       data: {
+        claimedByWorkerId: input.workerId,
         dispatchEpoch: epoch,
         dispatchAttempts: Number(intent.dispatchAttempts ?? 0) + 1,
         firstDispatchedAt,
         replayWindowExpiresAt,
         dispatchState: 'IN_FLIGHT',
-        claimedUntil: new Date(now + INTENT_LEASE_MS),
+        claimedUntil: dispatchLeaseUntil,
         activeIdempotencyKey: key,
       },
     })

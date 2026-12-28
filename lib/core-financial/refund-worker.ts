@@ -392,7 +392,9 @@ export async function executeRefundOperation(db: any, claim: WorkerClaim): Promi
     intentMarker = await markDispatchAttempt(db, {
       intentKey: linkedIntent.intentKey,
       workerId: claim.workerId,
-      idempotencyKeyOverride: claim.processorIdempotencyKey,
+      idempotencyKeyOverride: Number(linkedIntent.dispatchAttempts ?? 0) === 0
+        ? claim.processorIdempotencyKey
+        : undefined,
       operationAttemptId: claim.attemptId,
     })
   }

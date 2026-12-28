@@ -42,6 +42,7 @@ async function ensureFullAnchorHold(tx: any, input: {
      VALUES ($1,$2,$3,$4,2,$5,'ACTIVE','ACTIVE','OPEN','integrity_hold',$6)
      ON CONFLICT ("anchorId","observedEvidenceReference") DO UPDATE
        SET "amountMinorUnits" = GREATEST("AnchorUnresolvedExposure"."amountMinorUnits", EXCLUDED."amountMinorUnits"),
+           "currency" = EXCLUDED."currency",
            "exposureStatus" = 'ACTIVE',
            "capacityState" = 'ACTIVE',
            "investigationState" = 'OPEN',
