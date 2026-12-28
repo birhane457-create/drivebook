@@ -442,12 +442,25 @@ export async function admitFinancialOperation(db: any, input: AdmissionInput): P
            WHERE ra."allocationOutcomeStatus" = 'CONFIRMED' AND fa."anchorId" = $1`,
         [anchor.id],
       )
+      let supersedeExposureId = input.intentLink?.supersedeExposureId ?? null
+      if (input.intentLink && !supersedeExposureId) {
+        const supersedeRows: any[] = await tx.$queryRawUnsafe(
+          `SELECT "id" FROM "AnchorUnresolvedExposure"
+           WHERE "anchorId" = $1
+             AND "observedEvidenceReference" = $2
+             AND "capacityState" = 'ACTIVE'
+           FOR UPDATE`,
+          anchor.id,
+          `intent:${input.intentLink.intentKey}`,
+        )
+        supersedeExposureId = supersedeRows?.[0]?.id ?? null
+      }
       const exposureActive = await sumRaw(
         tx,
         `SELECT COALESCE(SUM("amountMinorUnits"),0) AS sum FROM "AnchorUnresolvedExposure"
           WHERE "capacityState" = 'ACTIVE' AND "anchorId" = $1
             AND ("id" <> COALESCE($2, 'none'))`,
-        [anchor.id, input.intentLink?.supersedeExposureId ?? null],
+        [anchor.id, supersedeExposureId],
       )
       const capturedAnchor = BigInt(
         (await tx.financialAnchor.findUnique({ where: { id: anchor.id }, select: { capturedMinorUnits: true } }))?.capturedMinorUnits ?? 0,
@@ -555,7 +568,7 @@ export async function admitFinancialOperation(db: any, input: AdmissionInput): P
             issuerKind: input.intentLink.issuerKind,
             bookingId: input.intentLink.bookingId ?? null,
             originalTransactionId: input.intentLink.originalTransactionId ?? null,
-            supersedeExposureId: input.intentLink.supersedeExposureId ?? null,
+            supersedeExposureId,
             anchorId: anchor.id,
             paymentIntentId: a.paymentReferenceId,
             operationId,
@@ -674,6 +687,19 @@ async function linkAdmissionIntent(tx: any, ctx: {
 
   if (intent.capacityOwner !== 'LEGACY_EXPOSURE') {
     throw finError('FIN_INTENT_OWNER_CONFLICT', 'released or confirmed refund intent cannot be re-admitted as a new core refund', 409)
+  }
+  if (
+    intent.intentStatus !== 'RESERVED' ||
+    Number(intent.dispatchAttempts ?? 0) !== 0 ||
+    intent.firstDispatchedAt != null ||
+    intent.dispatchState !== 'IDLE' ||
+    intent.stripeRefundId != null
+  ) {
+    throw finError(
+      'FIN_INTENT_DISPATCH_ALREADY_STARTED',
+      'legacy-to-core route switch is permitted only before the first dispatch marker',
+      409,
+    )
   }
 
   let exposureId = ctx.supersedeExposureId
