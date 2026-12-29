@@ -34,10 +34,20 @@ export type LegacyIssuanceSpec = {
   reason?: string
   metadata?: Record<string, unknown>
   transportObservable?: boolean
-  /** The Stripe account context under which this issuer operates.
-   *  Recorded in the resolver attestation so the evidence can be tied
-   *  to the configured operating account after the replay window expires. */
-  callerAccountContext?: string | null
+  /**
+   * The expected Stripe account ID for this platform (STRIPE_EXPECTED_ACCOUNT_ID).
+   * The resolver calls stripe.accounts.retrieveCurrent() and verifies the
+   * returned id matches this value before any PI retrieval or refund listing.
+   * If omitted the recovery path returns STALE_RECONCILE_REQUIRED without
+   * attempting resolution.
+   */
+  expectedAccountId?: string | null
+  /**
+   * The raw STRIPE_SECRET_KEY value.  Passed to the resolver for key-prefix
+   * livemode derivation; never logged or stored.  If omitted the recovery
+   * path returns STALE_RECONCILE_REQUIRED without attempting resolution.
+   */
+  stripeSecretKey?: string | null
   stripeClient: () => Promise<any>
   evidenceWriter?: (tx: any, ctx: { refund: any }) => Promise<void>
 }
@@ -90,16 +100,23 @@ export async function executeLegacyRefundIssuance(db: any, spec: LegacyIssuanceS
     // Requirement 3 (persist before transition) is handled inside
     // resolveAndPersistEvidence: the attestation commits before any state
     // change. A Stripe or DB error leaves the intent in UNKNOWN_OUTCOME.
+    //
+    // F7: account identity must be verified before any PI or refund request.
+    // Both expectedAccountId and stripeSecretKey must be present to proceed.
+    // If either is missing the caller has not established a verifiable account
+    // context; treat this as unresolvable and retain capacity.
+    if (!spec.expectedAccountId || !spec.stripeSecretKey) {
+      return { status: 'STALE_RECONCILE_REQUIRED', intentKey: spec.intentKey }
+    }
     const stripe = await spec.stripeClient()
     const evidence = await resolveAndPersistEvidence(db, stripe, {
       intentKey: spec.intentKey,
       paymentIntentId: spec.paymentIntentId,
       storedStripeRefundId: current.stripeRefundId ?? null,
-      // F1/F7: pass the intent's persisted amount, currency, and account context
-      // so the resolver can verify candidates and attest the operating context.
       expectedAmountMinorUnits: spec.amountMinorUnits,
       expectedCurrency: spec.currency,
-      callerAccountContext: spec.callerAccountContext ?? null,
+      expectedAccountId: spec.expectedAccountId,
+      stripeSecretKey: spec.stripeSecretKey,
     })
 
     if (evidence.outcome === 'CORRELATED') {

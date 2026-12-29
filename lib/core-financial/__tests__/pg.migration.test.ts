@@ -1856,11 +1856,19 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     piFail?: boolean
     page1Fail?: boolean
     page2Fail?: boolean
+    accountFail?: boolean
+    accountId?: string
     refunds?: Array<{ id: string; metadata: { intentKey: string }; status: string; amount: number; currency: string; payment_intent: string; failure_reason: null }>
   }) {
     const { piFail, page1Fail, page2Fail, refunds = [] } = opts
     let call = 0
     return {
+      accounts: {
+        retrieveCurrent: async () => {
+          if (opts.accountFail) throw new Error('simulated account failure')
+          return { id: opts.accountId ?? 'acct_pg_test' }
+        },
+      },
       paymentIntents: {
         retrieve: async (id: string) => {
           if (piFail) throw new Error('simulated PI failure')
@@ -1886,7 +1894,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     const stripe = makeControlledStripe({ piFail: true })
     const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
       intentKey: key, paymentIntentId: `pi_stale_${s}`,
-      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', callerAccountContext: 'acct_pg_test',
+      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', expectedAccountId: 'acct_pg_test', stripeSecretKey: 'sk_test_placeholder',
     })
     expect(result.outcome).toBe('UNRESOLVABLE')
     const row = await client.query(
@@ -1908,7 +1916,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     const stripe = makeControlledStripe({ page1Fail: true })
     const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
       intentKey: key, paymentIntentId: `pi_stale_${s}`,
-      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', callerAccountContext: 'acct_pg_test',
+      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', expectedAccountId: 'acct_pg_test', stripeSecretKey: 'sk_test_placeholder',
     })
     expect(result.outcome).toBe('UNRESOLVABLE')
     const row = await client.query(
@@ -1927,7 +1935,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     // Run only the resolution step -- do not use resolveAndPersistEvidence.
     const result = await resolveStripeRefundEvidence(stripe, {
       intentKey: key, paymentIntentId: `pi_stale_${s}`,
-      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', callerAccountContext: 'acct_pg_test',
+      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', expectedAccountId: 'acct_pg_test', stripeSecretKey: 'sk_test_placeholder',
     })
     expect(result.outcome).toBe('NO_MATCHING_REFUND')
     // Intentionally skip persisting the attestation -- simulate a crash before commit.
@@ -1945,7 +1953,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     const stripe = makeControlledStripe({ refunds: [] })
     const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
       intentKey: key, paymentIntentId: `pi_stale_${s}`,
-      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', callerAccountContext: 'acct_pg_test',
+      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', expectedAccountId: 'acct_pg_test', stripeSecretKey: 'sk_test_placeholder',
     })
     expect(result.outcome).toBe('NO_MATCHING_REFUND')
     if (result.outcome === 'NO_MATCHING_REFUND') {
@@ -1957,6 +1965,9 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     )
     const ev = row.rows[0].failureEvidence as any
     expect(ev?.attestation?.paginationComplete).toBe(true)
+    // verifiedAccountId must be persisted so the evidence is tied to the
+    // actual Stripe account that was used for all requests.
+    expect(ev?.attestation?.verifiedAccountId).toBe('acct_pg_test')
   })
 
   it('correlated refund produces CORRELATED result with refundId and status committed', async () => {
@@ -1977,7 +1988,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
       intentKey: key, paymentIntentId: `pi_stale_${s}`,
       storedStripeRefundId: null,
-      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', callerAccountContext: 'acct_pg_test',
+      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', expectedAccountId: 'acct_pg_test', stripeSecretKey: 'sk_test_placeholder',
     })
     expect(result.outcome).toBe('CORRELATED')
     if (result.outcome === 'CORRELATED') {
@@ -1989,6 +2000,8 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     )
     const ev = row.rows[0].failureEvidence as any
     expect(ev?.attestation?.correlatedRefundId).toBe(`re_corr_${s}`)
+    // verifiedAccountId must be persisted in the CORRELATED attestation.
+    expect(ev?.attestation?.verifiedAccountId).toBe('acct_pg_test')
   })
 
   it('unrelated refund on the same PI is not treated as evidence for this intent', async () => {
@@ -2008,7 +2021,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     })
     const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
       intentKey: key, paymentIntentId: `pi_stale_${s}`,
-      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', callerAccountContext: 'acct_pg_test',
+      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', expectedAccountId: 'acct_pg_test', stripeSecretKey: 'sk_test_placeholder',
     })
     expect(result.outcome).toBe('NO_MATCHING_REFUND')
     const row = await client.query(
@@ -2038,7 +2051,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     })
     const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
       intentKey: key, paymentIntentId: `pi_stale_${s}`,
-      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', callerAccountContext: 'acct_pg_test',
+      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', expectedAccountId: 'acct_pg_test', stripeSecretKey: 'sk_test_placeholder',
     })
     expect(result.outcome).toBe('UNRESOLVABLE')
     if (result.outcome === 'UNRESOLVABLE') expect(result.reason).toMatch(/failed PI\/amount\/currency identity verification/)
@@ -2059,7 +2072,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     }
     const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
       intentKey: key, paymentIntentId: `pi_stale_${s}`,
-      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', callerAccountContext: 'acct_pg_test',
+      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', expectedAccountId: 'acct_pg_test', stripeSecretKey: 'sk_test_placeholder',
     })
     expect(result.outcome).toBe('UNRESOLVABLE')
     if (result.outcome === 'UNRESOLVABLE') expect(result.reason).toMatch(/has_more/)
@@ -2067,6 +2080,48 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
       `SELECT "intentStatus" FROM "RefundIntent" WHERE "intentKey" = $1`, [key],
     )
     expect(row.rows[0].intentStatus).toBe('UNKNOWN_OUTCOME')
+  })
+
+  it('account id mismatch produces UNRESOLVABLE persisted in DB; never CORRELATED or NO_MATCHING_REFUND', async () => {
+    // Requirement 7: a mismatched account context must not produce CORRELATED
+    // or NO_MATCHING_REFUND, even when a matching refund exists on the PI.
+    // This test proves the actual DB state: the intent remains UNKNOWN_OUTCOME.
+    const { resolveAndPersistEvidence } = await import('../stripe-evidence')
+    const s = Math.random().toString(36).slice(2, 8)
+    const key = await insertStaleIntent(client, s)
+    // The controlled stripe double returns account id 'acct_actual', but the
+    // caller asserts 'acct_expected_different'.  Verification must fail.
+    const stripe = makeControlledStripe({
+      accountId: 'acct_actual',
+      refunds: [{
+        id: `re_acct_mismatch_${s}`,
+        status: 'succeeded',
+        amount: 5000,
+        currency: 'AUD',
+        payment_intent: `pi_stale_${s}`,
+        metadata: { intentKey: key },
+        failure_reason: null,
+      }],
+    })
+    const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
+      intentKey: key, paymentIntentId: `pi_stale_${s}`,
+      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD',
+      expectedAccountId: 'acct_expected_different',
+      stripeSecretKey: 'sk_test_placeholder',
+    })
+    expect(result.outcome).toBe('UNRESOLVABLE')
+    expect(result.outcome).not.toBe('CORRELATED')
+    expect(result.outcome).not.toBe('NO_MATCHING_REFUND')
+    if (result.outcome === 'UNRESOLVABLE') expect(result.reason).toMatch(/Account verification failed/)
+    // The intent must remain UNKNOWN_OUTCOME; no capacity release occurred.
+    const row = await client.query(
+      `SELECT "intentStatus","failureEvidence" FROM "RefundIntent" WHERE "intentKey" = $1`, [key],
+    )
+    expect(row.rows[0].intentStatus).toBe('UNKNOWN_OUTCOME')
+    // The UNRESOLVABLE evidence is persisted so there is a durable record.
+    const ev = row.rows[0].failureEvidence as any
+    expect(ev?.outcome).toBe('UNRESOLVABLE')
+    expect(ev?.partial?.verifiedAccountId).toBeNull()
   })
 
   it('applyEvidenceTransition transitions UNKNOWN_OUTCOME/RETURNED intent to RECORDED from original refund object', async () => {

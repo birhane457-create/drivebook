@@ -6,10 +6,14 @@
  * may transition to any terminal or replay-eligible state.
  *
  * Requirements enforced:
- *  1. Same context throughout: the requesting account context is supplied by
- *     the caller (not inferred from the PI response). livemode must be an
- *     explicit boolean from the retrieved PI; non-boolean rejects.
+ *  1. Same context throughout: account identity is VERIFIED against the
+ *     actual Stripe client via accounts.retrieveCurrent() before any PI
+ *     retrieval or refund listing.  The verified account id is persisted
+ *     in the attestation.  livemode is derived from the API key prefix
+ *     (STRIPE_SECRET_KEY) by resolvePlatformStripeContext, independent of
+ *     the PI response, and cross-checked against the PI's own livemode.
  *     The retrieved PI id is checked against the requested id.
+ *     on_behalf_of is never used to infer account identity.
  *  2. No partial-list conclusions: has_more must be the explicit boolean
  *     false; undefined/truthy/non-boolean always continues or rejects.
  *  3. Persist before transition: attestation commits before state change.
@@ -18,10 +22,22 @@
  *     expected values; multiple matches -> UNRESOLVABLE.
  */
 
+import {
+  resolvePlatformStripeContext,
+  verifyExpectedPlatformStripeAccount,
+  StripeAccountScopeError,
+} from '@/lib/services/stripe-account-scope'
+
 export type EvidenceAttestation = {
-  /** The Stripe account context supplied by the caller, not from the PI response. */
-  callerAccountContext: string | null
-  /** true = live mode, false = test mode. Only set when the retrieved PI confirms the value. */
+  /**
+   * The Stripe account id confirmed by accounts.retrieveCurrent() before
+   * any PI retrieval or refund listing.  Never inferred from the PI.
+   * null means verification was attempted but the result was not persisted
+   * (only possible when the resolver returns UNRESOLVABLE early).
+   */
+  verifiedAccountId: string | null
+  /** true = live mode, false = test mode.  Derived from the API key prefix,
+   *  then cross-checked against the retrieved PI's livemode field. */
   livemode: boolean
   paymentIntentId: string
   pagesTraversed: number
@@ -48,25 +64,70 @@ export async function resolveStripeRefundEvidence(
     storedStripeRefundId?: string | null
     expectedAmountMinorUnits: bigint
     expectedCurrency: string
-    /** The Stripe account context under which this request is being made.
-     *  Supplied by the caller so the attestation records the configured
-     *  context rather than inferring it from the PI's on_behalf_of field. */
-    callerAccountContext?: string | null
+    /**
+     * The Stripe account ID this platform is expected to authenticate as.
+     * Sourced from STRIPE_EXPECTED_ACCOUNT_ID.  The resolver calls
+     * stripe.accounts.retrieveCurrent() and verifies the returned id
+     * matches this value before proceeding.  If verification fails for
+     * any reason the resolver returns UNRESOLVABLE.
+     */
+    expectedAccountId: string
+    /**
+     * The raw STRIPE_SECRET_KEY value.  Used only for key-prefix livemode
+     * derivation via resolvePlatformStripeContext; never logged or stored.
+     */
+    stripeSecretKey: string
   },
 ): Promise<StripeEvidenceResult> {
   const partial0: Partial<EvidenceAttestation> = {
-    callerAccountContext: input.callerAccountContext ?? null,
+    verifiedAccountId: null,
     paymentIntentId: input.paymentIntentId,
     paginationComplete: false,
   }
 
+  // ── Step 0: Verify account identity and derive livemode from key prefix ───
+  //
+  // Requirement 1: account identity must be verified against the actual Stripe
+  // client before any PI retrieval or refund listing.  Using the same client
+  // instance for verification and all subsequent requests is the strongest
+  // consistency guarantee available: there is no bearer-token inspection API,
+  // but constructing a Stripe client from a given STRIPE_SECRET_KEY and then
+  // calling accounts.retrieveCurrent() on it ties the verified identity to
+  // that specific key, which is what all subsequent calls also use.
+  //
+  // livemode is derived from the key prefix (sk_live_ / sk_test_) by
+  // resolvePlatformStripeContext, not from the PI response.  It is then
+  // cross-checked against piRecord.livemode as a defence-in-depth guard.
+
+  let verifiedAccountId: string
+  let keyDerivedLivemode: boolean
+  try {
+    const ctx = await verifyExpectedPlatformStripeAccount({
+      stripe,
+      apiKey: input.stripeSecretKey,
+      expectedAccountId: input.expectedAccountId,
+    })
+    verifiedAccountId = ctx.accountId
+    keyDerivedLivemode = ctx.livemode
+  } catch (err: any) {
+    const reason = err instanceof StripeAccountScopeError
+      ? `Account verification failed [${err.code}]: ${err.message}`
+      : `Account verification failed: ${String(err?.message ?? err)}`
+    return { outcome: 'UNRESOLVABLE', reason, partial: partial0 }
+  }
+
+  const partial1: Partial<EvidenceAttestation> = {
+    ...partial0,
+    verifiedAccountId,
+    livemode: keyDerivedLivemode,
+  }
+
   // ── Step 1: Retrieve and validate the PaymentIntent ───────────────────────
   let piRecord: any
-  let livemode: boolean
   try {
     piRecord = await stripe.paymentIntents.retrieve(input.paymentIntentId)
   } catch (err: any) {
-    return { outcome: 'UNRESOLVABLE', reason: `PaymentIntent retrieval failed: ${String(err?.message ?? err)}`, partial: partial0 }
+    return { outcome: 'UNRESOLVABLE', reason: `PaymentIntent retrieval failed: ${String(err?.message ?? err)}`, partial: partial1 }
   }
 
   // Requirement 1a: PI id must match the requested id.
@@ -74,19 +135,27 @@ export async function resolveStripeRefundEvidence(
     return {
       outcome: 'UNRESOLVABLE',
       reason: `Retrieved PaymentIntent id '${piRecord?.id}' does not match requested id '${input.paymentIntentId}'`,
-      partial: partial0,
+      partial: partial1,
     }
   }
 
-  // Requirement 1b: livemode must be an explicit boolean.
+  // Requirement 1b: PI livemode must be an explicit boolean and must match
+  // the key-derived livemode.  A mismatch indicates the PI belongs to a
+  // different account mode than the authenticating key.
   if (typeof piRecord.livemode !== 'boolean') {
     return {
       outcome: 'UNRESOLVABLE',
       reason: `PaymentIntent livemode is not a boolean (got ${typeof piRecord.livemode}); cannot attest account mode`,
-      partial: partial0,
+      partial: partial1,
     }
   }
-  livemode = piRecord.livemode
+  if (piRecord.livemode !== keyDerivedLivemode) {
+    return {
+      outcome: 'UNRESOLVABLE',
+      reason: `PaymentIntent livemode (${piRecord.livemode}) does not match key-derived livemode (${keyDerivedLivemode}); account mode inconsistency`,
+      partial: partial1,
+    }
+  }
 
   // ── Step 2: Paginate refunds.list exhaustively ────────────────────────────
   const refunds: any[] = []
@@ -106,7 +175,7 @@ export async function resolveStripeRefundEvidence(
       return {
         outcome: 'UNRESOLVABLE',
         reason: `Refund list page ${pagesTraversed + 1} failed: ${String(err?.message ?? err)}`,
-        partial: { ...partial0, livemode, pagesTraversed, paginationComplete: false },
+        partial: { ...partial1, pagesTraversed, paginationComplete: false },
       }
     }
 
@@ -114,7 +183,7 @@ export async function resolveStripeRefundEvidence(
       return {
         outcome: 'UNRESOLVABLE',
         reason: `Refund list page ${pagesTraversed + 1} returned malformed response`,
-        partial: { ...partial0, livemode, pagesTraversed, paginationComplete: false },
+        partial: { ...partial1, pagesTraversed, paginationComplete: false },
       }
     }
 
@@ -133,7 +202,7 @@ export async function resolveStripeRefundEvidence(
       return {
         outcome: 'UNRESOLVABLE',
         reason: `Refund list page ${pagesTraversed} returned has_more=${JSON.stringify(page.has_more)}; cannot determine if list is complete`,
-        partial: { ...partial0, livemode, pagesTraversed, paginationComplete: false },
+        partial: { ...partial1, pagesTraversed, paginationComplete: false },
       }
     }
 
@@ -143,7 +212,7 @@ export async function resolveStripeRefundEvidence(
       return {
         outcome: 'UNRESOLVABLE',
         reason: `Refund list page ${pagesTraversed} has has_more=true but last row has no id; cannot paginate`,
-        partial: { ...partial0, livemode, pagesTraversed, paginationComplete: false },
+        partial: { ...partial1, pagesTraversed, paginationComplete: false },
       }
     }
     startingAfter = lastItem.id
@@ -203,8 +272,8 @@ export async function resolveStripeRefundEvidence(
   }
 
   const attestation: EvidenceAttestation = {
-    callerAccountContext: input.callerAccountContext ?? null,
-    livemode,
+    verifiedAccountId,
+    livemode: keyDerivedLivemode,
     paymentIntentId: input.paymentIntentId,
     pagesTraversed,
     totalRefundsSeen: refunds.length,
@@ -269,7 +338,11 @@ export async function resolveAndPersistEvidence(
     storedStripeRefundId?: string | null
     expectedAmountMinorUnits: bigint
     expectedCurrency: string
-    callerAccountContext?: string | null
+    /** Must be STRIPE_EXPECTED_ACCOUNT_ID.  Passed explicitly so callers
+     *  document their source; never inferred inside the resolver. */
+    expectedAccountId: string
+    /** The raw STRIPE_SECRET_KEY value for key-prefix livemode derivation. */
+    stripeSecretKey: string
   },
 ): Promise<StripeEvidenceResult> {
   const result = await resolveStripeRefundEvidence(stripe, input)

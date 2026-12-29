@@ -4,7 +4,8 @@
  * Exercises resolveStripeRefundEvidence and resolveAndPersistEvidence
  * through controlled Stripe adapter doubles and a fixture DB.
  * Requirements:
- *   1. Same context (account identity and livemode recorded).
+ *   1. Same context: account identity verified via accounts.retrieveCurrent()
+ *      before PI retrieval or refund listing; livemode from key prefix.
  *   2. No partial-list conclusions (any page failure -> UNRESOLVABLE).
  *   3. Persist before transition (attestation committed before state change).
  *   4. Strict correlation (intentKey or storedRefundId; unrelated refund not evidence).
@@ -16,23 +17,38 @@ import {
 } from '../stripe-evidence'
 
 // ── Stripe adapter doubles ────────────────────────────────────────────────────
+//
+// makeStripe builds a controlled double for the Stripe client.  Every instance
+// includes accounts.retrieveCurrent() so the resolver's Step 0 verification
+// always has a response to work with.
+//
+// opts.accountId       — what retrieveCurrent() returns (default: 'acct_test')
+// opts.accountFail     — make retrieveCurrent() throw
+// opts.piLivemode      — livemode value on the retrieved PI (default: false)
+// opts.piId            — id returned by PI retrieve (default: the requested id)
+// opts.piFail          — make PI retrieve throw
+// opts.pages           — ordered list of refunds.list pages
 
 function makeStripe(opts: {
+  accountId?: string
+  accountFail?: boolean
   piLivemode?: boolean | null
   piId?: string
-  piAccountId?: string | null
   piFail?: boolean
   pages?: Array<{ data: any[]; has_more?: boolean; fail?: boolean; badCursor?: boolean; omitHasMore?: boolean }>
-}) {
+} = {}) {
   return {
+    accounts: {
+      retrieveCurrent: async () => {
+        if (opts.accountFail) throw new Error('account retrieval failed')
+        return { id: opts.accountId ?? 'acct_test' }
+      },
+    },
     paymentIntents: {
       retrieve: async (id: string) => {
         if (opts.piFail) throw new Error('PI retrieval failed')
         const lm = 'piLivemode' in opts ? (opts.piLivemode as any) : false
-        return {
-          id: opts.piId ?? id,
-          livemode: lm,
-        }
+        return { id: opts.piId ?? id, livemode: lm }
       },
     },
     refunds: {
@@ -71,24 +87,110 @@ function makeDb(opts: { updateCount?: number[] } = {}) {
   }
 }
 
-// ── Requirement 1: same context ───────────────────────────────────────────────
-
-function callOpts(intentKey = 'k1', piId = 'pi_1', amount = 5000n, currency = 'AUD', storedRefundId?: string | null) {
-  return { paymentIntentId: piId, intentKey, storedStripeRefundId: storedRefundId ?? null, expectedAmountMinorUnits: amount, expectedCurrency: currency, callerAccountContext: 'acct_caller' }
+// Standard input options for most tests.
+// expectedAccountId matches the default accountId in makeStripe ('acct_test').
+// stripeSecretKey uses the sk_test_ prefix so key-derived livemode is false,
+// matching the default piLivemode (false).
+function callOpts(
+  intentKey = 'k1',
+  piId = 'pi_1',
+  amount = 5000n,
+  currency = 'AUD',
+  storedRefundId?: string | null,
+) {
+  return {
+    paymentIntentId: piId,
+    intentKey,
+    storedStripeRefundId: storedRefundId ?? null,
+    expectedAmountMinorUnits: amount,
+    expectedCurrency: currency,
+    expectedAccountId: 'acct_test',
+    stripeSecretKey: 'sk_test_placeholder',
+  }
 }
 
-describe('stripe-evidence -- Requirement 1: account context recorded', () => {
-  it('records livemode and callerAccountContext', async () => {
-    const stripe = makeStripe({ piLivemode: true, pages: [{ data: [], has_more: false }] })
+function callOptsForPersist(
+  intentKey = 'k1',
+  piId = 'pi_1',
+  amount = 5000n,
+  currency = 'AUD',
+  storedRefundId?: string | null,
+) {
+  return {
+    intentKey,
+    paymentIntentId: piId,
+    storedStripeRefundId: storedRefundId ?? null,
+    expectedAmountMinorUnits: amount,
+    expectedCurrency: currency,
+    expectedAccountId: 'acct_test',
+    stripeSecretKey: 'sk_test_placeholder',
+  }
+}
+
+// ── Requirement 1: verified account identity ──────────────────────────────────
+
+describe('stripe-evidence -- Requirement 1: verified account identity', () => {
+  it('records verifiedAccountId and livemode when verification succeeds', async () => {
+    const stripe = makeStripe({ piLivemode: false, pages: [{ data: [], has_more: false }] })
     const r = await resolveStripeRefundEvidence(stripe, callOpts())
     expect(r.outcome).toBe('NO_MATCHING_REFUND')
     if (r.outcome === 'NO_MATCHING_REFUND') {
-      expect(r.attestation.livemode).toBe(true)
-      expect(r.attestation.callerAccountContext).toBe('acct_caller')
+      expect(r.attestation.verifiedAccountId).toBe('acct_test')
+      expect(r.attestation.livemode).toBe(false)
     }
   })
 
-  it('returns UNRESOLVABLE when livemode is not a boolean', async () => {
+  it('records verifiedAccountId for CORRELATED result', async () => {
+    const stripe = makeStripe({ pages: [{ data: [refund('re_1', 'k1')], has_more: false }] })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
+    expect(r.outcome).toBe('CORRELATED')
+    if (r.outcome === 'CORRELATED') {
+      expect(r.attestation.verifiedAccountId).toBe('acct_test')
+    }
+  })
+
+  it('returns UNRESOLVABLE when accounts.retrieveCurrent() fails', async () => {
+    const stripe = makeStripe({ accountFail: true, pages: [{ data: [], has_more: false }] })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
+    expect(r.outcome).toBe('UNRESOLVABLE')
+    if (r.outcome === 'UNRESOLVABLE') expect(r.reason).toMatch(/Account verification failed/)
+  })
+
+  it('returns UNRESOLVABLE when retrieved account id does not match expectedAccountId', async () => {
+    // The Stripe client returns a different account id than expected.
+    const stripe = makeStripe({ accountId: 'acct_different', pages: [{ data: [], has_more: false }] })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
+    expect(r.outcome).toBe('UNRESOLVABLE')
+    if (r.outcome === 'UNRESOLVABLE') expect(r.reason).toMatch(/Account verification failed/)
+  })
+
+  it('returns UNRESOLVABLE when expectedAccountId is not a valid acct_ string', async () => {
+    // The env var is misconfigured; resolvePlatformStripeContext / verify throws.
+    const stripe = makeStripe({ pages: [{ data: [], has_more: false }] })
+    const badOpts = { ...callOpts(), expectedAccountId: 'not-an-acct-id' }
+    const r = await resolveStripeRefundEvidence(stripe, badOpts)
+    expect(r.outcome).toBe('UNRESOLVABLE')
+    if (r.outcome === 'UNRESOLVABLE') expect(r.reason).toMatch(/Account verification failed/)
+  })
+
+  it('returns UNRESOLVABLE when stripeSecretKey has no recognised mode prefix', async () => {
+    // Key cannot be parsed for livemode; resolvePlatformStripeContext throws.
+    const stripe = makeStripe({ pages: [{ data: [], has_more: false }] })
+    const badOpts = { ...callOpts(), stripeSecretKey: 'invalid_key' }
+    const r = await resolveStripeRefundEvidence(stripe, badOpts)
+    expect(r.outcome).toBe('UNRESOLVABLE')
+    if (r.outcome === 'UNRESOLVABLE') expect(r.reason).toMatch(/Account verification failed/)
+  })
+
+  it('returns UNRESOLVABLE when PI livemode does not match key-derived livemode', async () => {
+    // Key says test mode (sk_test_), but PI claims live mode.  Mode inconsistency.
+    const stripe = makeStripe({ piLivemode: true, pages: [{ data: [], has_more: false }] })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
+    expect(r.outcome).toBe('UNRESOLVABLE')
+    if (r.outcome === 'UNRESOLVABLE') expect(r.reason).toMatch(/livemode.*does not match/)
+  })
+
+  it('returns UNRESOLVABLE when PaymentIntent livemode is not a boolean', async () => {
     const stripe = makeStripe({ piLivemode: null, pages: [{ data: [], has_more: false }] })
     const r = await resolveStripeRefundEvidence(stripe, callOpts())
     expect(r.outcome).toBe('UNRESOLVABLE')
@@ -106,6 +208,23 @@ describe('stripe-evidence -- Requirement 1: account context recorded', () => {
     const stripe = makeStripe({ piFail: true })
     const r = await resolveStripeRefundEvidence(stripe, callOpts())
     expect(r.outcome).toBe('UNRESOLVABLE')
+  })
+
+  it('neither CORRELATED nor NO_MATCHING_REFUND is reachable when account verification fails', async () => {
+    // Core requirement 7: a missing or unverified account context must not
+    // produce CORRELATED or NO_MATCHING_REFUND.
+    const stripe = makeStripe({ accountFail: true, pages: [{ data: [refund('re_1', 'k1')], has_more: false }] })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
+    expect(r.outcome).not.toBe('CORRELATED')
+    expect(r.outcome).not.toBe('NO_MATCHING_REFUND')
+    expect(r.outcome).toBe('UNRESOLVABLE')
+  })
+
+  it('neither CORRELATED nor NO_MATCHING_REFUND is reachable when account id mismatches', async () => {
+    const stripe = makeStripe({ accountId: 'acct_wrong', pages: [{ data: [refund('re_1', 'k1')], has_more: false }] })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
+    expect(r.outcome).not.toBe('CORRELATED')
+    expect(r.outcome).not.toBe('NO_MATCHING_REFUND')
   })
 })
 
@@ -173,7 +292,7 @@ describe('stripe-evidence -- Requirement 3: attestation persisted before state c
   it('commits the attestation to failureEvidence before returning', async () => {
     const stripe = makeStripe({ pages: [{ data: [], has_more: false }] })
     const { db, updates } = makeDb()
-    const r = await resolveAndPersistEvidence(db, stripe, callOpts())
+    const r = await resolveAndPersistEvidence(db, stripe, callOptsForPersist())
     expect(r.outcome).toBe('NO_MATCHING_REFUND')
     expect(updates).toHaveLength(1)
     expect(updates[0].sql).toContain('failureEvidence')
@@ -181,16 +300,31 @@ describe('stripe-evidence -- Requirement 3: attestation persisted before state c
     const evidence = JSON.parse(updates[0].params[1])
     expect(evidence.outcome).toBe('NO_MATCHING_REFUND')
     expect(evidence.attestation.paginationComplete).toBe(true)
+    // verifiedAccountId must be persisted in the attestation.
+    expect(evidence.attestation.verifiedAccountId).toBe('acct_test')
   })
 
   it('persists UNRESOLVABLE evidence when Stripe fails; no terminal state derived', async () => {
     const stripe = makeStripe({ piFail: true })
     const { db, updates } = makeDb()
-    const r = await resolveAndPersistEvidence(db, stripe, callOpts())
+    const r = await resolveAndPersistEvidence(db, stripe, callOptsForPersist())
     expect(r.outcome).toBe('UNRESOLVABLE')
     expect(updates).toHaveLength(1)
     const evidence = JSON.parse(updates[0].params[1])
     expect(evidence.outcome).toBe('UNRESOLVABLE')
+  })
+
+  it('persists UNRESOLVABLE evidence when account verification fails', async () => {
+    // Even when account verification fails, the evidence is persisted before
+    // returning, so there is a durable record of the failure.
+    const stripe = makeStripe({ accountFail: true })
+    const { db, updates } = makeDb()
+    const r = await resolveAndPersistEvidence(db, stripe, callOptsForPersist())
+    expect(r.outcome).toBe('UNRESOLVABLE')
+    expect(updates).toHaveLength(1)
+    const evidence = JSON.parse(updates[0].params[1])
+    expect(evidence.outcome).toBe('UNRESOLVABLE')
+    expect(evidence.reason).toMatch(/Account verification failed/)
   })
 
   it('when attestation persistence fails the error propagates; no state mutated by this function', async () => {
@@ -200,7 +334,7 @@ describe('stripe-evidence -- Requirement 3: attestation persisted before state c
       async $queryRawUnsafe() { throw new Error('DB write failed') },
     }
     await expect(
-      resolveAndPersistEvidence(failingDb, stripe, callOpts()),
+      resolveAndPersistEvidence(failingDb, stripe, callOptsForPersist()),
     ).rejects.toThrow('DB write failed')
   })
 })
@@ -344,12 +478,12 @@ describe('stripe-evidence -- F5: stored-id correlation without metadata intentKe
 // ── F6: attestation preserved after transition ────────────────────────────────
 
 describe('stripe-evidence -- F6: resolver attestation survives transition', () => {
-  it('resolveAndPersistEvidence stores the full attestation including paginationComplete', async () => {
+  it('resolveAndPersistEvidence stores the full attestation including verifiedAccountId', async () => {
     const stripe = makeStripe({ pages: [
       { data: [refund('re_ev', 'k1')], has_more: false },
     ] })
     const { db, updates } = makeDb()
-    const r = await resolveAndPersistEvidence(db, stripe, callOpts())
+    const r = await resolveAndPersistEvidence(db, stripe, callOptsForPersist())
     expect(r.outcome).toBe('CORRELATED')
     expect(updates).toHaveLength(1)
     const stored = JSON.parse(updates[0].params[1])
@@ -359,5 +493,6 @@ describe('stripe-evidence -- F6: resolver attestation survives transition', () =
     expect(stored.attestation.paginationComplete).toBe(true)
     expect(stored.attestation.pagesTraversed).toBe(1)
     expect(stored.attestation.correlatedRefundId).toBe('re_ev')
+    expect(stored.attestation.verifiedAccountId).toBe('acct_test')
   })
 })

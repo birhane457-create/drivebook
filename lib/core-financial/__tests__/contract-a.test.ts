@@ -818,7 +818,7 @@ describe('Contract A -- F6: resolver attestation preserved after applyEvidenceTr
       type: 'stripe_evidence_resolution',
       outcome: 'CORRELATED',
       attestation: {
-        callerAccountContext: 'acct_test',
+        verifiedAccountId: 'acct_test',
         livemode: false,
         paginationComplete: true,
         pagesTraversed: 2,
@@ -922,6 +922,7 @@ describe('Contract A -- F8: STALE_EVIDENCE_RESOLVED requires successful transiti
     }
     const { db } = makeDb({ intent: staleIntent })
     const stripeClient = async () => ({
+      accounts: { retrieveCurrent: async () => ({ id: 'acct_test' }) },
       paymentIntents: { retrieve: async (id: string) => ({ id, livemode: false }) },
       refunds: { list: async () => ({
         data: [{
@@ -934,6 +935,8 @@ describe('Contract A -- F8: STALE_EVIDENCE_RESOLVED requires successful transiti
     const res = await executeLegacyRefundIssuance(db, {
       intentKey: 'k1', paymentIntentId: 'pi_1', amountMinorUnits: 5000n, currency: 'AUD',
       issuerKind: 'admin_route', stripeClient,
+      expectedAccountId: 'acct_test',
+      stripeSecretKey: 'sk_test_placeholder',
     })
     expect(res.status).toBe('STALE_EVIDENCE_RESOLVED')
     if (res.status === 'STALE_EVIDENCE_RESOLVED') {
