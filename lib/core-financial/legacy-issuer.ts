@@ -17,6 +17,7 @@ import {
   classifyDispatchOutcome,
   recordDispatchOutcome,
   findAnchorIdByPaymentIntent,
+  applyEvidenceTransition,
   INTENT_EVIDENCE_STATUSES,
 } from './refund-intent'
 import { insertExposureValidated } from './exposures'
@@ -93,32 +94,31 @@ export async function executeLegacyRefundIssuance(db: any, spec: LegacyIssuanceS
     })
 
     if (evidence.outcome === 'CORRELATED') {
-      // Drive the same terminal classification as the original dispatch path.
-      await recordDispatchOutcome(db, {
+      // Requirement 4 (review): pass the ORIGINAL Stripe refund object -- the
+      // resolver already validated PI id, amount, currency, and metadata --
+      // so recordDispatchOutcome validates what Stripe actually returned.
+      // Requirement 5: use the dedicated evidence transition, which
+      // supports RETURNED/UNKNOWN_OUTCOME and does not require IN_FLIGHT.
+      await applyEvidenceTransition(db, {
         intentKey: spec.intentKey,
         workerId: claim.workerId,
         epoch: Number(current.dispatchEpoch ?? 0),
-        classification: classifyDispatchOutcome({ refund: {
-          id: evidence.refundId,
-          status: evidence.refundStatus,
-          amount: evidence.amount,
-          currency: evidence.currency,
-          payment_intent: spec.paymentIntentId,
-          failure_reason: evidence.failureReason,
-          metadata: { intentKey: spec.intentKey, issuerKind: spec.issuerKind },
-        } }),
+        originalRefundObject: evidence.originalRefundObject,
+        paymentIntentId: spec.paymentIntentId,
+        expectedAmountMinorUnits: spec.amountMinorUnits,
+        expectedCurrency: spec.currency,
       })
       return { status: 'STALE_EVIDENCE_RESOLVED', intentKey: spec.intentKey, evidenceOutcome: `CORRELATED:${evidence.refundStatus}` }
     }
 
     if (evidence.outcome === 'NO_MATCHING_REFUND') {
-      // Complete pagination with no correlated refund -- the intent did not
-      // produce a Stripe refund. Mark ABANDONED and release capacity.
-      await recordDispatchOutcome(db, {
+      // Complete pagination with no correlated refund -- mark ABANDONED.
+      await applyEvidenceTransition(db, {
         intentKey: spec.intentKey,
         workerId: claim.workerId,
         epoch: Number(current.dispatchEpoch ?? 0),
-        classification: { kind: 'pre_send', evidence: { reason: 'no_matching_refund_post_window' } },
+        noMatchingRefund: true,
+        reason: 'no_matching_refund_post_window',
       })
       return { status: 'STALE_EVIDENCE_RESOLVED', intentKey: spec.intentKey, evidenceOutcome: 'NO_MATCHING_REFUND' }
     }

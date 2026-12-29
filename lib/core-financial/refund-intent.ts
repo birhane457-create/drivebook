@@ -15,6 +15,153 @@ import { acquirePaymentIntentProvenanceLock } from './provenance-lock'
 import { finError } from './errors'
 import { insertHoldExposure } from './exposures'
 
+/**
+ * Dedicated post-replay-window evidence transition (Requirement 5).
+ *
+ * Unlike recordDispatchOutcome, which fences on dispatchState === 'IN_FLIGHT',
+ * this function transitions an intent that is already RETURNED /
+ * UNKNOWN_OUTCOME after the replay window has expired. The evidence has
+ * already been resolved and persisted by resolveAndPersistEvidence; this
+ * function applies the terminal outcome against the ORIGINAL Stripe refund
+ * object (not a synthetic reconstruction) or marks ABANDONED for the
+ * complete-pagination-no-match case.
+ */
+export async function applyEvidenceTransition(db: any, input: {
+  intentKey: string
+  workerId: string
+  epoch: number
+  originalRefundObject?: any
+  noMatchingRefund?: boolean
+  reason?: string
+  paymentIntentId?: string
+  expectedAmountMinorUnits?: bigint
+  expectedCurrency?: string
+}): Promise<{ status: 'RECORDED' | 'REJECTED_DEFINITIVE' | 'ABANDONED' | 'DISPATCHED' | 'EVIDENCE_TRANSITION_REJECTED' }> {
+  return db.$transaction(async (tx: any) => {
+    const intent = await lockIntentRow(tx, input.intentKey)
+    const leaseValid =
+      intent.claimedByWorkerId === input.workerId &&
+      new Date(intent.claimedUntil ?? 0).getTime() >= Date.now()
+    const fenced =
+      Number(intent.dispatchEpoch ?? 0) !== input.epoch || !leaseValid
+    const dispatchStateEligible =
+      intent.dispatchState === 'RETURNED' || intent.dispatchState === 'UNKNOWN_OUTCOME'
+    if (fenced || !dispatchStateEligible) {
+      return { status: 'EVIDENCE_TRANSITION_REJECTED' as const }
+    }
+    if (['RECORDED', 'REJECTED_DEFINITIVE', 'ABANDONED'].includes(intent.intentStatus)) {
+      return { status: 'EVIDENCE_TRANSITION_REJECTED' as const }
+    }
+    if (input.noMatchingRefund) {
+      await tx.refundIntent.update({
+        where: { intentKey: input.intentKey },
+        data: {
+          intentStatus: 'ABANDONED',
+          dispatchState: 'RETURNED',
+          resolvedAt: new Date(),
+          failureClass: 'POST_WINDOW_NO_MATCHING_REFUND',
+          failureEvidence: { reason: input.reason ?? 'no_matching_refund_post_window' },
+        },
+      })
+      await releaseLegacyCapacity(tx, input.intentKey, 'POST_WINDOW_NO_MATCHING_REFUND')
+      return { status: 'ABANDONED' as const }
+    }
+    const refund = input.originalRefundObject
+    if (!refund || typeof refund.id !== 'string' || typeof refund.status !== 'string') {
+      return { status: 'EVIDENCE_TRANSITION_REJECTED' as const }
+    }
+    const refundPiId = typeof refund.payment_intent === 'string'
+      ? refund.payment_intent
+      : (refund.payment_intent?.id ?? null)
+    const intentAmount = BigInt(intent.amountMinorUnits)
+    const intentCurrencyUpper = String(intent.currency).toUpperCase()
+    const refundAmountOk = typeof refund.amount === 'number' && BigInt(refund.amount) === intentAmount
+    const refundCurrencyOk = typeof refund.currency === 'string' && refund.currency.toUpperCase() === intentCurrencyUpper
+    const refundPiOk = refundPiId !== null && refundPiId === intent.paymentIntentId
+    const refundKeyOk = refund.metadata?.intentKey === input.intentKey
+    if (!refundAmountOk || !refundCurrencyOk || !refundPiOk || !refundKeyOk) {
+      await tx.refundIntent.update({
+        where: { intentKey: input.intentKey },
+        data: {
+          intentStatus: 'UNKNOWN_OUTCOME',
+          dispatchState: 'RETURNED',
+          failureClass: 'STRIPE_REFUND_IDENTITY_MISMATCH',
+          failureEvidence: {
+            expected: {
+              paymentIntentId: intent.paymentIntentId,
+              amountMinorUnits: String(intent.amountMinorUnits),
+              currency: intent.currency,
+              intentKey: input.intentKey,
+            },
+            observed: {
+              id: refund.id,
+              status: refund.status,
+              amount: refund.amount,
+              currency: refund.currency,
+              paymentIntentId: refundPiId,
+              metadata: refund.metadata ?? null,
+            },
+          },
+        },
+      })
+      return { status: 'EVIDENCE_TRANSITION_REJECTED' as const }
+    }
+    if (refund.status === 'succeeded') {
+      await tx.refundIntent.update({
+        where: { intentKey: input.intentKey },
+        data: {
+          intentStatus: 'RECORDED',
+          dispatchState: 'RETURNED',
+          stripeRefundId: refund.id,
+          resolvedAt: new Date(),
+          failureEvidence: {
+            id: refund.id, status: refund.status, amount: refund.amount, currency: refund.currency,
+            source: 'post_window_evidence_resolution',
+          },
+        },
+      })
+      await tx.$queryRawUnsafe(
+        `UPDATE "AnchorUnresolvedExposure"
+         SET "investigationState" = 'RESOLVED', "disposition" = 'RECORDED_PENDING_ADOPTION'
+         WHERE "observedEvidenceReference" = $1 AND "capacityState" = 'ACTIVE'`,
+        `intent:${input.intentKey}`,
+      )
+      return { status: 'RECORDED' as const }
+    }
+    if (refund.status === 'failed' || refund.status === 'canceled') {
+      await tx.refundIntent.update({
+        where: { intentKey: input.intentKey },
+        data: {
+          intentStatus: 'REJECTED_DEFINITIVE',
+          dispatchState: 'RETURNED',
+          stripeRefundId: refund.id,
+          resolvedAt: new Date(),
+          failureClass: `stripe_refund_${refund.status}`,
+          failureEvidence: {
+            id: refund.id, status: refund.status, amount: refund.amount, currency: refund.currency,
+            source: 'post_window_evidence_resolution',
+          },
+        },
+      })
+      await releaseLegacyCapacity(tx, input.intentKey, `stripe_refund_${refund.status}`)
+      return { status: 'REJECTED_DEFINITIVE' as const }
+    }
+    await tx.refundIntent.update({
+      where: { intentKey: input.intentKey },
+      data: {
+        intentStatus: 'DISPATCHED',
+        dispatchState: 'RETURNED',
+        stripeRefundId: refund.id,
+        failureEvidence: {
+          id: refund.id, status: refund.status, amount: refund.amount, currency: refund.currency,
+          source: 'post_window_evidence_resolution',
+        },
+      },
+    })
+    return { status: 'DISPATCHED' as const }
+  })
+}
+
 export const INTENT_LEASE_MS = 90_000
 export const INTENT_REPLAY_WINDOW_MS = 23 * 60 * 60 * 1000
 export const INTENT_REQUEST_TIMEOUT_MS = 30_000

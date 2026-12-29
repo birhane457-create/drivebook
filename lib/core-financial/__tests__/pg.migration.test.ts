@@ -1197,6 +1197,93 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
           return rows[0]
         },
       },
+      refundIntent: {
+        async findUnique({ where }: any) {
+          const rows = await run(`SELECT * FROM "RefundIntent" WHERE "intentKey" = $1`, [where.intentKey])
+          return rows[0] ?? null
+        },
+        async findFirst({ where }: any) {
+          const rows = await run(`SELECT * FROM "RefundIntent" WHERE "intentKey" = $1`, [where.intentKey])
+          return rows[0] ?? null
+        },
+        async create({ data }: any) {
+          const rows = await run(
+            `INSERT INTO "RefundIntent" ("id","intentKey","paymentIntentId","issuerKind","amountMinorUnits","currency",
+               "intentStatus","capacityOwner","dispatchState","dispatchEpoch","dispatchAttempts",
+               "claimedByWorkerId","claimedUntil","activeIdempotencyKey")
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+            [
+              `ri-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
+              data.intentKey, data.paymentIntentId, data.issuerKind,
+              String(data.amountMinorUnits), data.currency,
+              data.intentStatus ?? 'RESERVED', data.capacityOwner ?? 'LEGACY_EXPOSURE',
+              data.dispatchState ?? 'IDLE', data.dispatchEpoch ?? 0, data.dispatchAttempts ?? 0,
+              data.claimedByWorkerId ?? null, data.claimedUntil ?? null, data.activeIdempotencyKey ?? data.intentKey,
+            ],
+          )
+          return rows[0]
+        },
+        async update({ where, data }: any) {
+          const keys = Object.keys(data)
+          const sets = keys.map((k, i) => `"${k}" = $${i + 2}`).join(', ')
+          const vals = keys.map(k => {
+            const v = (data as any)[k]
+            if (v instanceof Date) return v.toISOString()
+            if (typeof v === 'bigint') return String(v)
+            if (typeof v === 'object' && v !== null) return JSON.stringify(v)
+            return v
+          })
+          const rows = await run(
+            `UPDATE "RefundIntent" SET ${sets} WHERE "intentKey" = $1 RETURNING *`,
+            [where.intentKey, ...vals],
+          )
+          return rows[0]
+        },
+      },
+      refundCapacityOwnershipEvent: {
+        async findFirst({ where }: any) {
+          const rows = await run(
+            `SELECT * FROM "RefundCapacityOwnershipEvent" WHERE "intentKey" = $1 ORDER BY "sequence" DESC LIMIT 1`,
+            [where.intentKey],
+          )
+          return rows[0] ?? null
+        },
+        async findMany({ where }: any) {
+          return run(`SELECT * FROM "RefundCapacityOwnershipEvent" WHERE "intentKey" = $1 ORDER BY "sequence"`, [where.intentKey])
+        },
+        async create({ data }: any) {
+          const rows = await run(
+            `INSERT INTO "RefundCapacityOwnershipEvent"
+               ("id","intentKey","sequence","previousOwner","newOwner","capacityArtifactId","operationId","transitionReason","dispatchEpoch")
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+            [
+              `ev-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
+              data.intentKey, data.sequence, data.previousOwner, data.newOwner,
+              data.capacityArtifactId ?? null, data.operationId ?? null,
+              data.transitionReason, data.dispatchEpoch,
+            ],
+          )
+          return rows[0]
+        },
+      },
+      refundDispatchObservation: {
+        async create({ data }: any) {
+          const rows = await run(
+            `INSERT INTO "RefundDispatchObservation"
+               ("id","intentKey","epoch","stripeRefundId","refundStatus","amountMinorUnits","currency","rawSummary")
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+            [
+              `obs-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
+              data.intentKey, data.epoch, data.stripeRefundId ?? null,
+              data.refundStatus ?? null,
+              data.amountMinorUnits != null ? String(data.amountMinorUnits) : null,
+              data.currency ?? null,
+              data.rawSummary ? JSON.stringify(data.rawSummary) : null,
+            ],
+          )
+          return rows[0]
+        },
+      },
       financialOutboxEvent: {
         async create({ data }: any) {
           const rows = await run(
@@ -1746,6 +1833,22 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
                'worker-stale','2000-01-01','${key}')`,
       [`intent-stale-${suffix}`, key],
     )
+    // Seed the ownership chain so releaseLegacyCapacity's TERMINAL_FAILURE
+    // event has a valid PHASE1_CREATE predecessor.
+    await c.query(
+      `INSERT INTO "RefundCapacityOwnershipEvent"
+         ("id","intentKey","sequence","previousOwner","newOwner",
+          "capacityArtifactId","operationId","transitionReason","dispatchEpoch")
+       VALUES ($1,$2,1,NULL,'LEGACY_EXPOSURE',NULL,NULL,'PHASE1_CREATE',0)`,
+      [`ev-seed-${suffix}`, key],
+    ).catch(() => {})
+    await c.query(
+      `INSERT INTO "RefundCapacityOwnershipEvent"
+         ("id","intentKey","sequence","previousOwner","newOwner",
+          "capacityArtifactId","operationId","transitionReason","dispatchEpoch")
+       VALUES ($1,$2,2,'LEGACY_EXPOSURE','LEGACY_EXPOSURE',NULL,NULL,'DISPATCH_MARKER',1)`,
+      [`ev-seed2-${suffix}`, key],
+    ).catch(() => {})
     return key
   }
 
@@ -1783,6 +1886,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     const stripe = makeControlledStripe({ piFail: true })
     const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
       intentKey: key, paymentIntentId: `pi_stale_${s}`,
+      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', callerAccountContext: 'acct_pg_test',
     })
     expect(result.outcome).toBe('UNRESOLVABLE')
     const row = await client.query(
@@ -1804,6 +1908,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     const stripe = makeControlledStripe({ page1Fail: true })
     const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
       intentKey: key, paymentIntentId: `pi_stale_${s}`,
+      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', callerAccountContext: 'acct_pg_test',
     })
     expect(result.outcome).toBe('UNRESOLVABLE')
     const row = await client.query(
@@ -1822,6 +1927,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     // Run only the resolution step -- do not use resolveAndPersistEvidence.
     const result = await resolveStripeRefundEvidence(stripe, {
       intentKey: key, paymentIntentId: `pi_stale_${s}`,
+      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', callerAccountContext: 'acct_pg_test',
     })
     expect(result.outcome).toBe('NO_MATCHING_REFUND')
     // Intentionally skip persisting the attestation -- simulate a crash before commit.
@@ -1839,6 +1945,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     const stripe = makeControlledStripe({ refunds: [] })
     const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
       intentKey: key, paymentIntentId: `pi_stale_${s}`,
+      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', callerAccountContext: 'acct_pg_test',
     })
     expect(result.outcome).toBe('NO_MATCHING_REFUND')
     if (result.outcome === 'NO_MATCHING_REFUND') {
@@ -1870,6 +1977,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
       intentKey: key, paymentIntentId: `pi_stale_${s}`,
       storedStripeRefundId: null,
+      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', callerAccountContext: 'acct_pg_test',
     })
     expect(result.outcome).toBe('CORRELATED')
     if (result.outcome === 'CORRELATED') {
@@ -1900,6 +2008,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     })
     const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
       intentKey: key, paymentIntentId: `pi_stale_${s}`,
+      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', callerAccountContext: 'acct_pg_test',
     })
     expect(result.outcome).toBe('NO_MATCHING_REFUND')
     const row = await client.query(
@@ -1907,5 +2016,151 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     )
     const ev = row.rows[0].failureEvidence as any
     expect(ev?.attestation?.correlatedRefundId).toBeNull()
+  })
+
+  it('refund with matching intentKey but different amount is NOT correlated', async () => {
+    const { resolveAndPersistEvidence } = await import('../stripe-evidence')
+    const s = Math.random().toString(36).slice(2, 8)
+    const key = await insertStaleIntent(client, s)
+    const stripe = makeControlledStripe({
+      refunds: [{
+        id: `re_amt_mismatch_${s}`,
+        status: 'succeeded',
+        amount: 7000, // intent expects 5000
+        currency: 'AUD',
+        payment_intent: `pi_stale_${s}`,
+        metadata: { intentKey: key },
+        failure_reason: null,
+      }],
+    })
+    const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
+      intentKey: key, paymentIntentId: `pi_stale_${s}`,
+      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', callerAccountContext: 'acct_pg_test',
+    })
+    expect(result.outcome).toBe('NO_MATCHING_REFUND')
+  })
+
+  it('page with missing has_more produces UNRESOLVABLE, not NO_MATCHING_REFUND', async () => {
+    const { resolveAndPersistEvidence } = await import('../stripe-evidence')
+    const s = Math.random().toString(36).slice(2, 8)
+    const key = await insertStaleIntent(client, s)
+    const stripe = makeControlledStripe({ refunds: [] })
+    // Patch refunds.list to omit has_more entirely.
+    const origList = stripe.refunds.list.bind(stripe.refunds)
+    stripe.refunds.list = async (p: any) => {
+      const page = await origList(p)
+      const { has_more, ...rest } = page
+      void has_more
+      return rest
+    }
+    const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
+      intentKey: key, paymentIntentId: `pi_stale_${s}`,
+      expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', callerAccountContext: 'acct_pg_test',
+    })
+    expect(result.outcome).toBe('UNRESOLVABLE')
+    if (result.outcome === 'UNRESOLVABLE') expect(result.reason).toMatch(/has_more/)
+    const row = await client.query(
+      `SELECT "intentStatus" FROM "RefundIntent" WHERE "intentKey" = $1`, [key],
+    )
+    expect(row.rows[0].intentStatus).toBe('UNKNOWN_OUTCOME')
+  })
+
+  it('applyEvidenceTransition transitions UNKNOWN_OUTCOME/RETURNED intent to RECORDED from original refund object', async () => {
+    const { applyEvidenceTransition } = await import('../refund-intent')
+    const s = Math.random().toString(36).slice(2, 8)
+    const key = await insertStaleIntent(client, s)
+    // Renew the lease so the transition is not fenced.
+    await client.query(
+      `UPDATE "RefundIntent" SET "claimedByWorkerId" = 'worker-stale', "claimedUntil" = now() + interval '5 minutes' WHERE "intentKey" = $1`,
+      [key],
+    )
+    const originalRefund = {
+      id: `re_orig_${s}`,
+      status: 'succeeded',
+      amount: 5000,
+      currency: 'AUD',
+      payment_intent: `pi_stale_${s}`,
+      metadata: { intentKey: key },
+      failure_reason: null,
+    }
+    const result = await applyEvidenceTransition(pgAppDb(client), {
+      intentKey: key, workerId: 'worker-stale', epoch: 1,
+      originalRefundObject: originalRefund,
+    })
+    expect(result.status).toBe('RECORDED')
+    const row = await client.query(
+      `SELECT "intentStatus","stripeRefundId","dispatchState" FROM "RefundIntent" WHERE "intentKey" = $1`, [key],
+    )
+    expect(row.rows[0].intentStatus).toBe('RECORDED')
+    expect(row.rows[0].stripeRefundId).toBe(`re_orig_${s}`)
+    expect(row.rows[0].dispatchState).toBe('RETURNED')
+  })
+
+  it('applyEvidenceTransition marks ABANDONED for noMatchingRefund from RETURNED/UNKNOWN_OUTCOME', async () => {
+    const { applyEvidenceTransition } = await import('../refund-intent')
+    const s = Math.random().toString(36).slice(2, 8)
+    const key = await insertStaleIntent(client, s)
+    await client.query(
+      `UPDATE "RefundIntent" SET "claimedByWorkerId" = 'worker-stale', "claimedUntil" = now() + interval '5 minutes' WHERE "intentKey" = $1`,
+      [key],
+    )
+    const result = await applyEvidenceTransition(pgAppDb(client), {
+      intentKey: key, workerId: 'worker-stale', epoch: 1,
+      noMatchingRefund: true, reason: 'no_matching_refund_post_window',
+    })
+    expect(result.status).toBe('ABANDONED')
+    const row = await client.query(
+      `SELECT "intentStatus","failureClass" FROM "RefundIntent" WHERE "intentKey" = $1`, [key],
+    )
+    expect(row.rows[0].intentStatus).toBe('ABANDONED')
+    expect(row.rows[0].failureClass).toBe('POST_WINDOW_NO_MATCHING_REFUND')
+  })
+
+  it('applyEvidenceTransition rejects mismatched amount from the original refund object', async () => {
+    const { applyEvidenceTransition } = await import('../refund-intent')
+    const s = Math.random().toString(36).slice(2, 8)
+    const key = await insertStaleIntent(client, s)
+    await client.query(
+      `UPDATE "RefundIntent" SET "claimedByWorkerId" = 'worker-stale', "claimedUntil" = now() + interval '5 minutes' WHERE "intentKey" = $1`,
+      [key],
+    )
+    const mismatchedRefund = {
+      id: `re_mismatch_${s}`,
+      status: 'succeeded',
+      amount: 7000, // intent expects 5000
+      currency: 'AUD',
+      payment_intent: `pi_stale_${s}`,
+      metadata: { intentKey: key },
+      failure_reason: null,
+    }
+    const result = await applyEvidenceTransition(pgAppDb(client), {
+      intentKey: key, workerId: 'worker-stale', epoch: 1,
+      originalRefundObject: mismatchedRefund,
+    })
+    expect(result.status).toBe('EVIDENCE_TRANSITION_REJECTED')
+    const row = await client.query(
+      `SELECT "intentStatus","failureClass" FROM "RefundIntent" WHERE "intentKey" = $1`, [key],
+    )
+    expect(row.rows[0].intentStatus).toBe('UNKNOWN_OUTCOME')
+    expect(row.rows[0].failureClass).toBe('STRIPE_REFUND_IDENTITY_MISMATCH')
+  })
+
+  it('applyEvidenceTransition rejects a fenced worker (wrong epoch) without state change', async () => {
+    const { applyEvidenceTransition } = await import('../refund-intent')
+    const s = Math.random().toString(36).slice(2, 8)
+    const key = await insertStaleIntent(client, s)
+    await client.query(
+      `UPDATE "RefundIntent" SET "claimedByWorkerId" = 'worker-stale', "claimedUntil" = now() + interval '5 minutes' WHERE "intentKey" = $1`,
+      [key],
+    )
+    const result = await applyEvidenceTransition(pgAppDb(client), {
+      intentKey: key, workerId: 'worker-stale', epoch: 99, // wrong epoch
+      originalRefundObject: { id: 're_x', status: 'succeeded', amount: 5000, currency: 'AUD', payment_intent: `pi_stale_${s}`, metadata: { intentKey: key } },
+    })
+    expect(result.status).toBe('EVIDENCE_TRANSITION_REJECTED')
+    const row = await client.query(
+      `SELECT "intentStatus" FROM "RefundIntent" WHERE "intentKey" = $1`, [key],
+    )
+    expect(row.rows[0].intentStatus).toBe('UNKNOWN_OUTCOME')
   })
 })

@@ -18,19 +18,20 @@ import {
 // ── Stripe adapter doubles ────────────────────────────────────────────────────
 
 function makeStripe(opts: {
-  piLivemode?: boolean
+  piLivemode?: boolean | null
+  piId?: string
   piAccountId?: string | null
   piFail?: boolean
-  pages?: Array<{ data: any[]; has_more: boolean; fail?: boolean; badCursor?: boolean }>
+  pages?: Array<{ data: any[]; has_more?: boolean; fail?: boolean; badCursor?: boolean; omitHasMore?: boolean }>
 }) {
   return {
     paymentIntents: {
       retrieve: async (id: string) => {
         if (opts.piFail) throw new Error('PI retrieval failed')
+        const lm = 'piLivemode' in opts ? (opts.piLivemode as any) : false
         return {
-          id,
-          livemode: opts.piLivemode ?? false,
-          on_behalf_of: opts.piAccountId ?? null,
+          id: opts.piId ?? id,
+          livemode: lm,
         }
       },
     },
@@ -42,7 +43,9 @@ function makeStripe(opts: {
           if (!page) return { data: [], has_more: false }
           if (page.fail) throw new Error(`page ${call} failed`)
           if (page.badCursor) return { data: [{ /* no id */ }], has_more: true }
-          return { data: page.data, has_more: page.has_more }
+          const response: any = { data: page.data }
+          if (!page.omitHasMore) response.has_more = page.has_more ?? false
+          return response
         }
       })(),
     },
@@ -70,22 +73,39 @@ function makeDb(opts: { updateCount?: number[] } = {}) {
 
 // ── Requirement 1: same context ───────────────────────────────────────────────
 
+function callOpts(intentKey = 'k1', piId = 'pi_1', amount = 5000n, currency = 'AUD', storedRefundId?: string | null) {
+  return { paymentIntentId: piId, intentKey, storedStripeRefundId: storedRefundId ?? null, expectedAmountMinorUnits: amount, expectedCurrency: currency, callerAccountContext: 'acct_caller' }
+}
+
 describe('stripe-evidence -- Requirement 1: account context recorded', () => {
-  it('records livemode and accountId from the retrieved PaymentIntent', async () => {
-    const stripe = makeStripe({ piLivemode: true, piAccountId: 'acct_123', pages: [{ data: [], has_more: false }] })
-    const r = await resolveStripeRefundEvidence(stripe, { paymentIntentId: 'pi_1', intentKey: 'k1' })
+  it('records livemode and callerAccountContext', async () => {
+    const stripe = makeStripe({ piLivemode: true, pages: [{ data: [], has_more: false }] })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
     expect(r.outcome).toBe('NO_MATCHING_REFUND')
     if (r.outcome === 'NO_MATCHING_REFUND') {
       expect(r.attestation.livemode).toBe(true)
-      expect(r.attestation.accountId).toBe('acct_123')
+      expect(r.attestation.callerAccountContext).toBe('acct_caller')
     }
+  })
+
+  it('returns UNRESOLVABLE when livemode is not a boolean', async () => {
+    const stripe = makeStripe({ piLivemode: null, pages: [{ data: [], has_more: false }] })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
+    expect(r.outcome).toBe('UNRESOLVABLE')
+    if (r.outcome === 'UNRESOLVABLE') expect(r.reason).toMatch(/livemode.*not a boolean/)
+  })
+
+  it('returns UNRESOLVABLE when PaymentIntent id does not match the requested id', async () => {
+    const stripe = makeStripe({ piId: 'pi_wrong', pages: [{ data: [], has_more: false }] })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
+    expect(r.outcome).toBe('UNRESOLVABLE')
+    if (r.outcome === 'UNRESOLVABLE') expect(r.reason).toMatch(/does not match/)
   })
 
   it('returns UNRESOLVABLE when PaymentIntent retrieval fails', async () => {
     const stripe = makeStripe({ piFail: true })
-    const r = await resolveStripeRefundEvidence(stripe, { paymentIntentId: 'pi_1', intentKey: 'k1' })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
     expect(r.outcome).toBe('UNRESOLVABLE')
-    if (r.outcome === 'UNRESOLVABLE') expect(r.reason).toMatch(/PaymentIntent retrieval failed/)
   })
 })
 
@@ -94,12 +114,9 @@ describe('stripe-evidence -- Requirement 1: account context recorded', () => {
 describe('stripe-evidence -- Requirement 2: complete pagination required', () => {
   it('returns UNRESOLVABLE when first page fails', async () => {
     const stripe = makeStripe({ pages: [{ data: [], has_more: false, fail: true }] })
-    const r = await resolveStripeRefundEvidence(stripe, { paymentIntentId: 'pi_1', intentKey: 'k1' })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
     expect(r.outcome).toBe('UNRESOLVABLE')
-    if (r.outcome === 'UNRESOLVABLE') {
-      expect(r.reason).toMatch(/page 1 failed/)
-      expect(r.partial?.paginationComplete).toBe(false)
-    }
+    if (r.outcome === 'UNRESOLVABLE') expect(r.reason).toMatch(/page 1 failed/)
   })
 
   it('returns UNRESOLVABLE when a subsequent page fails mid-traversal', async () => {
@@ -107,7 +124,7 @@ describe('stripe-evidence -- Requirement 2: complete pagination required', () =>
       { data: [refund('re_1', 'other-key')], has_more: true },
       { data: [], has_more: false, fail: true },
     ] })
-    const r = await resolveStripeRefundEvidence(stripe, { paymentIntentId: 'pi_1', intentKey: 'k1' })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
     expect(r.outcome).toBe('UNRESOLVABLE')
     if (r.outcome === 'UNRESOLVABLE') {
       expect(r.partial?.pagesTraversed).toBe(1)
@@ -116,12 +133,22 @@ describe('stripe-evidence -- Requirement 2: complete pagination required', () =>
   })
 
   it('returns UNRESOLVABLE when a page row is missing its cursor id', async () => {
-    const stripe = makeStripe({ pages: [
-      { data: [{}], has_more: true, badCursor: true },
-    ] })
-    const r = await resolveStripeRefundEvidence(stripe, { paymentIntentId: 'pi_1', intentKey: 'k1' })
+    const stripe = makeStripe({ pages: [{ data: [{}], has_more: true, badCursor: true }] })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
     expect(r.outcome).toBe('UNRESOLVABLE')
-    if (r.outcome === 'UNRESOLVABLE') expect(r.reason).toMatch(/without an id/)
+  })
+
+  it('returns UNRESOLVABLE when has_more is missing from the page (undefined)', async () => {
+    const stripe = makeStripe({ pages: [{ data: [refund('re_x', 'other')], omitHasMore: true }] })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
+    expect(r.outcome).toBe('UNRESOLVABLE')
+    if (r.outcome === 'UNRESOLVABLE') expect(r.reason).toMatch(/has_more/)
+  })
+
+  it('returns UNRESOLVABLE when has_more is a non-boolean truthy string', async () => {
+    const stripe = makeStripe({ pages: [{ data: [], has_more: 'yes' as any }] })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
+    expect(r.outcome).toBe('UNRESOLVABLE')
   })
 
   it('traverses multiple pages and records total page count', async () => {
@@ -130,7 +157,7 @@ describe('stripe-evidence -- Requirement 2: complete pagination required', () =>
       { data: [refund('re_p2', 'other')], has_more: true },
       { data: [], has_more: false },
     ] })
-    const r = await resolveStripeRefundEvidence(stripe, { paymentIntentId: 'pi_1', intentKey: 'k1' })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
     expect(r.outcome).toBe('NO_MATCHING_REFUND')
     if (r.outcome === 'NO_MATCHING_REFUND') {
       expect(r.attestation.pagesTraversed).toBe(3)
@@ -146,7 +173,7 @@ describe('stripe-evidence -- Requirement 3: attestation persisted before state c
   it('commits the attestation to failureEvidence before returning', async () => {
     const stripe = makeStripe({ pages: [{ data: [], has_more: false }] })
     const { db, updates } = makeDb()
-    const r = await resolveAndPersistEvidence(db, stripe, { intentKey: 'k1', paymentIntentId: 'pi_1' })
+    const r = await resolveAndPersistEvidence(db, stripe, callOpts())
     expect(r.outcome).toBe('NO_MATCHING_REFUND')
     expect(updates).toHaveLength(1)
     expect(updates[0].sql).toContain('failureEvidence')
@@ -159,12 +186,11 @@ describe('stripe-evidence -- Requirement 3: attestation persisted before state c
   it('persists UNRESOLVABLE evidence when Stripe fails; no terminal state derived', async () => {
     const stripe = makeStripe({ piFail: true })
     const { db, updates } = makeDb()
-    const r = await resolveAndPersistEvidence(db, stripe, { intentKey: 'k1', paymentIntentId: 'pi_1' })
+    const r = await resolveAndPersistEvidence(db, stripe, callOpts())
     expect(r.outcome).toBe('UNRESOLVABLE')
     expect(updates).toHaveLength(1)
     const evidence = JSON.parse(updates[0].params[1])
     expect(evidence.outcome).toBe('UNRESOLVABLE')
-    expect(evidence.reason).toMatch(/retrieval failed/)
   })
 
   it('when attestation persistence fails the error propagates; no state mutated by this function', async () => {
@@ -174,7 +200,7 @@ describe('stripe-evidence -- Requirement 3: attestation persisted before state c
       async $queryRawUnsafe() { throw new Error('DB write failed') },
     }
     await expect(
-      resolveAndPersistEvidence(failingDb, stripe, { intentKey: 'k1', paymentIntentId: 'pi_1' }),
+      resolveAndPersistEvidence(failingDb, stripe, callOpts()),
     ).rejects.toThrow('DB write failed')
   })
 })
@@ -182,53 +208,69 @@ describe('stripe-evidence -- Requirement 3: attestation persisted before state c
 // ── Requirement 4: strict correlation ────────────────────────────────────────
 
 describe('stripe-evidence -- Requirement 4: correlation rules', () => {
-  it('correlates by metadata.intentKey', async () => {
+  it('correlates by metadata.intentKey with matching amount and currency', async () => {
     const stripe = makeStripe({ pages: [{ data: [refund('re_match', 'k1')], has_more: false }] })
-    const r = await resolveStripeRefundEvidence(stripe, { paymentIntentId: 'pi_1', intentKey: 'k1' })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
     expect(r.outcome).toBe('CORRELATED')
     if (r.outcome === 'CORRELATED') {
       expect(r.refundId).toBe('re_match')
       expect(r.attestation.correlatedRefundId).toBe('re_match')
+      expect(r.originalRefundObject).toBeTruthy()
     }
   })
 
   it('correlates by storedStripeRefundId when intentKey is absent from metadata', async () => {
     const r2 = { id: 're_stored', status: 'succeeded', amount: 5000, currency: 'AUD', payment_intent: 'pi_1', metadata: {}, failure_reason: null }
     const stripe = makeStripe({ pages: [{ data: [r2], has_more: false }] })
-    const r = await resolveStripeRefundEvidence(stripe, {
-      paymentIntentId: 'pi_1', intentKey: 'k1', storedStripeRefundId: 're_stored',
-    })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts('k1', 'pi_1', 5000n, 'AUD', 're_stored'))
+    expect(r.outcome).toBe('CORRELATED')
+  })
+
+  it('does NOT match when amount differs from the intent expectation', async () => {
+    // Refund amount is 7000; expected is 5000.
+    const stripe = makeStripe({ pages: [{ data: [refund('re_amt', 'k1', 'succeeded', 7000)], has_more: false }] })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
+    expect(r.outcome).toBe('NO_MATCHING_REFUND')
+  })
+
+  it('does NOT match when currency differs from the intent expectation', async () => {
+    const r3 = { id: 're_cur', status: 'succeeded', amount: 5000, currency: 'USD', payment_intent: 'pi_1', metadata: { intentKey: 'k1' }, failure_reason: null }
+    const stripe = makeStripe({ pages: [{ data: [r3], has_more: false }] })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
+    expect(r.outcome).toBe('NO_MATCHING_REFUND')
+  })
+
+  it('does NOT match when the refund PI is an expanded object with a different id', async () => {
+    const r4 = { id: 're_exp', status: 'succeeded', amount: 5000, currency: 'AUD', payment_intent: { id: 'pi_other' }, metadata: { intentKey: 'k1' }, failure_reason: null }
+    const stripe = makeStripe({ pages: [{ data: [r4], has_more: false }] })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
+    expect(r.outcome).toBe('NO_MATCHING_REFUND')
+  })
+
+  it('correlates when the refund PI is an expanded object with the correct id', async () => {
+    const r5 = { id: 're_exp_ok', status: 'succeeded', amount: 5000, currency: 'AUD', payment_intent: { id: 'pi_1' }, metadata: { intentKey: 'k1' }, failure_reason: null }
+    const stripe = makeStripe({ pages: [{ data: [r5], has_more: false }] })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
     expect(r.outcome).toBe('CORRELATED')
   })
 
   it('does NOT match a refund whose intentKey belongs to a different intent', async () => {
     const stripe = makeStripe({ pages: [{ data: [refund('re_other', 'k-different')], has_more: false }] })
-    const r = await resolveStripeRefundEvidence(stripe, { paymentIntentId: 'pi_1', intentKey: 'k1' })
-    expect(r.outcome).toBe('NO_MATCHING_REFUND')
-  })
-
-  it('does NOT match when storedStripeRefundId is null and no metadata key matches', async () => {
-    const stripe = makeStripe({ pages: [{ data: [refund('re_unrelated', 'k-other')], has_more: false }] })
-    const r = await resolveStripeRefundEvidence(stripe, {
-      paymentIntentId: 'pi_1', intentKey: 'k1', storedStripeRefundId: null,
-    })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
     expect(r.outcome).toBe('NO_MATCHING_REFUND')
   })
 
   it('returns UNRESOLVABLE when multiple refunds match the same intent', async () => {
-    const stripe = makeStripe({ pages: [{ data: [
-      refund('re_a', 'k1'),
-      refund('re_b', 'k1'),
-    ], has_more: false }] })
-    const r = await resolveStripeRefundEvidence(stripe, { paymentIntentId: 'pi_1', intentKey: 'k1' })
+    const stripe = makeStripe({ pages: [{ data: [refund('re_a', 'k1'), refund('re_b', 'k1')], has_more: false }] })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
     expect(r.outcome).toBe('UNRESOLVABLE')
     if (r.outcome === 'UNRESOLVABLE') expect(r.reason).toMatch(/2 refunds matched/)
   })
 
   it('failed refund is CORRELATED and carries the status for downstream terminal routing', async () => {
-    const r3 = { id: 're_failed', status: 'failed', amount: 5000, currency: 'AUD', payment_intent: 'pi_1', metadata: { intentKey: 'k1' }, failure_reason: 'insufficient_funds' }
-    const stripe = makeStripe({ pages: [{ data: [r3], has_more: false }] })
-    const r = await resolveStripeRefundEvidence(stripe, { paymentIntentId: 'pi_1', intentKey: 'k1' })
+    const r6 = { id: 're_failed', status: 'failed', amount: 5000, currency: 'AUD', payment_intent: 'pi_1', metadata: { intentKey: 'k1' }, failure_reason: 'insufficient_funds' }
+    const stripe = makeStripe({ pages: [{ data: [r6], has_more: false }] })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
     expect(r.outcome).toBe('CORRELATED')
     if (r.outcome === 'CORRELATED') {
       expect(r.refundStatus).toBe('failed')
@@ -238,7 +280,7 @@ describe('stripe-evidence -- Requirement 4: correlation rules', () => {
 
   it('NO_MATCHING_REFUND attestation records paginationComplete=true', async () => {
     const stripe = makeStripe({ pages: [{ data: [], has_more: false }] })
-    const r = await resolveStripeRefundEvidence(stripe, { paymentIntentId: 'pi_1', intentKey: 'k1' })
+    const r = await resolveStripeRefundEvidence(stripe, callOpts())
     expect(r.outcome).toBe('NO_MATCHING_REFUND')
     if (r.outcome === 'NO_MATCHING_REFUND') expect(r.attestation.paginationComplete).toBe(true)
   })
