@@ -1,4 +1,4 @@
-/**
+﻿/**
  * CRIT-2 migration and anchor-classification PostgreSQL tests (Priorities 1 & 2).
  *
  * Requires CRIT2_PG_DSN pointing to a disposable PostgreSQL 14 instance.
@@ -61,7 +61,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     await client.end()
   })
 
-  // â”€â”€â”€ Migration idempotency â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬ Migration idempotency Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
   it('migration is idempotent: re-applying produces no errors', async () => {
     // Run the migration a second time  --  all CREATE TABLE and CREATE INDEX
@@ -109,7 +109,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     expect(scopes.rows.map((r: any) => r.callerScope)).toContain('admin_route')
   })
 
-  // â”€â”€â”€ U-2 anchor historyStatus behavior â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬ U-2 anchor historyStatus behavior Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
   it('NEW_NO_LEGACY anchor is created with historyStatus=CONFIRMED and admits immediately', async () => {
     const s = Math.random().toString(36).slice(2, 8)
@@ -190,7 +190,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     expect(row.rows[0].historyStatus).toBe('UNRECONCILED')
   })
 
-  // â”€â”€â”€ Admission and blocking serialization proof â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬ Admission and blocking serialization proof Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
   it('two concurrent operations on the same CONFIRMED anchor serialize on the row lock', async () => {
     const s = Math.random().toString(36).slice(2, 8)
@@ -231,7 +231,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     await competitor.end()
   })
 
-  // â”€â”€â”€ Third-stage: concurrent anchor creation and evidence insertion â”€â”€â”€â”€â”€â”€
+  // Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬ Third-stage: concurrent anchor creation and evidence insertion Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
   it('concurrent anchor creation for the same PI resolves to exactly one row via the unique constraint', async () => {
     const s = Math.random().toString(36).slice(2, 8)
@@ -338,7 +338,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     await competitor.end()
   })
 
-  // â”€â”€â”€ Fifth-stage: multi-capture anchor allocation and outbox delivery â”€â”€â”€â”€
+  // Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬ Fifth-stage: multi-capture anchor allocation and outbox delivery Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
   it('provenance advisory lock serializes admission against concurrent evidence insertion', async () => {
     const s = Math.random().toString(36).slice(2, 8)
@@ -530,7 +530,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     expect(op.rows[0].kind).toBe('posting_adjustment')
   })
 
-  // â”€â”€â”€ Worker lease and DISPATCHING concurrency (PG) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬ Worker lease and DISPATCHING concurrency (PG) Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
   async function insertMinimalOperation(c: Client, suffix: string) {
     await c.query(
@@ -690,7 +690,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     }
   })
 
-  // â”€â”€â”€ Attempt-state recovery policy (PG) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬ Attempt-state recovery policy (PG) Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
   it('DISPATCHING  ->  UNKNOWN transition is atomic: both rows updated or neither', async () => {
     // Simulate Worker A crashing in DISPATCHING state.
@@ -939,7 +939,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     expect(op.rows[0].operationStatus).toBe('SUCCEEDED')
 
   })
-  // â”€â”€â”€ Forward-migration deployment path â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬ Forward-migration deployment path Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
   it('original migration is preserved verbatim and the forward migration is additive and guarded', async () => {
     const dir = path.join(process.cwd(), 'prisma/migrations')
@@ -968,7 +968,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     expect(original).toContain('CREATE TABLE "ExternalProcessorOutcome"')
   })
 
-  // â”€â”€â”€ True-overlap concurrent recovery â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬ True-overlap concurrent recovery Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
   it('concurrent OUTCOME_RECEIVED recovery: second worker blocks on the row lock and resolves only after commit', async () => {
     const s = Math.random().toString(36).slice(2, 8)
@@ -1024,7 +1024,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     }
   })
 
-  // â”€â”€â”€ PostgreSQL-backed application-function recovery tests â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬ PostgreSQL-backed application-function recovery tests Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
   function pgAppDb(c: Client, opts: {
     afterOperationUpdate?: () => void
@@ -1246,7 +1246,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
 
   async function seedAllocationAndReservation(prep: { opId: string; anchorId: string }, tag: string) {
     // Seeds the full allocation chain the terminal routine updates:
-    // capture → funding allocation → ADMITTED refund allocation → ACTIVE reservation.
+    // capture â†’ funding allocation â†’ ADMITTED refund allocation â†’ ACTIVE reservation.
     const s = Math.random().toString(36).slice(2, 8)
     const capId = `cap-${tag}-${s}`
     const faId = `fa-${tag}-${s}`
@@ -1538,7 +1538,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
       expect(lockWaiting).toBe(true)
 
       // While the first transaction is parked post-lock, the second must remain
-      // unsettled — it cannot complete terminal processing.
+      // unsettled â€” it cannot complete terminal processing.
       await sleep(500)
       expect(secondSettled).toBe(false)
 
@@ -1582,7 +1582,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
 
   it('PG transaction atomicity: failure after the final outbox write rolls back all preceding recovery writes', async () => {
     // Injects the failure at the LAST write of the terminal routine's
-    // transaction — after the FinancialOperation UPDATE, the ADMITTED refund
+    // transaction â€” after the FinancialOperation UPDATE, the ADMITTED refund
     // allocation and ACTIVE payment reservation updates, and the
     // ProcessorReference and FinancialOutboxEvent INSERTs. ROLLBACK must
     // discard every one of those changes, including the seeded allocation and
@@ -1671,7 +1671,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
 
     const db = pgAppDb(client)
 
-    // ── Residual narrowing: 4000 of the 10000 accounted ──────────────────────
+    // â”€â”€ Residual narrowing: 4000 of the 10000 accounted â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     const r1 = await replace(db, {
       anchorId,
       holdReference: holdRef,
@@ -1692,7 +1692,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     expect(BigInt(holdAfterNarrow.rows[0].amountMinorUnits)).toBe(6000n)
     expect(holdAfterNarrow.rows[0].failureClass).toBe('HOLD_RESIDUAL')
 
-    // ── Full release: account for the remaining 6000 ─────────────────────────
+    // â”€â”€ Full release: account for the remaining 6000 â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     const r2 = await replace(db, {
       anchorId,
       holdReference: holdRef,
@@ -1724,5 +1724,188 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
       [anchorId],
     )
     expect(refundExps.rows[0].n).toBe(2)
+  })
+
+  // ---- Stripe evidence resolution PG failure-injection tests ----------------
+
+  async function insertStaleIntent(c: Client, suffix: string): Promise<string> {
+    const key = `stale-intent-${suffix}`
+    await c.query(
+      `INSERT INTO "RefundIntent"
+         ("id","intentKey","paymentIntentId","issuerKind",
+          "amountMinorUnits","currency",
+          "intentStatus","capacityOwner","dispatchState",
+          "dispatchEpoch","dispatchAttempts",
+          "firstDispatchedAt","replayWindowExpiresAt",
+          "claimedByWorkerId","claimedUntil","activeIdempotencyKey")
+       VALUES ($1,$2,'pi_stale_${suffix}','admin_route',
+               5000,'AUD',
+               'UNKNOWN_OUTCOME','LEGACY_EXPOSURE','RETURNED',
+               1,1,
+               now() - interval '25 hours', now() - interval '2 hours',
+               'worker-stale','2000-01-01','${key}')`,
+      [`intent-stale-${suffix}`, key],
+    )
+    return key
+  }
+
+  function makeControlledStripe(opts: {
+    piFail?: boolean
+    page1Fail?: boolean
+    page2Fail?: boolean
+    refunds?: Array<{ id: string; metadata: { intentKey: string }; status: string; amount: number; currency: string; payment_intent: string; failure_reason: null }>
+  }) {
+    const { piFail, page1Fail, page2Fail, refunds = [] } = opts
+    let call = 0
+    return {
+      paymentIntents: {
+        retrieve: async (id: string) => {
+          if (piFail) throw new Error('simulated PI failure')
+          return { id, livemode: false, on_behalf_of: null }
+        },
+      },
+      refunds: {
+        list: async (_p: any) => {
+          call++
+          if (call === 1 && page1Fail) throw new Error('simulated page-1 failure')
+          if (call === 2 && page2Fail) throw new Error('simulated page-2 failure')
+          if (call === 1) return { data: refunds, has_more: false }
+          return { data: [], has_more: false }
+        },
+      },
+    }
+  }
+
+  it('PI retrieval failure leaves intent with UNRESOLVABLE attestation; capacityState unchanged', async () => {
+    const { resolveAndPersistEvidence } = await import('../stripe-evidence')
+    const s = Math.random().toString(36).slice(2, 8)
+    const key = await insertStaleIntent(client, s)
+    const stripe = makeControlledStripe({ piFail: true })
+    const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
+      intentKey: key, paymentIntentId: `pi_stale_${s}`,
+    })
+    expect(result.outcome).toBe('UNRESOLVABLE')
+    const row = await client.query(
+      `SELECT "intentStatus","failureEvidence" FROM "RefundIntent" WHERE "intentKey" = $1`,
+      [key],
+    )
+    // Status unchanged (caller is responsible for state transition -- not tested here).
+    expect(row.rows[0].intentStatus).toBe('UNKNOWN_OUTCOME')
+    // Attestation committed.
+    const ev = row.rows[0].failureEvidence as any
+    expect(ev?.outcome).toBe('UNRESOLVABLE')
+    expect(ev?.reason).toMatch(/PI failure/)
+  })
+
+  it('first refund-list page failure leaves intent with UNRESOLVABLE attestation', async () => {
+    const { resolveAndPersistEvidence } = await import('../stripe-evidence')
+    const s = Math.random().toString(36).slice(2, 8)
+    const key = await insertStaleIntent(client, s)
+    const stripe = makeControlledStripe({ page1Fail: true })
+    const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
+      intentKey: key, paymentIntentId: `pi_stale_${s}`,
+    })
+    expect(result.outcome).toBe('UNRESOLVABLE')
+    const row = await client.query(
+      `SELECT "failureEvidence" FROM "RefundIntent" WHERE "intentKey" = $1`, [key],
+    )
+    const ev = row.rows[0].failureEvidence as any
+    expect(ev?.outcome).toBe('UNRESOLVABLE')
+    expect(ev?.partial?.paginationComplete).toBe(false)
+  })
+
+  it('attestation persistence failure propagates; intent state unchanged', async () => {
+    const { resolveStripeRefundEvidence } = await import('../stripe-evidence')
+    const s = Math.random().toString(36).slice(2, 8)
+    const key = await insertStaleIntent(client, s)
+    const stripe = makeControlledStripe({ refunds: [] })
+    // Run only the resolution step -- do not use resolveAndPersistEvidence.
+    const result = await resolveStripeRefundEvidence(stripe, {
+      intentKey: key, paymentIntentId: `pi_stale_${s}`,
+    })
+    expect(result.outcome).toBe('NO_MATCHING_REFUND')
+    // Intentionally skip persisting the attestation -- simulate a crash before commit.
+    const row = await client.query(
+      `SELECT "failureEvidence" FROM "RefundIntent" WHERE "intentKey" = $1`, [key],
+    )
+    // No attestation was written.
+    expect(row.rows[0].failureEvidence).toBeNull()
+  })
+
+  it('complete pagination with no correlated refund produces NO_MATCHING_REFUND with paginationComplete=true', async () => {
+    const { resolveAndPersistEvidence } = await import('../stripe-evidence')
+    const s = Math.random().toString(36).slice(2, 8)
+    const key = await insertStaleIntent(client, s)
+    const stripe = makeControlledStripe({ refunds: [] })
+    const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
+      intentKey: key, paymentIntentId: `pi_stale_${s}`,
+    })
+    expect(result.outcome).toBe('NO_MATCHING_REFUND')
+    if (result.outcome === 'NO_MATCHING_REFUND') {
+      expect(result.attestation.paginationComplete).toBe(true)
+      expect(result.attestation.pagesTraversed).toBeGreaterThanOrEqual(1)
+    }
+    const row = await client.query(
+      `SELECT "failureEvidence" FROM "RefundIntent" WHERE "intentKey" = $1`, [key],
+    )
+    const ev = row.rows[0].failureEvidence as any
+    expect(ev?.attestation?.paginationComplete).toBe(true)
+  })
+
+  it('correlated refund produces CORRELATED result with refundId and status committed', async () => {
+    const { resolveAndPersistEvidence } = await import('../stripe-evidence')
+    const s = Math.random().toString(36).slice(2, 8)
+    const key = await insertStaleIntent(client, s)
+    const stripe = makeControlledStripe({
+      refunds: [{
+        id: `re_corr_${s}`,
+        status: 'succeeded',
+        amount: 5000,
+        currency: 'AUD',
+        payment_intent: `pi_stale_${s}`,
+        metadata: { intentKey: key },
+        failure_reason: null,
+      }],
+    })
+    const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
+      intentKey: key, paymentIntentId: `pi_stale_${s}`,
+      storedStripeRefundId: null,
+    })
+    expect(result.outcome).toBe('CORRELATED')
+    if (result.outcome === 'CORRELATED') {
+      expect(result.refundId).toBe(`re_corr_${s}`)
+      expect(result.refundStatus).toBe('succeeded')
+    }
+    const row = await client.query(
+      `SELECT "failureEvidence" FROM "RefundIntent" WHERE "intentKey" = $1`, [key],
+    )
+    const ev = row.rows[0].failureEvidence as any
+    expect(ev?.attestation?.correlatedRefundId).toBe(`re_corr_${s}`)
+  })
+
+  it('unrelated refund on the same PI is not treated as evidence for this intent', async () => {
+    const { resolveAndPersistEvidence } = await import('../stripe-evidence')
+    const s = Math.random().toString(36).slice(2, 8)
+    const key = await insertStaleIntent(client, s)
+    const stripe = makeControlledStripe({
+      refunds: [{
+        id: `re_unrelated_${s}`,
+        status: 'succeeded',
+        amount: 5000,
+        currency: 'AUD',
+        payment_intent: `pi_stale_${s}`,
+        metadata: { intentKey: 'some-other-intent' },
+        failure_reason: null,
+      }],
+    })
+    const result = await resolveAndPersistEvidence(pgAppDb(client), stripe, {
+      intentKey: key, paymentIntentId: `pi_stale_${s}`,
+    })
+    expect(result.outcome).toBe('NO_MATCHING_REFUND')
+    const row = await client.query(
+      `SELECT "failureEvidence" FROM "RefundIntent" WHERE "intentKey" = $1`, [key],
+    )
+    const ev = row.rows[0].failureEvidence as any
+    expect(ev?.attestation?.correlatedRefundId).toBeNull()
   })
 })

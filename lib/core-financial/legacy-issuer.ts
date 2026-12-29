@@ -20,6 +20,7 @@ import {
   INTENT_EVIDENCE_STATUSES,
 } from './refund-intent'
 import { insertExposureValidated } from './exposures'
+import { resolveAndPersistEvidence } from './stripe-evidence'
 
 export type LegacyIssuanceSpec = {
   intentKey: string
@@ -39,6 +40,7 @@ export type LegacyIssuanceSpec = {
 export type LegacyIssuanceResult =
   | { status: 'CORE_ROUTED'; intentKey: string }
   | { status: 'STALE_RECONCILE_REQUIRED'; intentKey: string }
+  | { status: 'STALE_EVIDENCE_RESOLVED'; intentKey: string; evidenceOutcome: string }
   | { status: 'RECORDED'; intentKey: string; refund: any }
   | { status: 'DISPATCHED'; intentKey: string; refund: any }
   | { status: 'REJECTED_DEFINITIVE'; intentKey: string; refund?: any }
@@ -72,13 +74,56 @@ export async function executeLegacyRefundIssuance(db: any, spec: LegacyIssuanceS
   })
   if (claim.status === 'core_routed') return { status: 'CORE_ROUTED', intentKey: spec.intentKey }
 
-  // Stale-intent replay guard (INV-A9'): never re-dispatch beyond the window.
+  // Stale-intent replay guard (INV-A9'): beyond the replay window, dispatch
+  // is forbidden. Run authoritative Stripe evidence resolution instead.
   const current = await db.refundIntent.findUnique({ where: { intentKey: spec.intentKey } })
   if (
     current?.firstDispatchedAt &&
     current.replayWindowExpiresAt &&
     new Date(current.replayWindowExpiresAt).getTime() <= Date.now()
   ) {
+    // Requirement 3 (persist before transition) is handled inside
+    // resolveAndPersistEvidence: the attestation commits before any state
+    // change. A Stripe or DB error leaves the intent in UNKNOWN_OUTCOME.
+    const stripe = await spec.stripeClient()
+    const evidence = await resolveAndPersistEvidence(db, stripe, {
+      intentKey: spec.intentKey,
+      paymentIntentId: spec.paymentIntentId,
+      storedStripeRefundId: current.stripeRefundId ?? null,
+    })
+
+    if (evidence.outcome === 'CORRELATED') {
+      // Drive the same terminal classification as the original dispatch path.
+      await recordDispatchOutcome(db, {
+        intentKey: spec.intentKey,
+        workerId: claim.workerId,
+        epoch: Number(current.dispatchEpoch ?? 0),
+        classification: classifyDispatchOutcome({ refund: {
+          id: evidence.refundId,
+          status: evidence.refundStatus,
+          amount: evidence.amount,
+          currency: evidence.currency,
+          payment_intent: spec.paymentIntentId,
+          failure_reason: evidence.failureReason,
+          metadata: { intentKey: spec.intentKey, issuerKind: spec.issuerKind },
+        } }),
+      })
+      return { status: 'STALE_EVIDENCE_RESOLVED', intentKey: spec.intentKey, evidenceOutcome: `CORRELATED:${evidence.refundStatus}` }
+    }
+
+    if (evidence.outcome === 'NO_MATCHING_REFUND') {
+      // Complete pagination with no correlated refund -- the intent did not
+      // produce a Stripe refund. Mark ABANDONED and release capacity.
+      await recordDispatchOutcome(db, {
+        intentKey: spec.intentKey,
+        workerId: claim.workerId,
+        epoch: Number(current.dispatchEpoch ?? 0),
+        classification: { kind: 'pre_send', evidence: { reason: 'no_matching_refund_post_window' } },
+      })
+      return { status: 'STALE_EVIDENCE_RESOLVED', intentKey: spec.intentKey, evidenceOutcome: 'NO_MATCHING_REFUND' }
+    }
+
+    // UNRESOLVABLE -- leave UNKNOWN_OUTCOME, capacity remains reduced.
     return { status: 'STALE_RECONCILE_REQUIRED', intentKey: spec.intentKey }
   }
 
