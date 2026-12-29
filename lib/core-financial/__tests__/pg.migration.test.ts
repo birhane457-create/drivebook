@@ -1643,10 +1643,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
   })
 
   it('PG hold narrowing and release: replaceHoldWithRefundExposures persists correct capacityState on the actual hold row', async () => {
-    // Insert a real anchor and hold-exposure row, then run the application
-    // function and assert the final DB state matches the expected outcome.
-    const { resumeTerminalFromEvidence: _ } = await import('../refund-worker')
-    const { replaceHoldWithRefundExposures: replace, insertExposureValidated: insertExp } = await import('../exposures')
+    const { replaceHoldWithRefundExposures: replace } = await import('../exposures')
     const s = Math.random().toString(36).slice(2, 8)
 
     // Seed anchor
@@ -1717,6 +1714,7 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     )
     expect(holdAfterRelease.rows[0].capacityState).toBe('RELEASED')
     expect(holdAfterRelease.rows[0].investigationState).toBe('RESOLVED')
+    expect(holdAfterRelease.rows[0].disposition).toBe('COMPLETED_TO_REFUND_EXPOSURES')
     // Two per-refund exposures were created.
     const refundExps = await client.query(
       `SELECT COUNT(*)::int AS n FROM "AnchorUnresolvedExposure"

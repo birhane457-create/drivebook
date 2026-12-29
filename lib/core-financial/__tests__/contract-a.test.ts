@@ -555,15 +555,16 @@ describe('Contract A  --  exposure collisions and hold residual retention', () =
     })
     expect(r1.held).toBe('residual')
     expect(r1.residualMinorUnits).toBe(6000n)
-    // The routing fix means __holdRow is now returned; the residual UPDATE must
-    // target hold-1 with the remaining amount 6000.
-    const residualUpdate = partial.updates.find((u: any) => typeof u.sql === 'string' && (u.sql.includes('HOLD_RESIDUAL') || (u.sql.includes('amountMinorUnits') && !u.sql.includes('RELEASED'))))
-    const residualHoldCreated = partial.created.exposures.find((e: any) => String(e.params?.[4] ?? '').startsWith('hold:'))
-    expect(residualUpdate ?? residualHoldCreated).toBeTruthy()
-    if (residualUpdate) {
-      expect(String(residualUpdate.params?.[0] ?? '')).toBe('hold-1')
-      expect(String(residualUpdate.params?.[1] ?? '')).toBe('6000')
-    }
+    // The residual UPDATE must target hold-1 with exactly 6000.
+    // residualHoldCreated is not an acceptable substitute: creating a new hold
+    // rather than updating the existing one would leave hold-1 unchanged.
+    const residualUpdate = partial.updates.find(
+      (u: any) => typeof u.sql === 'string' &&
+        (u.sql.includes('HOLD_RESIDUAL') || (u.sql.includes('amountMinorUnits') && !u.sql.includes('RELEASED'))),
+    )
+    expect(residualUpdate).toBeTruthy()
+    expect(String(residualUpdate?.params?.[0] ?? '')).toBe('hold-1')
+    expect(String(residualUpdate?.params?.[1] ?? '')).toBe('6000')
 
     const full = makeDb({ anchor: { id: 'anchor-1', capturedMinorUnits: '10000' } })
     full.db.__holdRow = { id: 'hold-1', amountMinorUnits: '10000' }
@@ -573,14 +574,12 @@ describe('Contract A  --  exposure collisions and hold residual retention', () =
     })
     expect(r2.held).toBe('released')
     expect(r2.residualMinorUnits).toBe(0n)
-    // The routing fix means __holdRow is now returned by the hold-row lookup.
-    // The RELEASED UPDATE must target hold-1 specifically.
-    const releaseUpdate = full.updates.find((u: any) => typeof u.sql === 'string' && u.sql.includes('RELEASED'))
-    const releaseHoldCreated = full.created.exposures.find((e: any) => String(e.params?.[4] ?? '').startsWith('hold:'))
-    expect(releaseUpdate ?? releaseHoldCreated).toBeTruthy()
-    if (releaseUpdate) {
-      expect(String(releaseUpdate.params?.[0] ?? '')).toBe('hold-1')
-    }
+    // The release UPDATE must target hold-1; a newly created hold is not acceptable.
+    const releaseUpdate = full.updates.find(
+      (u: any) => typeof u.sql === 'string' && u.sql.includes('RELEASED'),
+    )
+    expect(releaseUpdate).toBeTruthy()
+    expect(String(releaseUpdate?.params?.[0] ?? '')).toBe('hold-1')
   })
 })
 describe('Contract A  --  duplicate reconciliation evidence', () => {
