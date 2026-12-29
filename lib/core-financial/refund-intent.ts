@@ -53,6 +53,8 @@ export async function applyEvidenceTransition(db: any, input: {
       return { status: 'EVIDENCE_TRANSITION_REJECTED' as const }
     }
     if (input.noMatchingRefund) {
+      // F6: merge outcome into the already-persisted resolver attestation.
+      const existingEvidence: any = intent.failureEvidence ?? {}
       await tx.refundIntent.update({
         where: { intentKey: input.intentKey },
         data: {
@@ -60,7 +62,10 @@ export async function applyEvidenceTransition(db: any, input: {
           dispatchState: 'RETURNED',
           resolvedAt: new Date(),
           failureClass: 'POST_WINDOW_NO_MATCHING_REFUND',
-          failureEvidence: { reason: input.reason ?? 'no_matching_refund_post_window' },
+          failureEvidence: {
+            ...existingEvidence,
+            transitionResult: { outcome: 'ABANDONED', reason: input.reason ?? 'no_matching_refund_post_window' },
+          },
         },
       })
       await releaseLegacyCapacity(tx, input.intentKey, 'POST_WINDOW_NO_MATCHING_REFUND')
@@ -78,8 +83,14 @@ export async function applyEvidenceTransition(db: any, input: {
     const refundAmountOk = typeof refund.amount === 'number' && BigInt(refund.amount) === intentAmount
     const refundCurrencyOk = typeof refund.currency === 'string' && refund.currency.toUpperCase() === intentCurrencyUpper
     const refundPiOk = refundPiId !== null && refundPiId === intent.paymentIntentId
+    // F5: accept either metadata.intentKey match OR storedStripeRefundId match
+    // (the resolver already verified one of these two paths during correlation).
     const refundKeyOk = refund.metadata?.intentKey === input.intentKey
-    if (!refundAmountOk || !refundCurrencyOk || !refundPiOk || !refundKeyOk) {
+    const refundIdOk = typeof refund.id === 'string' && refund.id === intent.stripeRefundId
+    if (!refundAmountOk || !refundCurrencyOk || !refundPiOk || (!refundKeyOk && !refundIdOk)) {
+      // F6: merge mismatch detail into the already-persisted evidence record
+      // rather than replacing it.  The full resolver attestation must survive.
+      const existingEvidence: any = intent.failureEvidence ?? {}
       await tx.refundIntent.update({
         where: { intentKey: input.intentKey },
         data: {
@@ -87,19 +98,23 @@ export async function applyEvidenceTransition(db: any, input: {
           dispatchState: 'RETURNED',
           failureClass: 'STRIPE_REFUND_IDENTITY_MISMATCH',
           failureEvidence: {
-            expected: {
-              paymentIntentId: intent.paymentIntentId,
-              amountMinorUnits: String(intent.amountMinorUnits),
-              currency: intent.currency,
-              intentKey: input.intentKey,
-            },
-            observed: {
-              id: refund.id,
-              status: refund.status,
-              amount: refund.amount,
-              currency: refund.currency,
-              paymentIntentId: refundPiId,
-              metadata: refund.metadata ?? null,
+            ...existingEvidence,
+            transitionResult: {
+              outcome: 'IDENTITY_MISMATCH',
+              expected: {
+                paymentIntentId: intent.paymentIntentId,
+                amountMinorUnits: String(intent.amountMinorUnits),
+                currency: intent.currency,
+                intentKey: input.intentKey,
+              },
+              observed: {
+                id: refund.id,
+                status: refund.status,
+                amount: refund.amount,
+                currency: refund.currency,
+                paymentIntentId: refundPiId,
+                metadata: refund.metadata ?? null,
+              },
             },
           },
         },
@@ -107,6 +122,8 @@ export async function applyEvidenceTransition(db: any, input: {
       return { status: 'EVIDENCE_TRANSITION_REJECTED' as const }
     }
     if (refund.status === 'succeeded') {
+      // F6: merge transition outcome into the already-persisted resolver attestation.
+      const existingEvidence: any = intent.failureEvidence ?? {}
       await tx.refundIntent.update({
         where: { intentKey: input.intentKey },
         data: {
@@ -115,8 +132,8 @@ export async function applyEvidenceTransition(db: any, input: {
           stripeRefundId: refund.id,
           resolvedAt: new Date(),
           failureEvidence: {
-            id: refund.id, status: refund.status, amount: refund.amount, currency: refund.currency,
-            source: 'post_window_evidence_resolution',
+            ...existingEvidence,
+            transitionResult: { outcome: 'RECORDED', refundId: refund.id, status: refund.status, source: 'post_window_evidence_resolution' },
           },
         },
       })
@@ -129,6 +146,7 @@ export async function applyEvidenceTransition(db: any, input: {
       return { status: 'RECORDED' as const }
     }
     if (refund.status === 'failed' || refund.status === 'canceled') {
+      const existingEvidence: any = intent.failureEvidence ?? {}
       await tx.refundIntent.update({
         where: { intentKey: input.intentKey },
         data: {
@@ -138,14 +156,15 @@ export async function applyEvidenceTransition(db: any, input: {
           resolvedAt: new Date(),
           failureClass: `stripe_refund_${refund.status}`,
           failureEvidence: {
-            id: refund.id, status: refund.status, amount: refund.amount, currency: refund.currency,
-            source: 'post_window_evidence_resolution',
+            ...existingEvidence,
+            transitionResult: { outcome: 'REJECTED_DEFINITIVE', refundId: refund.id, status: refund.status, source: 'post_window_evidence_resolution' },
           },
         },
       })
       await releaseLegacyCapacity(tx, input.intentKey, `stripe_refund_${refund.status}`)
       return { status: 'REJECTED_DEFINITIVE' as const }
     }
+    const existingEvidence: any = intent.failureEvidence ?? {}
     await tx.refundIntent.update({
       where: { intentKey: input.intentKey },
       data: {
@@ -153,8 +172,8 @@ export async function applyEvidenceTransition(db: any, input: {
         dispatchState: 'RETURNED',
         stripeRefundId: refund.id,
         failureEvidence: {
-          id: refund.id, status: refund.status, amount: refund.amount, currency: refund.currency,
-          source: 'post_window_evidence_resolution',
+          ...existingEvidence,
+          transitionResult: { outcome: 'DISPATCHED', refundId: refund.id, status: refund.status, source: 'post_window_evidence_resolution' },
         },
       },
     })

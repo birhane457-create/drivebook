@@ -2018,7 +2018,10 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     expect(ev?.attestation?.correlatedRefundId).toBeNull()
   })
 
-  it('refund with matching intentKey but different amount is NOT correlated', async () => {
+  it('refund with matching intentKey but different amount is UNRESOLVABLE (conflicting evidence)', async () => {
+    // A refund matching on intentKey but with the wrong amount is conflicting
+    // evidence -- not proof of no effect.  The resolver must return UNRESOLVABLE
+    // so capacity is never released on ambiguous data.
     const { resolveAndPersistEvidence } = await import('../stripe-evidence')
     const s = Math.random().toString(36).slice(2, 8)
     const key = await insertStaleIntent(client, s)
@@ -2037,7 +2040,8 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
       intentKey: key, paymentIntentId: `pi_stale_${s}`,
       expectedAmountMinorUnits: 5000n, expectedCurrency: 'AUD', callerAccountContext: 'acct_pg_test',
     })
-    expect(result.outcome).toBe('NO_MATCHING_REFUND')
+    expect(result.outcome).toBe('UNRESOLVABLE')
+    if (result.outcome === 'UNRESOLVABLE') expect(result.reason).toMatch(/failed PI\/amount\/currency identity verification/)
   })
 
   it('page with missing has_more produces UNRESOLVABLE, not NO_MATCHING_REFUND', async () => {

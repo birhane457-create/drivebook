@@ -150,30 +150,57 @@ export async function resolveStripeRefundEvidence(
   }
 
   // ── Step 3: Correlate against this specific intent ────────────────────────
-  // Requirement 4: correlation requires all of:
-  //   - metadata.intentKey match OR storedStripeRefundId match
-  //   - the refund's PaymentIntent (string or expanded object) matches
-  //   - amount matches expectedAmountMinorUnits (Stripe amount is in minor units)
-  //   - currency matches expectedCurrency
+  //
+  // Two-pass approach (Requirement 4 + F2/F3/F4 correctness):
+  //
+  // Pass A — candidate selection: a refund is a *candidate* when it matches by
+  //   intentKey metadata OR by storedStripeRefundId.  No PI/amount/currency
+  //   filtering here; all candidates proceed to identity verification.
+  //
+  // Pass B — identity verification: every candidate must have an explicit,
+  //   matching PaymentIntent id (never null), matching amount, and matching
+  //   currency.  A candidate that fails any of these checks is *conflicting
+  //   evidence* — the refund exists on this PI with the right key but the
+  //   values diverge.  Conflicting evidence must yield UNRESOLVABLE, not
+  //   NO_MATCHING_REFUND, so capacity is never released on ambiguous data.
+  //
+  // Only a candidate that passes all identity checks is a *clean match*.
+  // Multiple clean matches → UNRESOLVABLE.
+  // One clean match → CORRELATED.
+  // Any conflicting candidate (key match + identity fail) → UNRESOLVABLE.
+  // No candidates at all after exhaustive pagination → NO_MATCHING_REFUND.
+
   const expectedCurrencyUpper = input.expectedCurrency.toUpperCase()
-  const matches = refunds.filter((r: any) => {
-    // Resolve the PI id from either a string or an expanded object.
+
+  // Pass A: collect candidates by key or stored id.
+  const candidates = refunds.filter((r: any) => {
+    const keyMatch = r.metadata?.intentKey === input.intentKey
+    const idMatch = !!(input.storedStripeRefundId && r.id === input.storedStripeRefundId)
+    return keyMatch || idMatch
+  })
+
+  // Pass B: separate clean matches from conflicting candidates.
+  const cleanMatches: any[] = []
+  const conflicting: any[] = []
+  for (const r of candidates) {
     const rPiId = typeof r.payment_intent === 'string'
       ? r.payment_intent
       : (r.payment_intent?.id ?? null)
 
-    if (rPiId !== null && rPiId !== input.paymentIntentId) return false
+    // F3: missing PI is never acceptable for a terminal conclusion.
+    const piOk = rPiId !== null && rPiId === input.paymentIntentId
+    const amountOk = typeof r.amount === 'number' && BigInt(r.amount) === input.expectedAmountMinorUnits
+    const currencyOk = typeof r.currency === 'string' && r.currency.toUpperCase() === expectedCurrencyUpper
 
-    const keyMatch = r.metadata?.intentKey === input.intentKey
-    const idMatch = !!(input.storedStripeRefundId && r.id === input.storedStripeRefundId)
-    if (!keyMatch && !idMatch) return false
-
-    // Requirement 4: amount and currency must match.
-    if (typeof r.amount !== 'number' || BigInt(r.amount) !== input.expectedAmountMinorUnits) return false
-    if (typeof r.currency !== 'string' || r.currency.toUpperCase() !== expectedCurrencyUpper) return false
-
-    return true
-  })
+    if (piOk && amountOk && currencyOk) {
+      cleanMatches.push(r)
+    } else {
+      // F2/F4: a candidate that matched on key/id but diverges on PI, amount,
+      // or currency is conflicting evidence.  It is not proof that no refund
+      // occurred, nor proof that this refund is correct.
+      conflicting.push({ id: r.id, rPiId, amount: r.amount, currency: r.currency })
+    }
+  }
 
   const attestation: EvidenceAttestation = {
     callerAccountContext: input.callerAccountContext ?? null,
@@ -181,25 +208,35 @@ export async function resolveStripeRefundEvidence(
     paymentIntentId: input.paymentIntentId,
     pagesTraversed,
     totalRefundsSeen: refunds.length,
-    correlatedRefundId: matches[0]?.id ?? null,
-    correlatedRefundStatus: matches[0]?.status ?? null,
-    correlatedAmount: matches[0]?.amount ?? null,
-    correlatedCurrency: matches[0]?.currency ?? null,
-    correlatedFailureReason: matches[0]?.failure_reason ?? null,
+    correlatedRefundId: cleanMatches[0]?.id ?? null,
+    correlatedRefundStatus: cleanMatches[0]?.status ?? null,
+    correlatedAmount: cleanMatches[0]?.amount ?? null,
+    correlatedCurrency: cleanMatches[0]?.currency ?? null,
+    correlatedFailureReason: cleanMatches[0]?.failure_reason ?? null,
     paginationComplete,
     resolvedAt: new Date().toISOString(),
   }
 
-  if (matches.length > 1) {
+  // Any conflicting candidate (key/id match + identity fail) → UNRESOLVABLE.
+  // This covers F2 (wrong amount/currency) and F4 (wrong expanded PI id).
+  if (conflicting.length > 0) {
     return {
       outcome: 'UNRESOLVABLE',
-      reason: `${matches.length} refunds matched intentKey/storedRefundId with the expected amount and currency; cannot determine which is authoritative`,
+      reason: `${conflicting.length} refund(s) matched intentKey/storedRefundId but failed PI/amount/currency identity verification; cannot safely conclude no refund exists`,
       partial: attestation,
     }
   }
 
-  if (matches.length === 1) {
-    const r = matches[0]
+  if (cleanMatches.length > 1) {
+    return {
+      outcome: 'UNRESOLVABLE',
+      reason: `${cleanMatches.length} refunds matched intentKey/storedRefundId with the expected PI, amount and currency; cannot determine which is authoritative`,
+      partial: attestation,
+    }
+  }
+
+  if (cleanMatches.length === 1) {
+    const r = cleanMatches[0]
     return {
       outcome: 'CORRELATED',
       attestation,

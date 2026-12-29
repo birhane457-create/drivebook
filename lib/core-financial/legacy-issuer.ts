@@ -34,6 +34,10 @@ export type LegacyIssuanceSpec = {
   reason?: string
   metadata?: Record<string, unknown>
   transportObservable?: boolean
+  /** The Stripe account context under which this issuer operates.
+   *  Recorded in the resolver attestation so the evidence can be tied
+   *  to the configured operating account after the replay window expires. */
+  callerAccountContext?: string | null
   stripeClient: () => Promise<any>
   evidenceWriter?: (tx: any, ctx: { refund: any }) => Promise<void>
 }
@@ -91,6 +95,11 @@ export async function executeLegacyRefundIssuance(db: any, spec: LegacyIssuanceS
       intentKey: spec.intentKey,
       paymentIntentId: spec.paymentIntentId,
       storedStripeRefundId: current.stripeRefundId ?? null,
+      // F1/F7: pass the intent's persisted amount, currency, and account context
+      // so the resolver can verify candidates and attest the operating context.
+      expectedAmountMinorUnits: spec.amountMinorUnits,
+      expectedCurrency: spec.currency,
+      callerAccountContext: spec.callerAccountContext ?? null,
     })
 
     if (evidence.outcome === 'CORRELATED') {
@@ -99,7 +108,7 @@ export async function executeLegacyRefundIssuance(db: any, spec: LegacyIssuanceS
       // so recordDispatchOutcome validates what Stripe actually returned.
       // Requirement 5: use the dedicated evidence transition, which
       // supports RETURNED/UNKNOWN_OUTCOME and does not require IN_FLIGHT.
-      await applyEvidenceTransition(db, {
+      const transition = await applyEvidenceTransition(db, {
         intentKey: spec.intentKey,
         workerId: claim.workerId,
         epoch: Number(current.dispatchEpoch ?? 0),
@@ -108,18 +117,26 @@ export async function executeLegacyRefundIssuance(db: any, spec: LegacyIssuanceS
         expectedAmountMinorUnits: spec.amountMinorUnits,
         expectedCurrency: spec.currency,
       })
+      // F8: only report resolution when the transition actually succeeded.
+      if (transition.status === 'EVIDENCE_TRANSITION_REJECTED') {
+        return { status: 'STALE_RECONCILE_REQUIRED', intentKey: spec.intentKey }
+      }
       return { status: 'STALE_EVIDENCE_RESOLVED', intentKey: spec.intentKey, evidenceOutcome: `CORRELATED:${evidence.refundStatus}` }
     }
 
     if (evidence.outcome === 'NO_MATCHING_REFUND') {
       // Complete pagination with no correlated refund -- mark ABANDONED.
-      await applyEvidenceTransition(db, {
+      const transition = await applyEvidenceTransition(db, {
         intentKey: spec.intentKey,
         workerId: claim.workerId,
         epoch: Number(current.dispatchEpoch ?? 0),
         noMatchingRefund: true,
         reason: 'no_matching_refund_post_window',
       })
+      // F8: only report resolution when the transition actually succeeded.
+      if (transition.status === 'EVIDENCE_TRANSITION_REJECTED') {
+        return { status: 'STALE_RECONCILE_REQUIRED', intentKey: spec.intentKey }
+      }
       return { status: 'STALE_EVIDENCE_RESOLVED', intentKey: spec.intentKey, evidenceOutcome: 'NO_MATCHING_REFUND' }
     }
 

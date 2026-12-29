@@ -226,25 +226,34 @@ describe('stripe-evidence -- Requirement 4: correlation rules', () => {
     expect(r.outcome).toBe('CORRELATED')
   })
 
-  it('does NOT match when amount differs from the intent expectation', async () => {
-    // Refund amount is 7000; expected is 5000.
+  it('returns UNRESOLVABLE (conflicting evidence) when amount differs from the intent expectation', async () => {
+    // A refund matching on intentKey but with the wrong amount is conflicting
+    // evidence -- not proof of no effect.  Capacity must be retained.
     const stripe = makeStripe({ pages: [{ data: [refund('re_amt', 'k1', 'succeeded', 7000)], has_more: false }] })
     const r = await resolveStripeRefundEvidence(stripe, callOpts())
-    expect(r.outcome).toBe('NO_MATCHING_REFUND')
+    expect(r.outcome).toBe('UNRESOLVABLE')
+    if (r.outcome === 'UNRESOLVABLE') expect(r.reason).toMatch(/failed PI\/amount\/currency identity verification/)
   })
 
-  it('does NOT match when currency differs from the intent expectation', async () => {
+  it('returns UNRESOLVABLE (conflicting evidence) when currency differs from the intent expectation', async () => {
+    // A refund matching on intentKey but with the wrong currency is conflicting
+    // evidence -- not proof of no effect.  Capacity must be retained.
     const r3 = { id: 're_cur', status: 'succeeded', amount: 5000, currency: 'USD', payment_intent: 'pi_1', metadata: { intentKey: 'k1' }, failure_reason: null }
     const stripe = makeStripe({ pages: [{ data: [r3], has_more: false }] })
     const r = await resolveStripeRefundEvidence(stripe, callOpts())
-    expect(r.outcome).toBe('NO_MATCHING_REFUND')
+    expect(r.outcome).toBe('UNRESOLVABLE')
+    if (r.outcome === 'UNRESOLVABLE') expect(r.reason).toMatch(/failed PI\/amount\/currency identity verification/)
   })
 
-  it('does NOT match when the refund PI is an expanded object with a different id', async () => {
+  it('returns UNRESOLVABLE (conflicting evidence) when the refund PI is an expanded object with a different id', async () => {
+    // A refund matching on intentKey but with a different expanded PI id is
+    // conflicting evidence.  Filtering it out silently and returning
+    // NO_MATCHING_REFUND would be unsafe; UNRESOLVABLE retains capacity.
     const r4 = { id: 're_exp', status: 'succeeded', amount: 5000, currency: 'AUD', payment_intent: { id: 'pi_other' }, metadata: { intentKey: 'k1' }, failure_reason: null }
     const stripe = makeStripe({ pages: [{ data: [r4], has_more: false }] })
     const r = await resolveStripeRefundEvidence(stripe, callOpts())
-    expect(r.outcome).toBe('NO_MATCHING_REFUND')
+    expect(r.outcome).toBe('UNRESOLVABLE')
+    if (r.outcome === 'UNRESOLVABLE') expect(r.reason).toMatch(/failed PI\/amount\/currency identity verification/)
   })
 
   it('correlates when the refund PI is an expanded object with the correct id', async () => {
@@ -283,5 +292,72 @@ describe('stripe-evidence -- Requirement 4: correlation rules', () => {
     const r = await resolveStripeRefundEvidence(stripe, callOpts())
     expect(r.outcome).toBe('NO_MATCHING_REFUND')
     if (r.outcome === 'NO_MATCHING_REFUND') expect(r.attestation.paginationComplete).toBe(true)
+  })
+})
+
+// ── F3: missing PaymentIntent id must not support a terminal conclusion ───────
+
+describe('stripe-evidence -- F3: null/missing PaymentIntent id is not acceptable', () => {
+  it('returns UNRESOLVABLE when a candidate refund has no payment_intent field', async () => {
+    // A refund with matching key+amount+currency but payment_intent=undefined
+    // must not become CORRELATED.  Missing PI means we cannot confirm the refund
+    // belongs to this PI; it is conflicting evidence.
+    const r = { id: 're_nopi', status: 'succeeded', amount: 5000, currency: 'AUD', payment_intent: undefined, metadata: { intentKey: 'k1' }, failure_reason: null }
+    const stripe = makeStripe({ pages: [{ data: [r], has_more: false }] })
+    const result = await resolveStripeRefundEvidence(stripe, callOpts())
+    expect(result.outcome).toBe('UNRESOLVABLE')
+    if (result.outcome === 'UNRESOLVABLE') expect(result.reason).toMatch(/failed PI\/amount\/currency identity verification/)
+  })
+
+  it('returns UNRESOLVABLE when a candidate refund has payment_intent=null', async () => {
+    const r = { id: 're_nullpi', status: 'succeeded', amount: 5000, currency: 'AUD', payment_intent: null, metadata: { intentKey: 'k1' }, failure_reason: null }
+    const stripe = makeStripe({ pages: [{ data: [r], has_more: false }] })
+    const result = await resolveStripeRefundEvidence(stripe, callOpts())
+    expect(result.outcome).toBe('UNRESOLVABLE')
+  })
+
+  it('NO_MATCHING_REFUND only when the refund has a totally unrelated key and correct PI', async () => {
+    // Control case: a refund with a *different* key and correct PI resolves as
+    // NO_MATCHING_REFUND because it is never a candidate.
+    const r = { id: 're_other', status: 'succeeded', amount: 5000, currency: 'AUD', payment_intent: 'pi_1', metadata: { intentKey: 'k-other' }, failure_reason: null }
+    const stripe = makeStripe({ pages: [{ data: [r], has_more: false }] })
+    const result = await resolveStripeRefundEvidence(stripe, callOpts())
+    expect(result.outcome).toBe('NO_MATCHING_REFUND')
+  })
+})
+
+// ── F5: storedStripeRefundId match must survive applyEvidenceTransition ───────
+
+describe('stripe-evidence -- F5: stored-id correlation without metadata intentKey', () => {
+  it('CORRELATED via storedStripeRefundId when metadata is absent', async () => {
+    // Verifies the resolver resolves CORRELATED when metadata has no intentKey
+    // but the stored refund id matches.  applyEvidenceTransition must also
+    // accept this (tested separately in contract-a tests).
+    const r = { id: 're_stored_nk', status: 'succeeded', amount: 5000, currency: 'AUD', payment_intent: 'pi_1', metadata: {}, failure_reason: null }
+    const stripe = makeStripe({ pages: [{ data: [r], has_more: false }] })
+    const result = await resolveStripeRefundEvidence(stripe, callOpts('k1', 'pi_1', 5000n, 'AUD', 're_stored_nk'))
+    expect(result.outcome).toBe('CORRELATED')
+    if (result.outcome === 'CORRELATED') expect(result.refundId).toBe('re_stored_nk')
+  })
+})
+
+// ── F6: attestation preserved after transition ────────────────────────────────
+
+describe('stripe-evidence -- F6: resolver attestation survives transition', () => {
+  it('resolveAndPersistEvidence stores the full attestation including paginationComplete', async () => {
+    const stripe = makeStripe({ pages: [
+      { data: [refund('re_ev', 'k1')], has_more: false },
+    ] })
+    const { db, updates } = makeDb()
+    const r = await resolveAndPersistEvidence(db, stripe, callOpts())
+    expect(r.outcome).toBe('CORRELATED')
+    expect(updates).toHaveLength(1)
+    const stored = JSON.parse(updates[0].params[1])
+    // The full resolver result must be stored -- not just a summary.
+    expect(stored.outcome).toBe('CORRELATED')
+    expect(stored.attestation).toBeTruthy()
+    expect(stored.attestation.paginationComplete).toBe(true)
+    expect(stored.attestation.pagesTraversed).toBe(1)
+    expect(stored.attestation.correlatedRefundId).toBe('re_ev')
   })
 })

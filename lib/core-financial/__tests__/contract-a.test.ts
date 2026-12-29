@@ -737,3 +737,207 @@ function makeDbWithOperationSpy(fx: Fixture) {
 }
 void makeDbWithOperationSpy
 void insertHoldExposure
+
+// ── F5: applyEvidenceTransition accepts stored-id match without metadata key ──
+
+describe('Contract A -- F5: applyEvidenceTransition stored-id correlation', () => {
+  it('accepts a refund matched by storedStripeRefundId when metadata has no intentKey', async () => {
+    // Simulates the case where the resolver correlated via storedStripeRefundId.
+    // The refund has no metadata.intentKey.  applyEvidenceTransition must still
+    // accept it (refundIdOk path) and transition to RECORDED.
+    const intent = {
+      ...BASE_INTENT(),
+      dispatchState: 'RETURNED' as const,
+      stripeRefundId: 're_stored',   // previously stored refund id
+      firstDispatchedAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+      replayWindowExpiresAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+      failureEvidence: { type: 'stripe_evidence_resolution', outcome: 'CORRELATED', attestation: { paginationComplete: true } },
+    }
+    const { db, store } = makeDb({ intent })
+    const refundNoKey = {
+      id: 're_stored',
+      status: 'succeeded',
+      amount: 5000,
+      currency: 'AUD',
+      payment_intent: 'pi_1',
+      metadata: {},  // no intentKey
+    }
+    const { applyEvidenceTransition: aet } = await import('../refund-intent')
+    const result = await aet(db, {
+      intentKey: 'k1',
+      workerId: 'w-1',
+      epoch: 0,
+      originalRefundObject: refundNoKey,
+      paymentIntentId: 'pi_1',
+      expectedAmountMinorUnits: 5000n,
+      expectedCurrency: 'AUD',
+    })
+    expect(result.status).toBe('RECORDED')
+    expect(store.intent.intentStatus).toBe('RECORDED')
+    expect(store.intent.stripeRefundId).toBe('re_stored')
+  })
+
+  it('rejects a refund with neither matching metadata key nor matching stored id', async () => {
+    const intent = {
+      ...BASE_INTENT(),
+      dispatchState: 'RETURNED' as const,
+      stripeRefundId: 're_other',
+      failureEvidence: { type: 'stripe_evidence_resolution', outcome: 'CORRELATED' },
+    }
+    const { db } = makeDb({ intent })
+    const refundBothMiss = {
+      id: 're_unrelated',
+      status: 'succeeded',
+      amount: 5000,
+      currency: 'AUD',
+      payment_intent: 'pi_1',
+      metadata: { intentKey: 'k-different' },
+    }
+    const { applyEvidenceTransition: aet } = await import('../refund-intent')
+    const result = await aet(db, {
+      intentKey: 'k1',
+      workerId: 'w-1',
+      epoch: 0,
+      originalRefundObject: refundBothMiss,
+      paymentIntentId: 'pi_1',
+      expectedAmountMinorUnits: 5000n,
+      expectedCurrency: 'AUD',
+    })
+    expect(result.status).toBe('EVIDENCE_TRANSITION_REJECTED')
+  })
+})
+
+// ── F6: attestation preserved through transition ──────────────────────────────
+
+describe('Contract A -- F6: resolver attestation preserved after applyEvidenceTransition', () => {
+  it('merges transition outcome into the previously persisted resolver attestation', async () => {
+    // The intent already has a full resolver attestation in failureEvidence
+    // (as written by resolveAndPersistEvidence).  applyEvidenceTransition must
+    // ADD transitionResult to that object, not replace it.
+    const priorAttestation = {
+      type: 'stripe_evidence_resolution',
+      outcome: 'CORRELATED',
+      attestation: {
+        callerAccountContext: 'acct_test',
+        livemode: false,
+        paginationComplete: true,
+        pagesTraversed: 2,
+        totalRefundsSeen: 3,
+      },
+    }
+    const intent = {
+      ...BASE_INTENT(),
+      dispatchState: 'RETURNED' as const,
+      failureEvidence: priorAttestation,
+    }
+    const { db, store } = makeDb({ intent })
+    const { applyEvidenceTransition: aet } = await import('../refund-intent')
+    const result = await aet(db, {
+      intentKey: 'k1',
+      workerId: 'w-1',
+      epoch: 0,
+      originalRefundObject: {
+        id: 're_ok',
+        status: 'succeeded',
+        amount: 5000,
+        currency: 'AUD',
+        payment_intent: 'pi_1',
+        metadata: { intentKey: 'k1' },
+      },
+      paymentIntentId: 'pi_1',
+      expectedAmountMinorUnits: 5000n,
+      expectedCurrency: 'AUD',
+    })
+    expect(result.status).toBe('RECORDED')
+    const stored: any = store.intent.failureEvidence
+    // The resolver attestation fields must still be present.
+    expect(stored.type).toBe('stripe_evidence_resolution')
+    expect(stored.attestation?.paginationComplete).toBe(true)
+    expect(stored.attestation?.pagesTraversed).toBe(2)
+    // The transition result must have been merged in.
+    expect(stored.transitionResult?.outcome).toBe('RECORDED')
+    expect(stored.transitionResult?.refundId).toBe('re_ok')
+  })
+})
+
+// ── F8: STALE_EVIDENCE_RESOLVED only when transition succeeds ─────────────────
+
+describe('Contract A -- F8: STALE_EVIDENCE_RESOLVED requires successful transition', () => {
+  it('applyEvidenceTransition returns EVIDENCE_TRANSITION_REJECTED when intent is already terminal', async () => {
+    // Verifies that the transition function itself returns the right status for
+    // the case that the issuer checks against.  An already-terminal intent
+    // (ABANDONED) returns EVIDENCE_TRANSITION_REJECTED, which must prevent
+    // STALE_EVIDENCE_RESOLVED from being reported.
+    const intent = {
+      ...BASE_INTENT(),
+      intentStatus: 'ABANDONED',           // already terminal
+      dispatchState: 'RETURNED' as const,
+    }
+    const { db } = makeDb({ intent })
+    const { applyEvidenceTransition: aet } = await import('../refund-intent')
+    const result = await aet(db, {
+      intentKey: 'k1',
+      workerId: 'w-1',
+      epoch: 0,
+      originalRefundObject: {
+        id: 're_ok', status: 'succeeded', amount: 5000, currency: 'AUD',
+        payment_intent: 'pi_1', metadata: { intentKey: 'k1' },
+      },
+      paymentIntentId: 'pi_1',
+      expectedAmountMinorUnits: 5000n,
+      expectedCurrency: 'AUD',
+    })
+    expect(result.status).toBe('EVIDENCE_TRANSITION_REJECTED')
+  })
+
+  it('applyEvidenceTransition returns EVIDENCE_TRANSITION_REJECTED when dispatchState is IDLE (not post-window)', async () => {
+    // An intent that has not yet entered the post-window state must not be
+    // transitioned through the evidence path.
+    const intent = {
+      ...BASE_INTENT(),
+      dispatchState: 'IDLE' as const,
+    }
+    const { db } = makeDb({ intent })
+    const { applyEvidenceTransition: aet } = await import('../refund-intent')
+    const result = await aet(db, {
+      intentKey: 'k1',
+      workerId: 'w-1',
+      epoch: 0,
+      noMatchingRefund: true,
+      reason: 'test',
+    })
+    expect(result.status).toBe('EVIDENCE_TRANSITION_REJECTED')
+  })
+
+  it('issuer returns STALE_EVIDENCE_RESOLVED with successful CORRELATED transition', async () => {
+    // Positive case: confirms the issuer does report STALE_EVIDENCE_RESOLVED
+    // when the full recovery path succeeds end-to-end.
+    const staleIntent = {
+      ...BASE_INTENT(),
+      dispatchState: 'RETURNED' as const,
+      claimedByWorkerId: null,
+      claimedUntil: new Date(Date.now() - 1),
+      firstDispatchedAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+      replayWindowExpiresAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+    }
+    const { db } = makeDb({ intent: staleIntent })
+    const stripeClient = async () => ({
+      paymentIntents: { retrieve: async (id: string) => ({ id, livemode: false }) },
+      refunds: { list: async () => ({
+        data: [{
+          id: 're_ok', status: 'succeeded', amount: 5000, currency: 'AUD',
+          payment_intent: 'pi_1', metadata: { intentKey: 'k1' }, failure_reason: null,
+        }],
+        has_more: false,
+      }) },
+    })
+    const res = await executeLegacyRefundIssuance(db, {
+      intentKey: 'k1', paymentIntentId: 'pi_1', amountMinorUnits: 5000n, currency: 'AUD',
+      issuerKind: 'admin_route', stripeClient,
+    })
+    expect(res.status).toBe('STALE_EVIDENCE_RESOLVED')
+    if (res.status === 'STALE_EVIDENCE_RESOLVED') {
+      expect(res.evidenceOutcome).toMatch(/^CORRELATED:/)
+    }
+  })
+})
