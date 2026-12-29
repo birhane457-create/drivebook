@@ -1631,6 +1631,8 @@ async function handleBookingPaymentSuccess(
             reason: 'Booking expired before payment confirmed — automatic refund',
           },
           stripeClient: async () => stripe,
+          expectedAccountId: process.env.STRIPE_EXPECTED_ACCOUNT_ID ?? null,
+          stripeSecretKey: process.env.STRIPE_SECRET_KEY ?? null,
           evidenceWriter: async (tx: any, ctx: { refund: any }) => {
             const transitioned = await tx.booking.updateMany({
               where: { id: expiredBookingId, status: 'EXPIRED' },

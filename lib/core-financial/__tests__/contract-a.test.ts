@@ -944,3 +944,172 @@ describe('Contract A -- F8: STALE_EVIDENCE_RESOLVED requires successful transiti
     }
   })
 })
+
+// ── F7 caller wiring: production callers supply expectedAccountId + stripeSecretKey ──
+
+describe('Contract A -- F7 caller wiring: environment values supplied by both production callers', () => {
+  it('admin refund route passes STRIPE_EXPECTED_ACCOUNT_ID and STRIPE_SECRET_KEY to the spec', async () => {
+    // This test reads the actual production source and asserts that both
+    // expected fields are present in the executeLegacyRefundIssuance call.
+    // It is a static assertion: if the caller is edited to remove either
+    // field, this test fails regardless of whether the env var is set.
+    //
+    // We import the route module's source text as a string rather than
+    // importing the module itself, because the route has Next.js-specific
+    // dependencies that cannot be loaded in the vitest environment.
+    const { readFileSync } = await import('fs')
+    const { resolve } = await import('path')
+    const routeSrc = readFileSync(
+      resolve(__dirname, '../../../app/api/admin/transactions/[transactionId]/refund/route.ts'),
+      'utf8',
+    )
+    // Both env-var references must appear in the same executeLegacyRefundIssuance call.
+    // We locate the call by finding its opening and read a bounded window.
+    const callStart = routeSrc.indexOf('executeLegacyRefundIssuance(prisma,')
+    expect(callStart).toBeGreaterThan(-1)
+    // Read 2 000 characters from that point — enough to cover the full call.
+    const callWindow = routeSrc.slice(callStart, callStart + 2000)
+    expect(callWindow).toContain('expectedAccountId: process.env.STRIPE_EXPECTED_ACCOUNT_ID')
+    expect(callWindow).toContain('stripeSecretKey: process.env.STRIPE_SECRET_KEY')
+  })
+
+  it('webhook expired-booking caller passes STRIPE_EXPECTED_ACCOUNT_ID and STRIPE_SECRET_KEY to the spec', async () => {
+    const { readFileSync } = await import('fs')
+    const { resolve } = await import('path')
+    const routeSrc = readFileSync(
+      resolve(__dirname, '../../../app/api/stripe/webhook/route.ts'),
+      'utf8',
+    )
+    // The webhook has exactly one executeLegacyRefundIssuance call site.
+    const callStart = routeSrc.indexOf('executeLegacyRefundIssuance(prisma,')
+    expect(callStart).toBeGreaterThan(-1)
+    const callWindow = routeSrc.slice(callStart, callStart + 2000)
+    expect(callWindow).toContain('expectedAccountId: process.env.STRIPE_EXPECTED_ACCOUNT_ID')
+    expect(callWindow).toContain('stripeSecretKey: process.env.STRIPE_SECRET_KEY')
+  })
+
+  it('no other non-test TypeScript file calls executeLegacyRefundIssuance', async () => {
+    // Guard against new callers being added without supplying the account context.
+    const { readdirSync, readFileSync, statSync } = await import('fs')
+    const { resolve, join } = await import('path')
+    const root = resolve(__dirname, '../../..')
+
+    function walk(dir: string): string[] {
+      const entries = readdirSync(dir)
+      const files: string[] = []
+      for (const e of entries) {
+        if (e === 'node_modules' || e === '.next' || e === '.git') continue
+        const full = join(dir, e)
+        const stat = statSync(full)
+        if (stat.isDirectory()) files.push(...walk(full))
+        else if (full.endsWith('.ts') && !full.includes('__tests__') && !full.includes('.test.')) files.push(full)
+      }
+      return files
+    }
+
+    const callers = walk(root).filter(f =>
+      readFileSync(f, 'utf8').includes('executeLegacyRefundIssuance'),
+    )
+    // Expected callers: the two production routes + the definition itself.
+    const expectedSuffixes = [
+      'app/api/admin/transactions/[transactionId]/refund/route.ts',
+      'app/api/stripe/webhook/route.ts',
+      'lib/core-financial/legacy-issuer.ts',
+    ]
+    const normalise = (p: string) => p.replace(/\\/g, '/')
+    for (const caller of callers) {
+      const norm = normalise(caller)
+      const isExpected = expectedSuffixes.some(s => norm.endsWith(s))
+      expect(isExpected, `Unexpected caller found: ${caller}\nIf this is a new legitimate caller it must pass expectedAccountId and stripeSecretKey and be added to the expected list in this test.`).toBe(true)
+    }
+    expect(callers.length).toBe(expectedSuffixes.length)
+  })
+})
+
+// ── F7 regression: missing configuration retains unresolved capacity ──────────
+
+describe('Contract A -- F7 regression: missing account configuration is fail-closed', () => {
+  // Helper: stale intent that has passed the replay window, with an expired
+  // lease so Phase 1 reclaim succeeds.
+  function staleIntentFixture() {
+    return {
+      ...BASE_INTENT(),
+      dispatchState: 'RETURNED' as const,
+      claimedByWorkerId: null,
+      claimedUntil: new Date(Date.now() - 1),
+      firstDispatchedAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+      replayWindowExpiresAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+    }
+  }
+
+  // A stripeClient that would succeed if called — used to prove it is NOT called.
+  function successfulStripe() {
+    return async () => ({
+      accounts: { retrieveCurrent: async () => ({ id: 'acct_test' }) },
+      paymentIntents: { retrieve: async (id: string) => ({ id, livemode: false }) },
+      refunds: { list: async () => ({ data: [], has_more: false }) },
+    })
+  }
+
+  it('returns STALE_RECONCILE_REQUIRED and does not call stripeClient when expectedAccountId is absent', async () => {
+    // Requirement 5: missing expectedAccountId must retain the unresolved
+    // outcome.  The Stripe client must not be called at all.
+    let stripeClientCalled = false
+    const { db, store } = makeDb({ intent: staleIntentFixture() })
+    const res = await executeLegacyRefundIssuance(db, {
+      intentKey: 'k1', paymentIntentId: 'pi_1', amountMinorUnits: 5000n, currency: 'AUD',
+      issuerKind: 'admin_route',
+      stripeClient: async () => { stripeClientCalled = true; return (await successfulStripe()()) },
+      // expectedAccountId deliberately omitted
+      stripeSecretKey: 'sk_test_placeholder',
+    })
+    expect(res.status).toBe('STALE_RECONCILE_REQUIRED')
+    expect(stripeClientCalled).toBe(false)
+    // The intent must not have been transitioned to any terminal state.
+    expect(['RESERVED', 'DISPATCHED', 'UNKNOWN_OUTCOME']).toContain(store.intent.intentStatus)
+  })
+
+  it('returns STALE_RECONCILE_REQUIRED and does not call stripeClient when stripeSecretKey is absent', async () => {
+    let stripeClientCalled = false
+    const { db, store } = makeDb({ intent: staleIntentFixture() })
+    const res = await executeLegacyRefundIssuance(db, {
+      intentKey: 'k1', paymentIntentId: 'pi_1', amountMinorUnits: 5000n, currency: 'AUD',
+      issuerKind: 'admin_route',
+      stripeClient: async () => { stripeClientCalled = true; return (await successfulStripe()()) },
+      expectedAccountId: 'acct_test',
+      // stripeSecretKey deliberately omitted
+    })
+    expect(res.status).toBe('STALE_RECONCILE_REQUIRED')
+    expect(stripeClientCalled).toBe(false)
+    expect(['RESERVED', 'DISPATCHED', 'UNKNOWN_OUTCOME']).toContain(store.intent.intentStatus)
+  })
+
+  it('returns STALE_RECONCILE_REQUIRED and does not call stripeClient when both fields are absent', async () => {
+    let stripeClientCalled = false
+    const { db, store } = makeDb({ intent: staleIntentFixture() })
+    const res = await executeLegacyRefundIssuance(db, {
+      intentKey: 'k1', paymentIntentId: 'pi_1', amountMinorUnits: 5000n, currency: 'AUD',
+      issuerKind: 'admin_route',
+      stripeClient: async () => { stripeClientCalled = true; return (await successfulStripe()()) },
+      // Both omitted — simulates caller before this fix or misconfigured environment
+    })
+    expect(res.status).toBe('STALE_RECONCILE_REQUIRED')
+    expect(stripeClientCalled).toBe(false)
+    expect(['RESERVED', 'DISPATCHED', 'UNKNOWN_OUTCOME']).toContain(store.intent.intentStatus)
+  })
+
+  it('capacity is not released when configuration is missing', async () => {
+    // The intent status and capacityOwner must remain unchanged, confirming
+    // that no capacity release (releaseLegacyCapacity) was triggered.
+    const { db, store } = makeDb({ intent: staleIntentFixture() })
+    await executeLegacyRefundIssuance(db, {
+      intentKey: 'k1', paymentIntentId: 'pi_1', amountMinorUnits: 5000n, currency: 'AUD',
+      issuerKind: 'admin_route',
+      stripeClient: async () => ({ accounts: { retrieveCurrent: async () => ({ id: 'x' }) } }),
+      // Both omitted
+    })
+    // capacityOwner must remain LEGACY_EXPOSURE; RELEASED would indicate
+    // releaseLegacyCapacity was called.
+    expect(store.intent.capacityOwner).toBe('LEGACY_EXPOSURE')
+  })
+})

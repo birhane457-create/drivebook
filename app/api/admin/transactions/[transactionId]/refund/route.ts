@@ -393,6 +393,8 @@ export async function POST(
       reason: 'Admin refund',
       metadata: { transactionId, adminId: session!.user!.id, reason: reason || 'Admin refund' },
       stripeClient: async () => stripe,
+      expectedAccountId: process.env.STRIPE_EXPECTED_ACCOUNT_ID ?? null,
+      stripeSecretKey: process.env.STRIPE_SECRET_KEY ?? null,
       evidenceWriter: async (tx: any, ctx: { refund: any }) => {
         refundTransaction = await (tx as any).transaction.create({
           data: {
