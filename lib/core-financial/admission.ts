@@ -187,6 +187,18 @@ export async function admitFinancialOperation(db: any, input: AdmissionInput): P
 
     if (input.anchor) {
       const a = input.anchor
+
+      // Lock-order fix (U-2): acquire the PI advisory lock before any anchor
+      // read, create, or FOR UPDATE.  Phase 1 acquires the same lock before
+      // its AnchorUnresolvedExposure insert, which triggers an FK share lock
+      // on FinancialAnchor.  Acquiring the advisory lock first in both paths
+      // removes the specific lock-order inversion that constructs a deadlock
+      // cycle between admission and Phase 1 for the same PaymentIntent.
+      //
+      // This does not establish global deadlock freedom for all admission paths.
+      const { acquirePaymentIntentProvenanceLock } = await import('./provenance-lock')
+      await acquirePaymentIntentProvenanceLock(tx, a.paymentReferenceId)
+
       let anchor = await tx.financialAnchor.findUnique({
         where: {
           processorScopeKey_paymentReferenceType_paymentReferenceId: {
@@ -258,20 +270,12 @@ export async function admitFinancialOperation(db: any, input: AdmissionInput): P
       anchorId = anchor.id
       await tx.$queryRawUnsafe('SELECT "id" FROM "FinancialAnchor" WHERE "id" = $1 FOR UPDATE', anchor.id)
 
-      // Fifth-stage concurrency closure: serialize this admission against any
-      // concurrent legacy-evidence insertion for the same PaymentIntent by
-      // acquiring the PI-scoped provenance advisory lock before the evidence
-      // recheck. Both orderings are now safe: the insert either commits before
-      // the lock is acquired (recheck sees it) or blocks until admission
-      // completes (next admission's recheck sees it).
-      const { acquirePaymentIntentProvenanceLock } = await import('./provenance-lock')
-      await acquirePaymentIntentProvenanceLock(tx, a.paymentReferenceId)
-
       // U-2 race closure: legacy refund evidence inserted between classification
       // and this locked transaction must downgrade a NEW_NO_LEGACY-classified
       // anchor to UNRECONCILED and block admission pending G5. The evidence
-      // recheck runs inside the transaction, after the row lock, so a committed
-      // competing insert is visible here and cannot be missed.
+      // recheck runs inside the transaction, after the advisory lock and anchor
+      // row lock, so a committed competing insert is visible here and cannot
+      // be missed.
       //
       // bookingId source: verticalAllocationRefs carries { bookingId } set by
       // the driving issuer adapter (driving-issues.ts). fundingAllocations[0]

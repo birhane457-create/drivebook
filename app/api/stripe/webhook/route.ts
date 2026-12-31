@@ -64,6 +64,14 @@ const SERIALIZABLE_TX = {
   timeout: 10000,
 };
 
+// READ COMMITTED for handleChargeRefunded: each statement gets a fresh snapshot.
+// Combined with the PI advisory lock, this ensures the deduplication ledger query
+// sees committed REFUND_SYNCED rows from any prior lock holder.
+const READ_COMMITTED_TX = {
+  isolationLevel: 'ReadCommitted' as const,
+  maxWait: 5000,
+  timeout: 10000,
+};
 /**
  * UNIFIED Stripe Webhook Handler
  * 
@@ -3372,6 +3380,21 @@ async function handleChargeRefunded(
 
   await withSerializableRetry(async () => {
     await prisma.$transaction(async (tx) => {
+        // U-2: PI advisory lock — first statement in the transaction, before the
+        // deduplication read and the REFUND_SYNCED write.  This serializes the
+        // evidence commit against admission's hasLegacyRefundEvidenceForPaymentIntent
+        // recheck for the same PaymentIntent.
+        //
+        // READ COMMITTED isolation means each statement gets a fresh snapshot.
+        // When this handler waits for the lock and then proceeds, the subsequent
+        // deduplication findMany sees all rows committed by the prior lock holder.
+        //
+        // The lock is acquired through tx (transaction-scoped, pg_advisory_xact_lock)
+        // so it is released atomically when the transaction commits or rolls back.
+        const { acquirePaymentIntentProvenanceLock } =
+          await import('@/lib/core-financial/provenance-lock')
+        await acquirePaymentIntentProvenanceLock(tx, piId)
+
         // Record webhook event inside transaction
         await recordWebhookEvent(tx, idempotencyKey, 'charge.refunded', chargeId, {
           bookingId,
@@ -3412,9 +3435,9 @@ async function handleChargeRefunded(
           providerId: booking.providerId ?? undefined,
           description: `Out-of-band refund from Stripe Dashboard â€” $${refundedAmount.toFixed(2)} on charge ${chargeId}`,
           metadata: { stripeChargeId: chargeId, piId, refundedAmount, refundDelta, isFullRefund },
-        });
+        }, tx);
     
-        await incrementLedger({ totalRefunded: refundDelta });
+        await incrementLedger({ totalRefunded: refundDelta }, tx);
     
         // Update booking status if it was CONFIRMED
         if (isFullRefund && (booking.status === 'CONFIRMED' || booking.status === 'PENDING_PAYMENT')) {
@@ -3448,7 +3471,7 @@ async function handleChargeRefunded(
             error: auditErr instanceof Error ? auditErr.message : String(auditErr),
           });
         }
-      }, SERIALIZABLE_TX);
+      }, READ_COMMITTED_TX);
   }, { operationName: 'webhook-checkout-connect-account' });
 
   // Alert outside transaction (non-critical)
