@@ -2882,16 +2882,15 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     // Poll pg_locks until both backend PIDs are confirmed waiting for the
     // advisory lock, or until a 5-second deadline expires.
     //
-    // hashtextextended returns a 64-bit integer split as:
-    //   classid = high 32 bits  (>>> 32 in BigInt)
-    //   objid   = low 32 bits   (& 0xFFFFFFFF)
-    // Both connections must appear as granted=false (waiting) before we release.
+    // hashtextextended returns a signed 64-bit integer.  Both classid (high
+    // 32 bits) and objid (low 32 bits) must be masked to unsigned 32-bit
+    // values to match PostgreSQL's OID representation in pg_locks.
     const lockHashRow = await client.query(
       `SELECT hashtextextended($1, 4242)::text AS h`,
       [lockKey],
     )
     const lockHash = BigInt(lockHashRow.rows[0].h)
-    const classid = Number(lockHash >> 32n)
+    const classid = Number((lockHash >> 32n) & 0xFFFFFFFFn)
     const objid   = Number(lockHash & 0xFFFFFFFFn)
 
     const deadline = Date.now() + 5000
@@ -2908,9 +2907,12 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
       if (Number(waiters.rows[0].n) >= 2) break
     }
 
-    // Verify both PIDs are genuinely waiting before releasing the barrier.
-    // If not, the test still runs but notes that the lock wait was not confirmed —
-    // this handles edge cases where one call completes before the other starts.
+    // Both PIDs must be confirmed waiting before the barrier releases.
+    // conn5 holds the lock so neither conn6 nor conn7 can have acquired it;
+    // if both production functions have reached the advisory-lock call, both
+    // must be in the wait queue.  A count of 2 is the only acceptable result.
+    // If the deadline expired with fewer than 2, fail before releasing — the
+    // finally block will clean up all connections.
     const finalWaiters = await client.query(
       `SELECT COUNT(*)::int AS n FROM pg_locks
        WHERE locktype = 'advisory'
@@ -2919,19 +2921,18 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
          AND pid = ANY($3)`,
       [classid, objid, [pid6, pid7]],
     )
-    // Record how many were confirmed waiting (assertion below checks >= 1;
-    // both waiting is the ideal case but one may have been faster to acquire).
     const confirmedWaiting = Number(finalWaiters.rows[0].n)
+
+    // Assert before releasing: if this fails, the barrier was released before
+    // both production transactions reached the lock, meaning the test did not
+    // observe the intended concurrent interleaving.
+    expect(confirmedWaiting).toBe(2)
 
     // Release the barrier — both waiting transactions now compete for the lock.
     await conn5.query('COMMIT')
 
     // Wait for both to settle.
     await Promise.allSettled([p1Promise, admPromise])
-
-    // At least one connection was confirmed waiting before release, proving
-    // genuine concurrent lock contention was established.
-    expect(confirmedWaiting).toBeGreaterThanOrEqual(1)
 
     } finally {
       // Always clean up connections even if an assertion fails mid-test.
