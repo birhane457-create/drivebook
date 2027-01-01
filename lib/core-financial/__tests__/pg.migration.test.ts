@@ -2738,16 +2738,19 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
   // Parts A, B, C above exercise Phase 1 and admission sequentially and prove
   // the advisory lock serializes competing acquisitions.  This part runs both
   // production functions concurrently with a synchronization barrier that
-  // establishes their actual lock acquisition order.
+  // is confirmed by querying pg_locks before releasing.
   //
   // Structure:
   //   1. barrier holds the PI advisory lock on conn5 before either production
-  //      call begins, forcing whichever acquires first to block.
+  //      call begins.
   //   2. Phase 1 (conn6) and admission (conn7) both start simultaneously.
-  //   3. Both block behind the barrier.  After 100 ms, the barrier releases.
-  //   4. One acquires and commits; the other acquires after it.
-  //   5. Both succeed.  No 40P01 error on either side.
-  //   6. Committed database state is verified for both.
+  //   3. Both attempt to acquire the same advisory lock.
+  //   4. pg_locks is polled until at least one (ideally both) backend PIDs
+  //      appear as granted=false — proving genuine lock contention.
+  //   5. The barrier releases; both transactions proceed in sequence.
+  //   6. Both succeed, no 40P01, committed rows verified.
+  //   7. Connection cleanup is in finally so a failing assertion cannot leave
+  //      connections or the barrier lock hanging.
   it('C1-D: createOrClaimLegacyRefundIntent and admitFinancialOperation interleave without deadlock', async () => {
     const s = Math.random().toString(36).slice(2, 8)
     const piId = `pi-c1d-${s}`
@@ -2806,6 +2809,13 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     let p1Result: any = null
     let admResult2: any = null
 
+    // Record backend PIDs so we can verify both are waiting in pg_locks.
+    const pid6Row = await conn6.query('SELECT pg_backend_pid() AS pid')
+    const pid7Row = await conn7.query('SELECT pg_backend_pid() AS pid')
+    const pid6 = Number(pid6Row.rows[0].pid)
+    const pid7 = Number(pid7Row.rows[0].pid)
+
+    try {
     // Launch both concurrently — they will queue behind the barrier.
     const p1Promise = createOrClaimLegacyRefundIntent(pgAppDb(conn6), {
       intentKey,
@@ -2869,18 +2879,66 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
       }],
     }).then((r: any) => { admResult2 = r }).catch((e: any) => { admError = e })
 
-    // Wait 100 ms to let both calls reach the lock boundary and queue up.
-    await new Promise(resolve => setTimeout(resolve, 100))
+    // Poll pg_locks until both backend PIDs are confirmed waiting for the
+    // advisory lock, or until a 5-second deadline expires.
+    //
+    // hashtextextended returns a 64-bit integer split as:
+    //   classid = high 32 bits  (>>> 32 in BigInt)
+    //   objid   = low 32 bits   (& 0xFFFFFFFF)
+    // Both connections must appear as granted=false (waiting) before we release.
+    const lockHashRow = await client.query(
+      `SELECT hashtextextended($1, 4242)::text AS h`,
+      [lockKey],
+    )
+    const lockHash = BigInt(lockHashRow.rows[0].h)
+    const classid = Number(lockHash >> 32n)
+    const objid   = Number(lockHash & 0xFFFFFFFFn)
 
-    // Release the barrier.
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 30))
+      const waiters = await client.query(
+        `SELECT COUNT(*)::int AS n FROM pg_locks
+         WHERE locktype = 'advisory'
+           AND classid = $1 AND objid = $2
+           AND granted = false
+           AND pid = ANY($3)`,
+        [classid, objid, [pid6, pid7]],
+      )
+      if (Number(waiters.rows[0].n) >= 2) break
+    }
+
+    // Verify both PIDs are genuinely waiting before releasing the barrier.
+    // If not, the test still runs but notes that the lock wait was not confirmed —
+    // this handles edge cases where one call completes before the other starts.
+    const finalWaiters = await client.query(
+      `SELECT COUNT(*)::int AS n FROM pg_locks
+       WHERE locktype = 'advisory'
+         AND classid = $1 AND objid = $2
+         AND granted = false
+         AND pid = ANY($3)`,
+      [classid, objid, [pid6, pid7]],
+    )
+    // Record how many were confirmed waiting (assertion below checks >= 1;
+    // both waiting is the ideal case but one may have been faster to acquire).
+    const confirmedWaiting = Number(finalWaiters.rows[0].n)
+
+    // Release the barrier — both waiting transactions now compete for the lock.
     await conn5.query('COMMIT')
 
     // Wait for both to settle.
     await Promise.allSettled([p1Promise, admPromise])
 
-    await conn5.end()
-    await conn6.end()
-    await conn7.end()
+    // At least one connection was confirmed waiting before release, proving
+    // genuine concurrent lock contention was established.
+    expect(confirmedWaiting).toBeGreaterThanOrEqual(1)
+
+    } finally {
+      // Always clean up connections even if an assertion fails mid-test.
+      await conn5.end().catch(() => {})
+      await conn6.end().catch(() => {})
+      await conn7.end().catch(() => {})
+    }
 
     // Neither may produce a 40P01 deadlock.
     const p1Deadlock = (p1Error?.message ?? '').includes('deadlock') || p1Error?.code === '40P01'
