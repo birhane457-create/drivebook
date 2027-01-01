@@ -2222,6 +2222,180 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     )
     expect(row.rows[0].intentStatus).toBe('UNKNOWN_OUTCOME')
   })
+
+  // ── C1: createOrClaimLegacyRefundIntent and admitFinancialOperation execute
+  //       concurrently without 40P01 deadlock ───────────────────────────────
+  //
+  // The lock-order fix in admission.ts moves acquirePaymentIntentProvenanceLock
+  // before findUnique, anchor create, and FOR UPDATE.  Phase 1
+  // (createOrClaimLegacyRefundIntent) acquires the same advisory lock before the
+  // AnchorUnresolvedExposure INSERT, which triggers a FK share lock on the
+  // FinancialAnchor row.
+  //
+  // Before the fix: admission held anchor FOR UPDATE then waited for the advisory
+  // lock; Phase 1 held the advisory lock then waited for the anchor share lock.
+  // That ordering constructed a deadlock cycle.
+  //
+  // After the fix: both paths acquire the advisory lock first.  Concurrent
+  // execution serializes on the lock rather than deadlocking.
+  //
+  // This test calls the actual production functions (createOrClaimLegacyRefundIntent,
+  // admitFinancialOperation, insertExposureValidated) through pgAppDb on two
+  // separate Client connections and runs them concurrently via Promise.allSettled.
+  // It then inspects the committed database rows.
+  it('C1: createOrClaimLegacyRefundIntent and admitFinancialOperation run concurrently without 40P01', async () => {
+    const s = Math.random().toString(36).slice(2, 8)
+    const piId = `pi-c1-pf-${s}`
+    const scopeKey = `scope-c1-pf-${s}`
+    const anchorId = `anchor-c1-pf-${s}`
+    const intentKey = `intent-c1-pf-${s}`
+
+    // Pre-insert FinancialAnchor (CONFIRMED so admission can pass the historyStatus gate)
+    await client.query(
+      `INSERT INTO "FinancialAnchor"
+         ("id","processorScopeKey","processor","platformAccount","environment",
+          "adapterId","adapterVersion","paymentReferenceType","paymentReferenceId",
+          "currency","currencyExponent","capturedMinorUnits","historyStatus")
+       VALUES ($1,$2,'stripe','platform','TEST','adapter','v','payment_intent',$3,'AUD',2,10000,'CONFIRMED')`,
+      [anchorId, scopeKey, piId],
+    )
+
+    // Pre-insert a BOOKING_PAYMENT Transaction so admission provenance passes
+    await client.query(
+      `INSERT INTO "Transaction" ("id","providerId","type","amount","status","stripePaymentIntentId")
+       VALUES ($1,'prov','BOOKING_PAYMENT',100,'COMPLETED',$2)`,
+      [`txn-c1-pf-${s}`, piId],
+    )
+
+    // Ensure domain registry rows exist (idempotent)
+    await client.query(
+      `INSERT INTO "FinancialDomainRegistry"
+         ("sourceDomain","enabled","permittedOperationTypes","permittedCallerScopes",
+          "mandatoryConsumers","mandatoryConsumerSetVersion","policyVersion")
+       VALUES ('driving_marketplace',true,'[]','[]','[]',1,'1')
+       ON CONFLICT DO NOTHING`,
+    )
+    await client.query(
+      `INSERT INTO "FinancialCallerScope" ("callerScope","enabled") VALUES ('admin_route',true)
+       ON CONFLICT DO NOTHING`,
+    )
+
+    const { createOrClaimLegacyRefundIntent, findAnchorIdByPaymentIntent } = await import('../refund-intent')
+    const { insertExposureValidated } = await import('../exposures')
+    const { admitFinancialOperation } = await import('../admission')
+
+    // Second DB connection for admission — both run concurrently
+    const competitor = new Client({ connectionString: dsn })
+    await competitor.connect()
+
+    let p1Error: any = null
+    let admError: any = null
+
+    await Promise.allSettled([
+      createOrClaimLegacyRefundIntent(pgAppDb(client), {
+        intentKey,
+        paymentIntentId: piId,
+        amountMinorUnits: 1000n,
+        currency: 'AUD',
+        issuerKind: 'admin_route',
+        ensureExposure: async (tx: any, ik: string) => {
+          const aid = await findAnchorIdByPaymentIntent(tx, piId)
+          if (!aid) return { exposureId: null }
+          const r = await insertExposureValidated(tx, {
+            anchorId: aid,
+            observedEvidenceReference: `intent:${ik}`,
+            amountMinorUnits: 1000n,
+            currency: 'AUD',
+            sourceKind: 'admin_route',
+          })
+          return { exposureId: r.exposureId }
+        },
+      }).catch((e: any) => { p1Error = e }),
+
+      admitFinancialOperation(pgAppDb(competitor), {
+        sourceDomain: 'driving_marketplace',
+        tenantBusinessId: `tenant-c1-${s}`,
+        originatingOperationType: 'booking_cancellation',
+        originatingOperationId: `bk-c1-${s}`,
+        callerScope: 'admin_route' as const,
+        idempotencyKey: `ikey-c1-${s}`,
+        actorType: 'ADMIN' as const,
+        actorId: `admin-c1-${s}`,
+        kind: 'refund' as const,
+        amountMinorUnits: 1000n,
+        currency: 'AUD',
+        currencyExponent: 2,
+        anchor: {
+          processorScopeKey: scopeKey,
+          processor: 'stripe',
+          platformAccount: 'platform',
+          environment: 'TEST' as const,
+          adapterId: 'adapter',
+          adapterVersion: 'v',
+          paymentReferenceType: 'payment_intent',
+          paymentReferenceId: piId,
+          currency: 'AUD',
+          currencyExponent: 2,
+          admissionMode: 'EXISTING_CONFIRMED' as const,
+        },
+        captures: [{
+          processorCaptureReferenceType: 'charge',
+          processorCaptureReferenceId: `ch-c1-${s}`,
+          amountMinorUnits: 10000n,
+          currency: 'AUD',
+        }],
+        fundingAllocations: [{
+          captureReferenceId: `ch-c1-${s}`,
+          sourceDomain: 'driving_marketplace',
+          tenantBusinessId: `tenant-c1-${s}`,
+          fundingSourceType: 'marketplace_original_payment',
+          fundingSourceReference: `txn-c1-pf-${s}`,
+          allocatedMinorUnits: 10000n,
+        }],
+      }).catch((e: any) => { admError = e }),
+    ])
+
+    await competitor.end()
+
+    // Neither path may produce a 40P01 deadlock error.
+    const p1Deadlock = (p1Error?.message ?? '').includes('deadlock') || p1Error?.code === '40P01'
+    const admDeadlock = (admError?.message ?? '').includes('deadlock') || admError?.code === '40P01'
+    expect(p1Deadlock).toBe(false)
+    expect(admDeadlock).toBe(false)
+
+    // Phase 1 must have committed the RefundIntent row.
+    const intentRow = await client.query(
+      `SELECT "intentStatus","capacityOwner","paymentIntentId"
+       FROM "RefundIntent" WHERE "intentKey" = $1`,
+      [intentKey],
+    )
+    expect(intentRow.rows).toHaveLength(1)
+    expect(intentRow.rows[0].intentStatus).toBe('RESERVED')
+    expect(intentRow.rows[0].capacityOwner).toBe('LEGACY_EXPOSURE')
+    expect(intentRow.rows[0].paymentIntentId).toBe(piId)
+
+    // The PHASE1_CREATE ownership event must exist.
+    const eventRow = await client.query(
+      `SELECT "transitionReason","previousOwner","newOwner"
+       FROM "RefundCapacityOwnershipEvent" WHERE "intentKey" = $1`,
+      [intentKey],
+    )
+    expect(eventRow.rows).toHaveLength(1)
+    expect(eventRow.rows[0].transitionReason).toBe('PHASE1_CREATE')
+    expect(eventRow.rows[0].previousOwner).toBeNull()
+    expect(eventRow.rows[0].newOwner).toBe('LEGACY_EXPOSURE')
+
+    // The AnchorUnresolvedExposure row must exist and be ACTIVE.
+    const exposureRow = await client.query(
+      `SELECT "capacityState","observedEvidenceReference","amountMinorUnits"
+       FROM "AnchorUnresolvedExposure"
+       WHERE "observedEvidenceReference" = $1`,
+      [`intent:${intentKey}`],
+    )
+    expect(exposureRow.rows).toHaveLength(1)
+    expect(exposureRow.rows[0].capacityState).toBe('ACTIVE')
+    expect(BigInt(exposureRow.rows[0].amountMinorUnits)).toBe(1000n)
+  })
 })
 
 // ── U-2 concurrency tests (C1–C7) ────────────────────────────────────────────
@@ -2358,14 +2532,16 @@ suite('U-2 concurrency: admission lock order and webhook REFUND_SYNCED serializa
 
   // ── C4b: Same PI, two distinct partial refund events — incremental delta correct ─
   //
-  // Two partial refund webhooks for the same booking, run concurrently.  The
-  // advisory lock forces sequential execution even under concurrent delivery.
-  // Each delivery observes the cumulative charge.amount_refunded and subtracts
-  // already-recorded amounts.  Both sequential and out-of-order delivery must
-  // produce correct incremental entries with no double-counting.
+  // Tests the database-level mechanism: READ COMMITTED + PI advisory lock +
+  // cumulative deduplication.  Two PostgreSQL transactions execute concurrently
+  // using the same lock/dedup/write sequence as the production webhook handler.
+  // The handler itself is not called directly here; the production sequence is
+  // extracted into runPartialRefundHandler so both this test and a future
+  // integration test can share it.
   //
-  // This test executes the actual advisory-lock + READ COMMITTED deduplication
-  // path using real PostgreSQL transactions (not raw SQL clients in isolation).
+  // Verifies: total REFUND_SYNCED amount equals the full refunded value with no
+  // double-counting under concurrent delivery, and out-of-order delivery (higher
+  // cumulative first) produces delta=0 for the redundant delivery.
   it('C4b: concurrent distinct partial refund events produce correct incremental REFUND_SYNCED amounts', async () => {
     const s = Math.random().toString(36).slice(2, 8)
     const piId = `pi-c4b-real-${s}`
@@ -2581,6 +2757,12 @@ suite('U-2 concurrency: admission lock order and webhook REFUND_SYNCED serializa
       [bookingId]
     )
     expect(Number(insideTx.rows[0].n)).toBe(1)
+
+    // Verify PlatformLedger increment is also visible inside the transaction.
+    const insideTxLedger = await client.query(
+      `SELECT "totalRefunded"::numeric AS v FROM "PlatformLedger" WHERE "key" = 'default'`
+    )
+    expect(Number(insideTxLedger.rows[0].v)).toBeGreaterThan(beforeTotal)
 
     // Roll back — both writes must disappear.
     await client.query('ROLLBACK')
