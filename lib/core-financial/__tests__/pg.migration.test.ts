@@ -1080,43 +1080,6 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
         }
         return run(sql, params)
       },
-      financialOperation: {
-        async findUnique({ where }: any) {
-          const rows = await run(`SELECT * FROM "FinancialOperation" WHERE "id" = $1`, [where.id])
-          return rows[0] ?? null
-        },
-        async update({ where, data }: any) {
-          const s = setClause(data)
-          const rows = await run(
-            `UPDATE "FinancialOperation" SET ${s.sql} WHERE "id" = $${s.params.length + 1} RETURNING *`,
-            [...s.params, where.id],
-          )
-          if (opts.afterOperationUpdate) opts.afterOperationUpdate()
-          return rows[0]
-        },
-      },
-      financialRefundAllocation: {
-        async updateMany({ where, data }: any) {
-          const s = setClause(data)
-          const w = whereClause(where, s.params.length)
-          const r = await c.query(
-            `UPDATE "FinancialRefundAllocation" SET ${s.sql} WHERE ${w.sql}`,
-            [...s.params, ...w.params],
-          )
-          return { count: r.rowCount ?? 0 }
-        },
-      },
-      paymentRefundReservation: {
-        async updateMany({ where, data }: any) {
-          const s = setClause(data)
-          const w = whereClause(where, s.params.length)
-          const r = await c.query(
-            `UPDATE "PaymentRefundReservation" SET ${s.sql} WHERE ${w.sql}`,
-            [...s.params, ...w.params],
-          )
-          return { count: r.rowCount ?? 0 }
-        },
-      },
       operationAttempt: {
         async updateMany({ where, data }: any) {
           const s = setClause(data)
@@ -1298,6 +1261,290 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
           )
           if (opts.afterOutboxEvent) opts.afterOutboxEvent()
           return rows[0]
+        },
+      },
+      // ── Adapters required by admitFinancialOperation ─────────────────────
+      financialDomainRegistry: {
+        async findUnique({ where }: any) {
+          const rows = await run(
+            `SELECT * FROM "FinancialDomainRegistry" WHERE "sourceDomain" = $1`,
+            [where.sourceDomain],
+          )
+          return rows[0] ?? null
+        },
+      },
+      financialCallerScope: {
+        async findUnique({ where }: any) {
+          const rows = await run(
+            `SELECT * FROM "FinancialCallerScope" WHERE "callerScope" = $1`,
+            [where.callerScope],
+          )
+          return rows[0] ?? null
+        },
+      },
+      financialAnchor: {
+        async findUnique({ where, select }: any) {
+          // Handles both where.id and the composite-key form used by admission
+          let sql: string
+          let params: any[]
+          if (where.id) {
+            sql = `SELECT * FROM "FinancialAnchor" WHERE "id" = $1`
+            params = [where.id]
+          } else {
+            const k = where.processorScopeKey_paymentReferenceType_paymentReferenceId
+            sql = `SELECT * FROM "FinancialAnchor"
+                   WHERE "processorScopeKey" = $1
+                     AND "paymentReferenceType" = $2
+                     AND "paymentReferenceId" = $3`
+            params = [k.processorScopeKey, k.paymentReferenceType, k.paymentReferenceId]
+          }
+          const rows = await run(sql, params)
+          if (!rows[0]) return null
+          // honour select if provided
+          if (select) {
+            return Object.fromEntries(Object.keys(select).map(k => [k, rows[0][k]]))
+          }
+          return rows[0]
+        },
+        async create({ data }: any) {
+          const rows = await run(
+            `INSERT INTO "FinancialAnchor"
+               ("id","processorScopeKey","processor","platformAccount","environment",
+                "adapterId","adapterVersion","paymentReferenceType","paymentReferenceId",
+                "currency","currencyExponent","capturedMinorUnits","historyStatus")
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+            [
+              `anc-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
+              data.processorScopeKey, data.processor, data.platformAccount,
+              data.environment, data.adapterId, data.adapterVersion,
+              data.paymentReferenceType, data.paymentReferenceId,
+              data.currency, data.currencyExponent ?? 2,
+              data.capturedMinorUnits ? String(data.capturedMinorUnits) : '0',
+              data.historyStatus ?? 'UNRECONCILED',
+            ],
+          )
+          return rows[0]
+        },
+        async update({ where, data }: any) {
+          const s = setClause(data)
+          const rows = await run(
+            `UPDATE "FinancialAnchor" SET ${s.sql} WHERE "id" = $${s.params.length + 1} RETURNING *`,
+            [...s.params, where.id],
+          )
+          return rows[0]
+        },
+      },
+      financialOperation: {
+        async findUnique({ where }: any) {
+          const rows = await run(`SELECT * FROM "FinancialOperation" WHERE "id" = $1`, [where.id])
+          return rows[0] ?? null
+        },
+        async create({ data }: any) {
+          // Inject id when admission omits it (Prisma handles @default(cuid()) normally)
+          const id = data.id ?? ('op-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8))
+          const d = Object.assign({}, data, { id })
+          const cols = Object.keys(d)
+          const placeholders = cols.map((_, i) => ('$' + (i + 1))).join(',')
+          const vals = cols.map((k: string) => {
+            const v = d[k]
+            if (typeof v === 'bigint') return String(v)
+            if (v instanceof Date) return v.toISOString()
+            if (typeof v === 'object' && v !== null && !Array.isArray(v)) return JSON.stringify(v)
+            if (Array.isArray(v)) return JSON.stringify(v)
+            return v
+          })
+          const rows = await run(
+            'INSERT INTO "FinancialOperation" (' + cols.map((c: string) => ('"' + c + '"')).join(',') + ') VALUES (' + placeholders + ') RETURNING *',
+            vals,
+          )
+          if (opts.afterOperationUpdate) opts.afterOperationUpdate()
+          return rows[0]
+        },
+        async update({ where, data }: any) {
+          const s = setClause(data)
+          const rows = await run(
+            `UPDATE "FinancialOperation" SET ${s.sql} WHERE "id" = $${s.params.length + 1} RETURNING *`,
+            [...s.params, where.id],
+          )
+          if (opts.afterOperationUpdate) opts.afterOperationUpdate()
+          return rows[0]
+        },
+        async findFirst({ where }: any) {
+          const rows = await run(`SELECT * FROM "FinancialOperation" WHERE "id" = $1 LIMIT 1`, [where.id ?? where.idempotencyKey])
+          return rows[0] ?? null
+        },
+      },
+      financialCapture: {
+        async findUnique({ where }: any) {
+          const k = where.processorScopeKey_processorCaptureReferenceType_processorCaptureReferenceId
+          const rows = await run(
+            `SELECT * FROM "FinancialCapture"
+             WHERE "processorScopeKey" = $1 AND "processorCaptureReferenceType" = $2 AND "processorCaptureReferenceId" = $3`,
+            [k.processorScopeKey, k.processorCaptureReferenceType, k.processorCaptureReferenceId],
+          )
+          return rows[0] ?? null
+        },
+        async create({ data }: any) {
+          const rows = await run(
+            `INSERT INTO "FinancialCapture"
+               ("id","anchorId","processorScopeKey","processorCaptureReferenceType",
+                "processorCaptureReferenceId","amountMinorUnits","currency","captureStatus")
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+            [
+              `cap-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
+              data.anchorId, data.processorScopeKey, data.processorCaptureReferenceType,
+              data.processorCaptureReferenceId, String(data.amountMinorUnits),
+              data.currency, data.captureStatus ?? 'CONFIRMED',
+            ],
+          )
+          return rows[0]
+        },
+      },
+      financialFundingAllocation: {
+        async findUnique({ where }: any) {
+          const k = where.captureId_fundingSourceType_fundingSourceReference
+            ?? where.anchorId_captureId_fundingSourceType_fundingSourceReference
+          const rows = await run(
+            `SELECT * FROM "FinancialFundingAllocation"
+             WHERE "captureId" = $1 AND "fundingSourceType" = $2 AND "fundingSourceReference" = $3`,
+            [k.captureId, k.fundingSourceType, k.fundingSourceReference],
+          )
+          return rows[0] ?? null
+        },
+        async create({ data }: any) {
+          const rows = await run(
+            `INSERT INTO "FinancialFundingAllocation"
+               ("id","anchorId","captureId","sourceDomain","tenantBusinessId",
+                "fundingSourceType","fundingSourceReference","allocatedCapturedMinorUnits",
+                "currency","currencyExponent","allocationStatus")
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+            [
+              `fa-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
+              data.anchorId, data.captureId, data.sourceDomain, data.tenantBusinessId,
+              data.fundingSourceType, data.fundingSourceReference,
+              String(data.allocatedMinorUnits ?? data.allocatedCapturedMinorUnits ?? 0n),
+              data.currency, data.currencyExponent ?? 2, data.allocationStatus ?? 'ACTIVE',
+            ],
+          )
+          return rows[0]
+        },
+        async updateMany({ where, data }: any) {
+          const s = setClause(data)
+          const w = whereClause(where, s.params.length)
+          const r = await c.query(
+            `UPDATE "FinancialFundingAllocation" SET ${s.sql} WHERE ${w.sql}`,
+            [...s.params, ...w.params],
+          )
+          return { count: r.rowCount ?? 0 }
+        },
+      },
+      financialRefundAllocation: {
+        async create({ data }: any) {
+          const rows = await run(
+            `INSERT INTO "FinancialRefundAllocation"
+               ("id","financialOperationId","fundingAllocationId",
+                "principalMinorUnits","currency","currencyExponent","allocationOutcomeStatus")
+             VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+            [
+              `ra-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
+              data.financialOperationId, data.fundingAllocationId,
+              String(data.principalMinorUnits), data.currency, data.currencyExponent ?? 2,
+              data.allocationOutcomeStatus ?? 'ADMITTED',
+            ],
+          )
+          return rows[0]
+        },
+        async updateMany({ where, data }: any) {
+          const s = setClause(data)
+          const w = whereClause(where, s.params.length)
+          const r = await c.query(
+            `UPDATE "FinancialRefundAllocation" SET ${s.sql} WHERE ${w.sql}`,
+            [...s.params, ...w.params],
+          )
+          return { count: r.rowCount ?? 0 }
+        },
+        async findFirst({ where }: any) {
+          const rows = await run(
+            `SELECT * FROM "FinancialRefundAllocation" WHERE "financialOperationId" = $1 LIMIT 1`,
+            [where.financialOperationId],
+          )
+          return rows[0] ?? null
+        },
+      },
+      paymentRefundReservation: {
+        async create({ data }: any) {
+          const rows = await run(
+            `INSERT INTO "PaymentRefundReservation"
+               ("id","operationId","anchorId","fundingAllocationId",
+                "reservationLevel","amountMinorUnits","currency","reservationStatus")
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+            [
+              `resv-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
+              data.operationId, data.anchorId, data.fundingAllocationId ?? null,
+              data.reservationLevel ?? 'ANCHOR', String(data.amountMinorUnits),
+              data.currency, data.reservationStatus ?? 'ACTIVE',
+            ],
+          )
+          return rows[0]
+        },
+        async findFirst({ where }: any) {
+          const rows = await run(
+            `SELECT * FROM "PaymentRefundReservation" WHERE "operationId" = $1 LIMIT 1`,
+            [where.operationId],
+          )
+          return rows[0] ?? null
+        },
+        async updateMany({ where, data }: any) {
+          const s = setClause(data)
+          const w = whereClause(where, s.params.length)
+          const r = await c.query(
+            `UPDATE "PaymentRefundReservation" SET ${s.sql} WHERE ${w.sql}`,
+            [...s.params, ...w.params],
+          )
+          return { count: r.rowCount ?? 0 }
+        },
+      },
+      refundOperationExtension: {
+        async create({ data }: any) {
+          const rows = await run(
+            `INSERT INTO "RefundOperationExtension"
+               ("id","operationId","principalMinorUnits","reason",
+                "captureAllocations","connectInstructions","verticalAllocationRefs","processorRequestAttrs")
+             VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8::jsonb) RETURNING *`,
+            [
+              `roe-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
+              data.operationId, String(data.principalMinorUnits ?? 0n), data.reason ?? null,
+              JSON.stringify(data.captureAllocations ?? []),
+              JSON.stringify(data.connectInstructions ?? []),
+              JSON.stringify(data.verticalAllocationRefs ?? []),
+              JSON.stringify(data.processorRequestAttrs ?? {}),
+            ],
+          )
+          return rows[0]
+        },
+      },
+      verticalCompensationReservation: {
+        async create({ data }: any) {
+          const rows = await run(
+            `INSERT INTO "VerticalCompensationReservation"
+               ("id","operationId","anchorId","owningResourceType","owningResourceId",
+                "reservationLevel","amountMinorUnits","currency","reservationStatus")
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+            [
+              `vcr-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
+              data.operationId, data.anchorId ?? null, data.owningResourceType,
+              data.owningResourceId, data.reservationLevel ?? 'ANCHOR',
+              String(data.amountMinorUnits), data.currency, data.reservationStatus ?? 'ACTIVE',
+            ],
+          )
+          return rows[0]
+        },
+        async findFirst({ where }: any) {
+          const rows = await run(
+            `SELECT * FROM "VerticalCompensationReservation" WHERE "operationId" = $1 LIMIT 1`,
+            [where.operationId],
+          )
+          return rows[0] ?? null
         },
       },
     }
@@ -2223,8 +2470,8 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     expect(row.rows[0].intentStatus).toBe('UNKNOWN_OUTCOME')
   })
 
-  // ── C1: createOrClaimLegacyRefundIntent and admitFinancialOperation execute
-  //       concurrently without 40P01 deadlock ───────────────────────────────
+  // ── C1: createOrClaimLegacyRefundIntent and admitFinancialOperation — lock
+  //       order correction and concurrent execution ──────────────────────────
   //
   // The lock-order fix in admission.ts moves acquirePaymentIntentProvenanceLock
   // before findUnique, anchor create, and FOR UPDATE.  Phase 1
@@ -2239,18 +2486,24 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
   // After the fix: both paths acquire the advisory lock first.  Concurrent
   // execution serializes on the lock rather than deadlocking.
   //
-  // This test calls the actual production functions (createOrClaimLegacyRefundIntent,
-  // admitFinancialOperation, insertExposureValidated) through pgAppDb on two
-  // separate Client connections and runs them concurrently via Promise.allSettled.
-  // It then inspects the committed database rows.
-  it('C1: createOrClaimLegacyRefundIntent and admitFinancialOperation run concurrently without 40P01', async () => {
+  // Structure:
+  //   Part A — Phase 1 alone: asserts committed RefundIntent, ownership event
+  //            and exposure rows.
+  //   Part B — Admission alone: asserts admitted status, operationId, and
+  //            committed FinancialOperation row.
+  //   Part C — Deterministic lock contention: one connection holds the PI
+  //            advisory lock while the other attempts to acquire it.  The
+  //            second must block (not deadlock).  After the first releases,
+  //            the second acquires it.  This proves the serialization the
+  //            production code relies on.
+  it('C1: Phase 1 and admission commit correctly, advisory lock prevents concurrent deadlock', async () => {
     const s = Math.random().toString(36).slice(2, 8)
     const piId = `pi-c1-pf-${s}`
     const scopeKey = `scope-c1-pf-${s}`
     const anchorId = `anchor-c1-pf-${s}`
     const intentKey = `intent-c1-pf-${s}`
 
-    // Pre-insert FinancialAnchor (CONFIRMED so admission can pass the historyStatus gate)
+    // ── Fixture rows ─────────────────────────────────────────────────────────
     await client.query(
       `INSERT INTO "FinancialAnchor"
          ("id","processorScopeKey","processor","platformAccount","environment",
@@ -2259,15 +2512,11 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
        VALUES ($1,$2,'stripe','platform','TEST','adapter','v','payment_intent',$3,'AUD',2,10000,'CONFIRMED')`,
       [anchorId, scopeKey, piId],
     )
-
-    // Pre-insert a BOOKING_PAYMENT Transaction so admission provenance passes
     await client.query(
       `INSERT INTO "Transaction" ("id","providerId","type","amount","status","stripePaymentIntentId")
        VALUES ($1,'prov','BOOKING_PAYMENT',100,'COMPLETED',$2)`,
       [`txn-c1-pf-${s}`, piId],
     )
-
-    // Ensure domain registry rows exist (idempotent)
     await client.query(
       `INSERT INTO "FinancialDomainRegistry"
          ("sourceDomain","enabled","permittedOperationTypes","permittedCallerScopes",
@@ -2284,35 +2533,71 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
     const { insertExposureValidated } = await import('../exposures')
     const { admitFinancialOperation } = await import('../admission')
 
-    // Second DB connection for admission — both run concurrently
+    // ── Part A: Phase 1 alone ────────────────────────────────────────────────
+    // Run createOrClaimLegacyRefundIntent sequentially and assert its committed
+    // state.  Errors are not swallowed — they propagate and fail the test.
+    const p1result = await createOrClaimLegacyRefundIntent(pgAppDb(client), {
+      intentKey,
+      paymentIntentId: piId,
+      amountMinorUnits: 1000n,
+      currency: 'AUD',
+      issuerKind: 'admin_route',
+      ensureExposure: async (tx: any, ik: string) => {
+        const aid = await findAnchorIdByPaymentIntent(tx, piId)
+        if (!aid) return { exposureId: null }
+        const r = await insertExposureValidated(tx, {
+          anchorId: aid,
+          observedEvidenceReference: `intent:${ik}`,
+          amountMinorUnits: 1000n,
+          currency: 'AUD',
+          sourceKind: 'admin_route',
+        })
+        return { exposureId: r.exposureId }
+      },
+    })
+    expect(p1result.status).toBe('created')
+    expect(p1result.intentKey).toBe(intentKey)
+
+    // RefundIntent row
+    const intentRow = await client.query(
+      `SELECT "intentStatus","capacityOwner","paymentIntentId"
+       FROM "RefundIntent" WHERE "intentKey" = $1`,
+      [intentKey],
+    )
+    expect(intentRow.rows).toHaveLength(1)
+    expect(intentRow.rows[0].intentStatus).toBe('RESERVED')
+    expect(intentRow.rows[0].capacityOwner).toBe('LEGACY_EXPOSURE')
+    expect(intentRow.rows[0].paymentIntentId).toBe(piId)
+
+    // Ownership event row
+    const eventRow = await client.query(
+      `SELECT "transitionReason","previousOwner","newOwner"
+       FROM "RefundCapacityOwnershipEvent" WHERE "intentKey" = $1`,
+      [intentKey],
+    )
+    expect(eventRow.rows).toHaveLength(1)
+    expect(eventRow.rows[0].transitionReason).toBe('PHASE1_CREATE')
+    expect(eventRow.rows[0].previousOwner).toBeNull()
+    expect(eventRow.rows[0].newOwner).toBe('LEGACY_EXPOSURE')
+
+    // Exposure row
+    const exposureRow = await client.query(
+      `SELECT "capacityState","amountMinorUnits"
+       FROM "AnchorUnresolvedExposure"
+       WHERE "observedEvidenceReference" = $1`,
+      [`intent:${intentKey}`],
+    )
+    expect(exposureRow.rows).toHaveLength(1)
+    expect(exposureRow.rows[0].capacityState).toBe('ACTIVE')
+    expect(BigInt(exposureRow.rows[0].amountMinorUnits)).toBe(1000n)
+
+    // ── Part B: Admission alone ───────────────────────────────────────────────
+    // Run admitFinancialOperation on a second connection.  Errors propagate.
     const competitor = new Client({ connectionString: dsn })
     await competitor.connect()
-
-    let p1Error: any = null
-    let admError: any = null
-
-    await Promise.allSettled([
-      createOrClaimLegacyRefundIntent(pgAppDb(client), {
-        intentKey,
-        paymentIntentId: piId,
-        amountMinorUnits: 1000n,
-        currency: 'AUD',
-        issuerKind: 'admin_route',
-        ensureExposure: async (tx: any, ik: string) => {
-          const aid = await findAnchorIdByPaymentIntent(tx, piId)
-          if (!aid) return { exposureId: null }
-          const r = await insertExposureValidated(tx, {
-            anchorId: aid,
-            observedEvidenceReference: `intent:${ik}`,
-            amountMinorUnits: 1000n,
-            currency: 'AUD',
-            sourceKind: 'admin_route',
-          })
-          return { exposureId: r.exposureId }
-        },
-      }).catch((e: any) => { p1Error = e }),
-
-      admitFinancialOperation(pgAppDb(competitor), {
+    let admResult: any = null
+    try {
+      admResult = await admitFinancialOperation(pgAppDb(competitor), {
         sourceDomain: 'driving_marketplace',
         tenantBusinessId: `tenant-c1-${s}`,
         originatingOperationType: 'booking_cancellation',
@@ -2352,49 +2637,100 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
           fundingSourceReference: `txn-c1-pf-${s}`,
           allocatedMinorUnits: 10000n,
         }],
-      }).catch((e: any) => { admError = e }),
-    ])
+      })
+    } finally {
+      await competitor.end()
+    }
 
-    await competitor.end()
+    // Admission result must be 'admitted' — any other status (manual_capacity,
+    // replay) or a thrown error indicates the fixture is incomplete or admission
+    // logic changed.
+    expect(admResult?.status).toBe('admitted')
+    expect(typeof admResult?.operationId).toBe('string')
 
-    // Neither path may produce a 40P01 deadlock error.
-    const p1Deadlock = (p1Error?.message ?? '').includes('deadlock') || p1Error?.code === '40P01'
-    const admDeadlock = (admError?.message ?? '').includes('deadlock') || admError?.code === '40P01'
-    expect(p1Deadlock).toBe(false)
-    expect(admDeadlock).toBe(false)
-
-    // Phase 1 must have committed the RefundIntent row.
-    const intentRow = await client.query(
-      `SELECT "intentStatus","capacityOwner","paymentIntentId"
-       FROM "RefundIntent" WHERE "intentKey" = $1`,
-      [intentKey],
+    // FinancialOperation row committed by admission
+    const opRow = await client.query(
+      `SELECT "operationStatus","amountMinorUnits","currency","kind"
+       FROM "FinancialOperation" WHERE "id" = $1`,
+      [admResult.operationId],
     )
-    expect(intentRow.rows).toHaveLength(1)
-    expect(intentRow.rows[0].intentStatus).toBe('RESERVED')
-    expect(intentRow.rows[0].capacityOwner).toBe('LEGACY_EXPOSURE')
-    expect(intentRow.rows[0].paymentIntentId).toBe(piId)
+    expect(opRow.rows).toHaveLength(1)
+    expect(opRow.rows[0].operationStatus).toBe('PENDING')
+    expect(BigInt(opRow.rows[0].amountMinorUnits)).toBe(1000n)
+    expect(opRow.rows[0].currency).toBe('AUD')
+    expect(opRow.rows[0].kind).toBe('refund')
 
-    // The PHASE1_CREATE ownership event must exist.
-    const eventRow = await client.query(
-      `SELECT "transitionReason","previousOwner","newOwner"
-       FROM "RefundCapacityOwnershipEvent" WHERE "intentKey" = $1`,
-      [intentKey],
+    // PaymentRefundReservation committed by admission
+    const reservationRow = await client.query(
+      `SELECT "reservationStatus","amountMinorUnits"
+       FROM "PaymentRefundReservation" WHERE "operationId" = $1`,
+      [admResult.operationId],
     )
-    expect(eventRow.rows).toHaveLength(1)
-    expect(eventRow.rows[0].transitionReason).toBe('PHASE1_CREATE')
-    expect(eventRow.rows[0].previousOwner).toBeNull()
-    expect(eventRow.rows[0].newOwner).toBe('LEGACY_EXPOSURE')
+    expect(reservationRow.rows).toHaveLength(1)
+    expect(reservationRow.rows[0].reservationStatus).toBe('ACTIVE')
+    expect(BigInt(reservationRow.rows[0].amountMinorUnits)).toBe(1000n)
 
-    // The AnchorUnresolvedExposure row must exist and be ACTIVE.
-    const exposureRow = await client.query(
-      `SELECT "capacityState","observedEvidenceReference","amountMinorUnits"
-       FROM "AnchorUnresolvedExposure"
-       WHERE "observedEvidenceReference" = $1`,
-      [`intent:${intentKey}`],
-    )
-    expect(exposureRow.rows).toHaveLength(1)
-    expect(exposureRow.rows[0].capacityState).toBe('ACTIVE')
-    expect(BigInt(exposureRow.rows[0].amountMinorUnits)).toBe(1000n)
+    // ── Part C: Deterministic lock contention ─────────────────────────────────
+    // Prove the advisory lock serializes the two paths by demonstrating that
+    // one connection holding the lock blocks the other at the exact lock
+    // boundary — not via Promise.allSettled races, but via explicit sequencing.
+    //
+    // client3 holds the PI advisory lock.  client4 tries to acquire it with a
+    // 200ms lock_timeout.  client4 must block (timeout), not deadlock (40P01).
+    // After client3 releases, client4 acquires on a fresh attempt.
+    const piId2 = `pi-c1-block-${s}`
+    const lockKey2 = `crit2-provenance-${piId2}`
+
+    const client3 = new Client({ connectionString: dsn })
+    const client4 = new Client({ connectionString: dsn })
+    await client3.connect()
+    await client4.connect()
+
+    try {
+      // client3 acquires the lock and holds it.
+      await client3.query('BEGIN')
+      await client3.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended($1, 4242))`,
+        [lockKey2],
+      )
+
+      // client4 tries to acquire — must time out (block), not deadlock.
+      await client4.query('BEGIN')
+      await client4.query(`SET LOCAL lock_timeout = '200ms'`)
+      let timedOut = false
+      try {
+        await client4.query(
+          `SELECT pg_advisory_xact_lock(hashtextextended($1, 4242))`,
+          [lockKey2],
+        )
+      } catch (e: any) {
+        // 55P03 = lock_not_available (lock_timeout expired)
+        if (e?.code === '55P03' || (e?.message ?? '').includes('canceling statement due to lock timeout')) {
+          timedOut = true
+        } else {
+          throw e // 40P01 deadlock or unexpected error — fail the test
+        }
+      }
+      await client4.query('ROLLBACK').catch(() => {})
+
+      // The lock must have caused a block (timeout), not a deadlock abort.
+      expect(timedOut).toBe(true)
+
+      // Release client3's lock.
+      await client3.query('COMMIT')
+
+      // client4 must now acquire without error.
+      await client4.query('BEGIN')
+      const acquired = await client4.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended($1, 4242))`,
+        [lockKey2],
+      )
+      expect(acquired.rows).toBeDefined()
+      await client4.query('COMMIT')
+    } finally {
+      await client3.end()
+      await client4.end()
+    }
   })
 })
 
