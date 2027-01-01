@@ -2732,6 +2732,185 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
       await client4.end()
     }
   })
+
+  // ── C1-D: Phase 1 and admission interleaved — production paths serialize ──
+  //
+  // Parts A, B, C above exercise Phase 1 and admission sequentially and prove
+  // the advisory lock serializes competing acquisitions.  This part runs both
+  // production functions concurrently with a synchronization barrier that
+  // establishes their actual lock acquisition order.
+  //
+  // Structure:
+  //   1. barrier holds the PI advisory lock on conn5 before either production
+  //      call begins, forcing whichever acquires first to block.
+  //   2. Phase 1 (conn6) and admission (conn7) both start simultaneously.
+  //   3. Both block behind the barrier.  After 100 ms, the barrier releases.
+  //   4. One acquires and commits; the other acquires after it.
+  //   5. Both succeed.  No 40P01 error on either side.
+  //   6. Committed database state is verified for both.
+  it('C1-D: createOrClaimLegacyRefundIntent and admitFinancialOperation interleave without deadlock', async () => {
+    const s = Math.random().toString(36).slice(2, 8)
+    const piId = `pi-c1d-${s}`
+    const scopeKey = `scope-c1d-${s}`
+    const anchorId = `anchor-c1d-${s}`
+    const intentKey = `intent-c1d-${s}`
+    const lockKey = `crit2-provenance-${piId}`
+
+    // ── Fixture rows (same as Part A/B) ──────────────────────────────────────
+    await client.query(
+      `INSERT INTO "FinancialAnchor"
+         ("id","processorScopeKey","processor","platformAccount","environment",
+          "adapterId","adapterVersion","paymentReferenceType","paymentReferenceId",
+          "currency","currencyExponent","capturedMinorUnits","historyStatus")
+       VALUES ($1,$2,'stripe','platform','TEST','adapter','v','payment_intent',$3,'AUD',2,10000,'CONFIRMED')`,
+      [anchorId, scopeKey, piId],
+    )
+    await client.query(
+      `INSERT INTO "Transaction" ("id","providerId","type","amount","status","stripePaymentIntentId")
+       VALUES ($1,'prov','BOOKING_PAYMENT',100,'COMPLETED',$2)`,
+      [`txn-c1d-${s}`, piId],
+    )
+    await client.query(
+      `INSERT INTO "FinancialDomainRegistry"
+         ("sourceDomain","enabled","permittedOperationTypes","permittedCallerScopes",
+          "mandatoryConsumers","mandatoryConsumerSetVersion","policyVersion")
+       VALUES ('driving_marketplace',true,'[]','[]','[]',1,'1')
+       ON CONFLICT DO NOTHING`,
+    )
+    await client.query(
+      `INSERT INTO "FinancialCallerScope" ("callerScope","enabled") VALUES ('admin_route',true)
+       ON CONFLICT DO NOTHING`,
+    )
+
+    const { createOrClaimLegacyRefundIntent, findAnchorIdByPaymentIntent } = await import('../refund-intent')
+    const { insertExposureValidated } = await import('../exposures')
+    const { admitFinancialOperation } = await import('../admission')
+
+    // ── Barrier: conn5 holds the PI advisory lock before either call starts ──
+    const conn5 = new Client({ connectionString: dsn })
+    const conn6 = new Client({ connectionString: dsn })
+    const conn7 = new Client({ connectionString: dsn })
+    await conn5.connect()
+    await conn6.connect()
+    await conn7.connect()
+
+    // conn5 acquires the advisory lock, forcing Phase 1 and admission to queue.
+    await conn5.query('BEGIN')
+    await conn5.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended($1, 4242))`,
+      [lockKey],
+    )
+
+    let p1Error: any = null
+    let admError: any = null
+    let p1Result: any = null
+    let admResult2: any = null
+
+    // Launch both concurrently — they will queue behind the barrier.
+    const p1Promise = createOrClaimLegacyRefundIntent(pgAppDb(conn6), {
+      intentKey,
+      paymentIntentId: piId,
+      amountMinorUnits: 1000n,
+      currency: 'AUD',
+      issuerKind: 'admin_route',
+      ensureExposure: async (tx: any, ik: string) => {
+        const aid = await findAnchorIdByPaymentIntent(tx, piId)
+        if (!aid) return { exposureId: null }
+        const r = await insertExposureValidated(tx, {
+          anchorId: aid,
+          observedEvidenceReference: `intent:${ik}`,
+          amountMinorUnits: 1000n,
+          currency: 'AUD',
+          sourceKind: 'admin_route',
+        })
+        return { exposureId: r.exposureId }
+      },
+    }).then((r: any) => { p1Result = r }).catch((e: any) => { p1Error = e })
+
+    const admPromise = admitFinancialOperation(pgAppDb(conn7), {
+      sourceDomain: 'driving_marketplace',
+      tenantBusinessId: `tenant-c1d-${s}`,
+      originatingOperationType: 'booking_cancellation',
+      originatingOperationId: `bk-c1d-${s}`,
+      callerScope: 'admin_route' as const,
+      idempotencyKey: `ikey-c1d-${s}`,
+      actorType: 'ADMIN' as const,
+      actorId: `admin-c1d-${s}`,
+      kind: 'refund' as const,
+      amountMinorUnits: 1000n,
+      currency: 'AUD',
+      currencyExponent: 2,
+      anchor: {
+        processorScopeKey: scopeKey,
+        processor: 'stripe',
+        platformAccount: 'platform',
+        environment: 'TEST' as const,
+        adapterId: 'adapter',
+        adapterVersion: 'v',
+        paymentReferenceType: 'payment_intent',
+        paymentReferenceId: piId,
+        currency: 'AUD',
+        currencyExponent: 2,
+        admissionMode: 'EXISTING_CONFIRMED' as const,
+      },
+      captures: [{
+        processorCaptureReferenceType: 'charge',
+        processorCaptureReferenceId: `ch-c1d-${s}`,
+        amountMinorUnits: 10000n,
+        currency: 'AUD',
+      }],
+      fundingAllocations: [{
+        captureReferenceId: `ch-c1d-${s}`,
+        sourceDomain: 'driving_marketplace',
+        tenantBusinessId: `tenant-c1d-${s}`,
+        fundingSourceType: 'marketplace_original_payment',
+        fundingSourceReference: `txn-c1d-${s}`,
+        allocatedMinorUnits: 10000n,
+      }],
+    }).then((r: any) => { admResult2 = r }).catch((e: any) => { admError = e })
+
+    // Wait 100 ms to let both calls reach the lock boundary and queue up.
+    await new Promise(resolve => setTimeout(resolve, 100))
+
+    // Release the barrier.
+    await conn5.query('COMMIT')
+
+    // Wait for both to settle.
+    await Promise.allSettled([p1Promise, admPromise])
+
+    await conn5.end()
+    await conn6.end()
+    await conn7.end()
+
+    // Neither may produce a 40P01 deadlock.
+    const p1Deadlock = (p1Error?.message ?? '').includes('deadlock') || p1Error?.code === '40P01'
+    const admDeadlock = (admError?.message ?? '').includes('deadlock') || admError?.code === '40P01'
+    expect(p1Deadlock).toBe(false)
+    expect(admDeadlock).toBe(false)
+
+    // Both must have succeeded.
+    expect(p1Result?.status).toBe('created')
+    expect(admResult2?.status).toBe('admitted')
+
+    // Phase 1 committed rows.
+    const intentRow = await client.query(
+      `SELECT "intentStatus","capacityOwner" FROM "RefundIntent" WHERE "intentKey" = $1`,
+      [intentKey],
+    )
+    expect(intentRow.rows).toHaveLength(1)
+    expect(intentRow.rows[0].intentStatus).toBe('RESERVED')
+    expect(intentRow.rows[0].capacityOwner).toBe('LEGACY_EXPOSURE')
+
+    // Admission committed rows.
+    expect(typeof admResult2.operationId).toBe('string')
+    const opRow2 = await client.query(
+      `SELECT "operationStatus","kind" FROM "FinancialOperation" WHERE "id" = $1`,
+      [admResult2.operationId],
+    )
+    expect(opRow2.rows).toHaveLength(1)
+    expect(opRow2.rows[0].operationStatus).toBe('PENDING')
+    expect(opRow2.rows[0].kind).toBe('refund')
+  })
 })
 
 // ── U-2 concurrency tests (C1–C7) ────────────────────────────────────────────
