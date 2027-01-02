@@ -3130,6 +3130,27 @@ suite('U-2 concurrency: admission lock order and webhook REFUND_SYNCED serializa
         "totalRefunded"  numeric NOT NULL DEFAULT 0
       )
     `)
+    // Status-update stubs required by the atomic syncRefundEvidence path.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS "Booking" (
+        "id"     text PRIMARY KEY,
+        "status" text
+      )
+    `)
+    // Transaction stub gains bookingId/processedAt for updateMany assertions.
+    await client.query(`ALTER TABLE "Transaction" ADD COLUMN IF NOT EXISTS "bookingId" text`)
+    await client.query(`ALTER TABLE "Transaction" ADD COLUMN IF NOT EXISTS "processedAt" timestamptz`)
+    await client.query(`CREATE TABLE IF NOT EXISTS "AuditLog" (
+      "id"         text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+      "action"     text,
+      "actorId"    text,
+      "actorRole"  text,
+      "targetType" text,
+      "targetId"   text,
+      "success"    boolean,
+      "metadata"   jsonb,
+      "createdAt"  timestamptz NOT NULL DEFAULT now()
+    )`)
   })
 
   afterAll(async () => {
@@ -3207,6 +3228,38 @@ suite('U-2 concurrency: admission lock order and webhook REFUND_SYNCED serializa
             [inc],
           )
           return {}
+        },
+      },
+      booking: {
+        async update({ where, data }: any) {
+          const rows = await run(
+            `UPDATE "Booking" SET "status" = $1 WHERE "id" = $2 RETURNING *`,
+            [data.status, where.id],
+          )
+          return rows[0]
+        },
+      },
+      transaction: {
+        async updateMany({ where, data }: any) {
+          const r = await c.query(
+            `UPDATE "Transaction"
+             SET "status" = $1, "processedAt" = $2
+             WHERE "bookingId" = $3 AND "status" = 'SETTLED'`,
+            [data.status, data.processedAt ?? new Date(), where.bookingId],
+          )
+          return { count: r.rowCount ?? 0 }
+        },
+      },
+      auditLog: {
+        async create({ data }: any) {
+          return (await run(
+            `INSERT INTO "AuditLog"
+               ("action","actorId","actorRole","targetType","targetId","success","metadata")
+             VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb) RETURNING *`,
+            [data.action, data.actorId, data.actorRole, data.targetType,
+             data.targetId, data.success ?? true,
+             JSON.stringify(data.metadata ?? {})],
+          ))[0]
         },
       },
     }
@@ -3447,19 +3500,46 @@ suite('U-2 concurrency: admission lock order and webhook REFUND_SYNCED serializa
         }),
       ])
 
-      // Exactly one write carries the full cumulative amount and the other
-      // contributes 0 — sum must be exactly 50 (the total refunded).
-      const deltas = [rA.status === 'written' ? rA.refundDelta : 0, rB.status === 'written' ? rB.refundDelta : 0]
-      expect(deltas.reduce((a, b) => a + b, 0)).toBeCloseTo(50, 4)
+      // ── Exact assertions derived from the two returned results ────────────
+      // Both calls must report terminal statuses (never duplicate_event here —
+      // distinct event ids).  Exactly the calls that returned 'written' may
+      // have produced a REFUND_SYNCED row; each such row's amount must equal
+      // that call's returned delta negated; the deltas must partition 50.
+      const outcomes = [rA, rB]
+      for (const r of outcomes) {
+        expect(['written', 'already_recorded']).toContain(r.status)
+      }
+      const writtenCalls = outcomes.filter(r => r.status === 'written')
+      expect(writtenCalls.length).toBeGreaterThanOrEqual(1)
 
-      // Exact resulting ledger entries for this booking: total REFUND_SYNCED
-      // amounts must sum to exactly 50, with each individual entry reflecting
-      // its computed incremental delta (30+20 or 50+0 depending on order).
+      // Exact per-call deltas partition the cumulative total.
+      const deltaSum = outcomes.reduce((sum, r) => sum + (r.status === 'written' ? r.refundDelta : 0), 0)
+      expect(deltaSum).toBeCloseTo(50, 4)
+      for (const r of outcomes) {
+        if (r.status === 'written') expect(r.refundDelta).toBeGreaterThan(0)
+        else expect(r.status).toBe('already_recorded')
+      }
+
+      // Exact number of REFUND_SYNCED rows equals the number of written calls.
       const rows1 = await client.query(
         `SELECT "amount" FROM "LedgerEntry" WHERE "referenceId" = $1 AND "type"='REFUND_SYNCED'`,
         [bookingId1],
       )
-      expect(rows1.rows.length).toBeGreaterThanOrEqual(1)
+      expect(rows1.rows.length).toBe(writtenCalls.length)
+
+      // Every individual ledger-entry amount equals -(delta of its call).
+      const expectedAmounts = writtenCalls
+        .map(r => -r.refundDelta)
+        .sort((a, b) => a - b)
+      const observedAmounts = rows1.rows
+        .map((r: any) => Number(r.amount))
+        .sort((a: number, b: number) => a - b)
+      expect(observedAmounts).toHaveLength(expectedAmounts.length)
+      for (let i = 0; i < expectedAmounts.length; i++) {
+        expect(observedAmounts[i]).toBeCloseTo(expectedAmounts[i], 4)
+      }
+
+      // Aggregate ledger total and PlatformLedger delta remain exactly 50.
       const writtenTotal1 = rows1.rows.reduce((sum: number, r: any) => sum + Math.abs(Number(r.amount)), 0)
       expect(writtenTotal1).toBeCloseTo(50, 4)
 
@@ -3617,6 +3697,153 @@ suite('U-2 concurrency: admission lock order and webhook REFUND_SYNCED serializa
         `SELECT "totalRefunded"::numeric AS v FROM "PlatformLedger" WHERE "key"='default'`,
       )
       expect(Number(ledgerAfter4.rows[0].v)).toBeCloseTo(before4, 4)
+
+      // ── Scenario 5: transaction-split failure regression ────────────────────
+      // A Booking/Transaction status-update failure occurring AFTER the refund
+      // evidence write was attempted must roll back the financial writes and
+      // the WebhookEvent idempotency claim.  A retry with the SAME event id
+      // must then complete successfully, apply the status updates, and record
+      // exactly one financial refund.
+      const s5 = Math.random().toString(36).slice(2, 8)
+      const piId5 = `pi-c4bp-split-${s5}`
+      const bookingId5 = `bk-c4bp-split-${s5}`
+      const splitKey = `evt-c4bp-split-${s5}`
+
+      // Seed status-update fixtures: Booking CONFIRMED, two SETTLED Transactions.
+      await client.query(
+        `INSERT INTO "Booking" ("id","status") VALUES ($1,'CONFIRMED')`,
+        [bookingId5],
+      )
+      for (const tag of ['x', 'y']) {
+        await client.query(
+          `INSERT INTO "Transaction" ("id","providerId","type","amount","status","bookingId")
+           VALUES ($1,'prov','BOOKING_PAYMENT',100,'SETTLED',$2)`,
+          [`txn-c4bp-split-${tag}-${s5}`, bookingId5],
+        )
+      }
+
+      const ledgerBefore5 = await client.query(
+        `SELECT "totalRefunded"::numeric AS v FROM "PlatformLedger" WHERE "key"='default'`,
+      )
+      const before5 = Number(ledgerBefore5.rows[0].v)
+
+      // Adapter whose booking.update throws once — simulating a status-update
+      // failure after the REFUND_SYNCED/PlatformLedger writes were attempted.
+      // NOTE: mutate the adapter returned by makeSyncDb directly (its
+      // $transaction closure passes this same object to the callback), so the
+      // overridden booking model is the one the production function sees.
+      const failingDb = makeSyncDb(client)
+      failingDb.booking = {
+        async update() {
+          throw new Error('simulated booking status-update failure')
+        },
+      }
+
+      // The production call must propagate the failure (transaction rolled back).
+      let splitError: any = null
+      try {
+        await syncRefundEvidence(failingDb, {
+          chargeId: `ch-c4bp-split-${s5}`,
+          piId: piId5,
+          bookingId: bookingId5,
+          refundedAmount: 70,
+          isFullRefund: true,
+          idempotencyKey: splitKey,
+          providerId: null,
+          applyStatusUpdates: true,
+          bookingCurrentStatus: 'CONFIRMED',
+        })
+      } catch (e: any) {
+        splitError = e
+      }
+      expect(splitError).not.toBeNull()
+      expect(String(splitError.message)).toContain('simulated booking status-update failure')
+
+      // No WebhookEvent row survives the rollback — the idempotency slot was
+      // NOT consumed, so a Stripe redelivery can reprocess this event.
+      const evAfterFail = await client.query(
+        `SELECT COUNT(*)::int AS n FROM "WebhookEvent" WHERE "idempotencyKey" = $1`,
+        [splitKey],
+      )
+      expect(Number(evAfterFail.rows[0].n)).toBe(0)
+
+      // No REFUND_SYNCED entry survives.
+      const leAfterFail = await client.query(
+        `SELECT COUNT(*)::int AS n FROM "LedgerEntry" WHERE "referenceId" = $1 AND "type"='REFUND_SYNCED'`,
+        [bookingId5],
+      )
+      expect(Number(leAfterFail.rows[0].n)).toBe(0)
+
+      // PlatformLedger.totalRefunded unchanged.
+      const ledgerAfterFail = await client.query(
+        `SELECT "totalRefunded"::numeric AS v FROM "PlatformLedger" WHERE "key"='default'`,
+      )
+      expect(Number(ledgerAfterFail.rows[0].v)).toBeCloseTo(before5, 4)
+
+      // Booking still CONFIRMED; Transactions still SETTLED.
+      const bkAfterFail = await client.query(
+        `SELECT "status" FROM "Booking" WHERE "id" = $1`,
+        [bookingId5],
+      )
+      expect(bkAfterFail.rows[0].status).toBe('CONFIRMED')
+      const txAfterFail = await client.query(
+        `SELECT COUNT(*)::int AS n FROM "Transaction" WHERE "bookingId" = $1 AND "status" = 'SETTLED'`,
+        [bookingId5],
+      )
+      expect(Number(txAfterFail.rows[0].n)).toBe(2)
+
+      // Retry with a working adapter and the SAME idempotency key — must
+      // complete successfully and apply the status updates.
+      const retry = await syncRefundEvidence(makeSyncDb(client), {
+        chargeId: `ch-c4bp-split-${s5}`,
+        piId: piId5,
+        bookingId: bookingId5,
+        refundedAmount: 70,
+        isFullRefund: true,
+        idempotencyKey: splitKey,
+        providerId: null,
+        applyStatusUpdates: true,
+        bookingCurrentStatus: 'CONFIRMED',
+      })
+      expect(retry.status).toBe('written')
+      expect(retry.refundDelta).toBeCloseTo(70, 4)
+
+      // Exactly one financial refund recorded — exactly one WebhookEvent row
+      // and exactly one REFUND_SYNCED row of amount -70.
+      const evAfterRetry = await client.query(
+        `SELECT COUNT(*)::int AS n FROM "WebhookEvent" WHERE "idempotencyKey" = $1`,
+        [splitKey],
+      )
+      expect(Number(evAfterRetry.rows[0].n)).toBe(1)
+      const leAfterRetry = await client.query(
+        `SELECT "amount" FROM "LedgerEntry" WHERE "referenceId" = $1 AND "type"='REFUND_SYNCED'`,
+        [bookingId5],
+      )
+      expect(leAfterRetry.rows).toHaveLength(1)
+      expect(Number(leAfterRetry.rows[0].amount)).toBeCloseTo(-70, 4)
+
+      // PlatformLedger increased by exactly 70 relative to the pre-failure value.
+      const ledgerAfterRetry = await client.query(
+        `SELECT "totalRefunded"::numeric AS v FROM "PlatformLedger" WHERE "key"='default'`,
+      )
+      expect(Number(ledgerAfterRetry.rows[0].v) - before5).toBeCloseTo(70, 4)
+
+      // Booking and Transaction status updates then occurred.
+      const bkAfterRetry = await client.query(
+        `SELECT "status" FROM "Booking" WHERE "id" = $1`,
+        [bookingId5],
+      )
+      expect(bkAfterRetry.rows[0].status).toBe('CANCELLED')
+      const txRefunded = await client.query(
+        `SELECT COUNT(*)::int AS n FROM "Transaction" WHERE "bookingId" = $1 AND "status" = 'REFUNDED'`,
+        [bookingId5],
+      )
+      expect(Number(txRefunded.rows[0].n)).toBe(2)
+      const txSettledLeft = await client.query(
+        `SELECT COUNT(*)::int AS n FROM "Transaction" WHERE "bookingId" = $1 AND "status" = 'SETTLED'`,
+        [bookingId5],
+      )
+      expect(Number(txSettledLeft.rows[0].n)).toBe(0)
     } finally {
       await connA.end().catch(() => {})
       await connB.end().catch(() => {})

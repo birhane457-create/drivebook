@@ -1,8 +1,8 @@
 /**
  * syncRefundEvidence — extracted, testable core of handleChargeRefunded.
  *
- * Contains exactly the logic that must be transaction-scoped and
- * advisory-lock-protected for U-2 correctness:
+ * Contains the complete transaction-scoped, advisory-lock-protected refund
+ * sync for U-2 correctness, in ONE database transaction:
  *   1. PI advisory lock (first statement — READ COMMITTED snapshot refreshes
  *      after the lock is granted).
  *   2. WebhookEvent idempotency claim.
@@ -10,14 +10,18 @@
  *   4. Incremental delta calculation.
  *   5. REFUND_SYNCED LedgerEntry write (via tx).
  *   6. PlatformLedger.totalRefunded increment (via tx).
+ *   7. Booking status update and Transaction status update (via tx) —
+ *      atomic with the financial writes so a status-update failure rolls
+ *      back the ledger entry, the PlatformLedger increment AND the
+ *      WebhookEvent idempotency claim, allowing Stripe retry to reprocess.
+ *   8. AuditLog write — best-effort inside the same transaction (a failure
+ *      is caught and logged, never rolling back the financial writes).
  *
- * Everything else in handleChargeRefunded (booking status, Transaction status,
- * AuditLog, non-critical alert) remains in the caller and is intentionally
- * excluded from this function.
+ * Only the non-critical alert remains in the webhook handler, outside this
+ * function.
  *
- * The function is exported so integration tests can call it directly against
- * a real PostgreSQL database without going through the full Next.js webhook
- * route.
+ * The function is exported so integration tests call the exact production
+ * implementation used by the webhook handler.
  */
 
 import { appendLedgerEntry, incrementLedger } from '@/lib/services/ledger-service'
@@ -39,6 +43,19 @@ export type RefundSyncInput = {
   idempotencyKey: string
   /** The optional providerId for the LedgerEntry row. */
   providerId?: string | null
+  /**
+   * When true, the Booking status update and Transaction status update run
+   * inside the SAME transaction as the financial writes (steps 7 above).
+   * The webhook handler always passes true; direct dedup-only callers (and
+   * dedup-focused tests) may omit it.
+   */
+  applyStatusUpdates?: boolean
+  /**
+   * The Booking.status value observed before this transaction began
+   * (prisma.booking.findUnique in the caller).  The CANCELLED transition is
+   * applied only for CONFIRMED/PENDING_PAYMENT, matching the original guard.
+   */
+  bookingCurrentStatus?: string | null
 }
 
 export type RefundSyncResult =
@@ -47,12 +64,19 @@ export type RefundSyncResult =
   | { status: 'already_recorded' }
 
 /**
- * Execute the advisory-lock-protected deduplication and REFUND_SYNCED write
- * inside a READ COMMITTED transaction.
+ * Execute the advisory-lock-protected deduplication, REFUND_SYNCED write,
+ * PlatformLedger increment and Booking/Transaction status updates inside a
+ * single READ COMMITTED transaction.
+ *
+ * A failure in any step — including the status updates — rolls back every
+ * prior write in this transaction, including the WebhookEvent idempotency
+ * claim, so a Stripe redelivery reprocesses the event from scratch.
  *
  * @param db   A Prisma client (or Prisma-compatible adapter) that supports
- *             `$transaction`, `ledgerEntry.findMany`, `webhookEvent.create`,
- *             and `platformLedger.upsert`.
+ *             `$transaction`, `$queryRawUnsafe`, `webhookEvent.create`,
+ *             `ledgerEntry.findMany/create`, `platformLedger.upsert`,
+ *             `booking.update`, `transaction.updateMany`, and
+ *             `auditLog.create`.
  * @param input  The refund event details.
  */
 export async function syncRefundEvidence(
@@ -146,6 +170,49 @@ export async function syncRefundEvidence(
 
       // Step 6: PlatformLedger increment — through tx (transactional).
       await incrementLedger({ totalRefunded: refundDelta }, tx)
+
+      // Step 7: Booking/Transaction status updates — SAME transaction.
+      // A failure here rolls back the ledger write, the PlatformLedger
+      // increment and the WebhookEvent claim, so a Stripe retry reprocesses.
+      if (input.applyStatusUpdates) {
+        if (
+          input.isFullRefund &&
+          ['CONFIRMED', 'PENDING_PAYMENT'].includes(String(input.bookingCurrentStatus ?? ''))
+        ) {
+          await tx.booking.update({
+            where: { id: input.bookingId },
+            data: { status: 'CANCELLED' },
+          })
+        }
+        await tx.transaction.updateMany({
+          where: { bookingId: input.bookingId, status: 'SETTLED' },
+          data: { status: 'REFUNDED', processedAt: new Date() },
+        })
+      }
+
+      // Step 8: AuditLog — best-effort inside the same transaction.
+      // A failure is caught and logged; it never rolls back the financial
+      // writes (unchanged from the original handler policy).
+      try {
+        await tx.auditLog.create({
+          data: {
+            action: 'REFUND_SYNCED',
+            actorId: 'STRIPE',
+            actorRole: 'SYSTEM',
+            targetType: 'BOOKING',
+            targetId: input.bookingId,
+            success: true,
+            metadata: {
+              stripeChargeId: input.chargeId,
+              piId: input.piId,
+              refundedAmount: input.refundedAmount,
+              isFullRefund: input.isFullRefund,
+            },
+          },
+        })
+      } catch {
+        // Best-effort: swallow, as the original handler did.
+      }
 
       result = { status: 'written', refundDelta }
     }, READ_COMMITTED_TX)

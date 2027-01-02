@@ -3374,8 +3374,11 @@ async function handleChargeRefunded(
 
 
   // ── ATOMIC REFUND SYNC ─────────────────────────────────────────────────────
-  // Advisory-lock, deduplication and REFUND_SYNCED write are handled by
-  // syncRefundEvidence, which is the extracted, testable production function.
+  // Advisory-lock, deduplication, REFUND_SYNCED write, PlatformLedger
+  // increment AND the Booking/Transaction status updates all execute inside
+  // syncRefundEvidence's single transaction.  A status-update failure rolls
+  // back the financial writes and the WebhookEvent claim, so a Stripe retry
+  // reprocesses the event end-to-end.
   const { syncRefundEvidence } = await import('@/lib/services/refund-sync')
   const syncResult = await syncRefundEvidence(prisma, {
     chargeId,
@@ -3385,6 +3388,8 @@ async function handleChargeRefunded(
     isFullRefund,
     idempotencyKey,
     providerId: booking.providerId ?? null,
+    applyStatusUpdates: true,
+    bookingCurrentStatus: booking.status,
   })
 
   if (syncResult.status === 'duplicate_event') {
@@ -3393,42 +3398,6 @@ async function handleChargeRefunded(
   }
 
   const refundDelta = syncResult.status === 'written' ? syncResult.refundDelta : 0
-
-  if (refundDelta > 0.000001) {
-    // Update booking and transaction status — outside the advisory-locked
-    // transaction intentionally; these are idempotent status updates.
-    await withSerializableRetry(async () => {
-      await prisma.$transaction(async (tx) => {
-        if (isFullRefund && (booking.status === 'CONFIRMED' || booking.status === 'PENDING_PAYMENT')) {
-          await tx.booking.update({
-            where: { id: bookingId },
-            data: { status: 'CANCELLED' } as any,
-          })
-        }
-        await tx.transaction.updateMany({
-          where: { bookingId, status: 'SETTLED' },
-          data: { status: 'REFUNDED', processedAt: new Date() },
-        })
-        try {
-          await tx.auditLog.create({
-            data: {
-              action: 'REFUND_SYNCED',
-              actorId: 'STRIPE',
-              actorRole: 'SYSTEM',
-              targetType: 'BOOKING',
-              targetId: bookingId,
-              success: true,
-              metadata: { stripeChargeId: chargeId, piId, refundedAmount, isFullRefund },
-            },
-          })
-        } catch (auditErr) {
-          logger.error('[REFUND SYNC] Audit log failed', {
-            error: auditErr instanceof Error ? auditErr.message : String(auditErr),
-          })
-        }
-      }, { isolationLevel: 'ReadCommitted' as const, maxWait: 5000, timeout: 10000 })
-    }, { operationName: 'webhook-charge-refunded-status-update' })
-  }
 
   // Alert outside transaction (non-critical)
   void sendAlert({
