@@ -3877,9 +3877,14 @@ suite('U-2 concurrency: admission lock order and webhook REFUND_SYNCED serializa
       // Adapter whose auditLog.create throws — the audit write happens after
       // commit, so this failure must be swallowed by the best-effort path.
       // Mutate the makeSyncDb object directly so the production call sees it.
+      // An invocation counter proves the production implementation genuinely
+      // ATTEMPTED the audit write exactly once — without it, the scenario
+      // could pass if the audit attempt were silently dropped.
+      let auditCreateCalls = 0
       const auditFailDb = makeSyncDb(client)
       auditFailDb.auditLog = {
         async create() {
+          auditCreateCalls++
           throw new Error('simulated audit-log insertion failure')
         },
       }
@@ -3899,6 +3904,11 @@ suite('U-2 concurrency: admission lock order and webhook REFUND_SYNCED serializa
       // The production function still reports success.
       expect(audResult.status).toBe('written')
       expect(audResult.refundDelta).toBeCloseTo(45, 4)
+
+      // The audit write was genuinely attempted exactly once — proving the
+      // implementation still performs the post-commit best-effort insert
+      // rather than dropping it, while the failure remains non-fatal.
+      expect(auditCreateCalls).toBe(1)
 
       // Exactly one REFUND_SYNCED entry exists.
       const audLedgerRows = await client.query(
