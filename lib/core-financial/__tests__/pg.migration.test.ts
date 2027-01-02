@@ -51,6 +51,33 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
       "financialOperationId" text,
       "stripePaymentIntentId" text
     )`)
+    // Stub tables required by syncRefundEvidence integration tests (C4b-prod).
+    // These mirror the production LedgerEntry/WebhookEvent/PlatformLedger
+    // shapes used by the webhook's refund-sync path.
+    await client.query(`CREATE TABLE IF NOT EXISTS "LedgerEntry" (
+      "id"          text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+      "type"        text NOT NULL,
+      "amount"      numeric NOT NULL,
+      "referenceId" text NOT NULL,
+      "referenceType" text NOT NULL,
+      "providerId"  text,
+      "description" text,
+      "currency"    text NOT NULL DEFAULT 'AUD',
+      "metadata"    jsonb,
+      "createdAt"   timestamptz NOT NULL DEFAULT now()
+    )`)
+    await client.query(`CREATE TABLE IF NOT EXISTS "WebhookEvent" (
+      "id"             text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+      "idempotencyKey" text UNIQUE NOT NULL,
+      "eventType"      text NOT NULL,
+      "stripeEventId"  text NOT NULL,
+      "metadata"       jsonb,
+      "processedAt"    timestamptz NOT NULL DEFAULT now()
+    )`)
+    await client.query(`CREATE TABLE IF NOT EXISTS "PlatformLedger" (
+      "key"            text PRIMARY KEY,
+      "totalRefunded"  numeric NOT NULL DEFAULT 0
+    )`)
     // Apply migration (should already be applied from pg.contract.test.ts run,
     // but guard handles re-application idempotently).
     await client.query(migrationSql())
@@ -1547,6 +1574,77 @@ suite('CRIT-2 migration and anchor historyStatus invariants', () => {
           return rows[0] ?? null
         },
       },
+      // ── Adapters required by syncRefundEvidence (production refund-sync) ─
+      webhookEvent: {
+        async create({ data }: any) {
+          try {
+            const rows = await run(
+              `INSERT INTO "WebhookEvent"
+                 ("idempotencyKey","eventType","stripeEventId","metadata","processedAt")
+               VALUES ($1,$2,$3,$4::jsonb,$5) RETURNING *`,
+              [
+                data.idempotencyKey, data.eventType, data.stripeEventId,
+                JSON.stringify(data.metadata ?? {}), data.processedAt ?? new Date(),
+              ],
+            )
+            return rows[0]
+          } catch (err: any) {
+            // Surface unique-constraint violations with the pg error code so the
+            // production duplicate_event branch (P2002/23505) triggers.
+            if (err?.code === '23505') {
+              const e: any = new Error(`duplicate key value violates unique constraint`)
+              e.code = '23505'
+              throw e
+            }
+            throw err
+          }
+        },
+      },
+      ledgerEntry: {
+        async findMany({ where, select }: any) {
+          const types: string[] = where.type?.in ?? [where.type]
+          const params: any[] = [where.referenceId, types]
+          const rows = await run(
+            `SELECT * FROM "LedgerEntry"
+             WHERE "referenceId" = $1 AND "type" = ANY($2)`,
+            params,
+          )
+          if (select && Object.keys(select).length > 0) {
+            return rows.map((r: any) => {
+              const out: any = {}
+              for (const k of Object.keys(select)) out[k] = r[k]
+              return out
+            })
+          }
+          return rows
+        },
+        async create({ data }: any) {
+          const rows = await run(
+            `INSERT INTO "LedgerEntry"
+               ("id","type","amount","referenceId","referenceType","currency","metadata")
+             VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+            [
+              `le-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
+              data.type, data.amount, data.referenceId, data.referenceType,
+              data.currency ?? 'AUD', data.metadata ? JSON.stringify(data.metadata) : null,
+            ],
+          )
+          return rows[0]
+        },
+      },
+      platformLedger: {
+        async upsert({ create, update }: any) {
+          const inc = update?.totalRefunded?.increment ?? create?.totalRefunded ?? 0
+          await c.query(
+            `INSERT INTO "PlatformLedger" ("key","totalRefunded")
+             VALUES ('default', $1)
+             ON CONFLICT ("key") DO UPDATE
+               SET "totalRefunded" = "PlatformLedger"."totalRefunded" + $1`,
+            [inc],
+          )
+          return {}
+        },
+      },
     }
     return db
   }
@@ -3040,6 +3138,81 @@ suite('U-2 concurrency: admission lock order and webhook REFUND_SYNCED serializa
     await client2?.end()
   })
 
+  // Minimal Prisma-compatible db adapter for syncRefundEvidence.  Provides
+  // exactly the models and methods the production function touches:
+  // $transaction, $queryRawUnsafe (advisory lock), webhookEvent.create,
+  // ledgerEntry.findMany/create, platformLedger.upsert.
+  function makeSyncDb(c: Client) {
+    const run = (sql: string, params: any[] = []) => c.query(sql, params).then((r: any) => r.rows)
+    const db: any = {
+      async $transaction(fn: any) {
+        await c.query('BEGIN')
+        await c.query(`SET TRANSACTION ISOLATION LEVEL READ COMMITTED`)
+        try {
+          const r = await fn(db)
+          await c.query('COMMIT')
+          return r
+        } catch (e) {
+          await c.query('ROLLBACK').catch(() => {})
+          throw e
+        }
+      },
+      async $queryRawUnsafe(sql: string, ...params: any[]) {
+        return run(sql, params)
+      },
+      webhookEvent: {
+        async create({ data }: any) {
+          try {
+            return (await run(
+              `INSERT INTO "WebhookEvent" ("idempotencyKey","eventType","stripeEventId","metadata","processedAt")
+               VALUES ($1,$2,$3,$4::jsonb,$5) RETURNING *`,
+              [data.idempotencyKey, data.eventType, data.stripeEventId,
+               JSON.stringify(data.metadata ?? {}), data.processedAt ?? new Date()],
+            ))[0]
+          } catch (err: any) {
+            if (err?.code === '23505') {
+              const e: any = new Error('duplicate key value violates unique constraint')
+              e.code = '23505'
+              throw e
+            }
+            throw err
+          }
+        },
+      },
+      ledgerEntry: {
+        async findMany({ where }: any) {
+          return run(
+            `SELECT * FROM "LedgerEntry" WHERE "referenceId" = $1 AND "type" = ANY($2)`,
+            [where.referenceId, where.type?.in ?? [where.type]],
+          )
+        },
+        async create({ data }: any) {
+          return (await run(
+            `INSERT INTO "LedgerEntry"
+               ("id","type","amount","referenceId","referenceType","currency","metadata")
+             VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+            [`le-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
+             data.type, data.amount, data.referenceId, data.referenceType,
+             data.currency ?? 'AUD', data.metadata ? JSON.stringify(data.metadata) : null],
+          ))[0]
+        },
+      },
+      platformLedger: {
+        async upsert({ create, update }: any) {
+          const inc = update?.totalRefunded?.increment ?? create?.totalRefunded ?? 0
+          await c.query(
+            `INSERT INTO "PlatformLedger" ("key","totalRefunded")
+             VALUES ('default',$1)
+             ON CONFLICT ("key") DO UPDATE SET "totalRefunded" = "PlatformLedger"."totalRefunded" + $1`,
+            [inc],
+          )
+          return {}
+        },
+      },
+    }
+    return db
+  }
+
   // ── C3: Webhook wins the lock before admission — recheck sees REFUND_SYNCED ─
   //
   // Webhook commits REFUND_SYNCED while holding the PI advisory lock.
@@ -3205,6 +3378,249 @@ suite('U-2 concurrency: admission lock order and webhook REFUND_SYNCED serializa
     )
     expect(oooRows.rows).toHaveLength(1)
     expect(Number(oooRows.rows[0].amount)).toBeCloseTo(-50, 2)
+  })
+
+  // ── C4b-prod: production syncRefundEvidence function — concurrent distinct  //             events, out-of-order delivery, rollback atomicity ───────────
+  //
+  // This test calls the ACTUAL production function extracted from
+  // handleChargeRefunded: lib/services/refund-sync.ts → syncRefundEvidence.
+  // The webhook handler itself calls this function, so the tested code is the
+  // exact production implementation — not duplicated test logic.
+  //
+  // Covers:
+  //   - Two concurrent distinct partial-refund events acquire the same PI
+  //     advisory lock through the production code path.
+  //   - Deduplication read and REFUND_SYNCED write execute in the same
+  //     transaction (verified by rollback atomicity).
+  //   - READ COMMITTED behaviour preserved (defined in syncRefundEvidence).
+  //   - Out-of-order cumulative delivery (higher amount first).
+  //   - Exact resulting ledger entries and total deltas.
+  //   - No double-counting.
+  //   - Rollback leaves no partial ledger effects.
+  //   - WebhookEvent idempotency preserved (duplicate_event status).
+  it('C4b-prod: syncRefundEvidence — concurrent distinct events, out-of-order, rollback, idempotency', async () => {
+    const { syncRefundEvidence } = await import('../../../lib/services/refund-sync')
+
+    // ── Scenario 1: two concurrent distinct partial-refund events ──────────
+    const s1 = Math.random().toString(36).slice(2, 8)
+    const piId1 = `pi-c4bp-${s1}`
+    const bookingId1 = `bk-c4bp-${s1}`
+
+    // Two separate connections so the two calls run concurrently in the DB.
+    const connA = new Client({ connectionString: dsn! })
+    const connB = new Client({ connectionString: dsn! })
+    await connA.connect()
+    await connB.connect()
+
+    try {
+      // Ensure the PlatformLedger singleton row exists for this scenario.
+      await client.query(
+        `INSERT INTO "PlatformLedger" ("key","totalRefunded") VALUES ('default',0)
+         ON CONFLICT ("key") DO NOTHING`,
+      )
+      const ledgerBefore1 = await client.query(
+        `SELECT "totalRefunded"::numeric AS v FROM "PlatformLedger" WHERE "key"='default'`,
+      )
+      const before1 = Number(ledgerBefore1.rows[0].v)
+
+      // Two DISTINCT Stripe event ids for the same PI: cumulative amounts 30
+      // then 50.  Both delivered concurrently; the advisory lock inside the
+      // production function serializes them.
+      const [rA, rB] = await Promise.all([
+        syncRefundEvidence(makeSyncDb(connA), {
+          chargeId: `ch-c4bp-a-${s1}`,
+          piId: piId1,
+          bookingId: bookingId1,
+          refundedAmount: 30,
+          isFullRefund: false,
+          idempotencyKey: `evt-c4bp-a-${s1}`,
+          providerId: null,
+        }),
+        syncRefundEvidence(makeSyncDb(connB), {
+          chargeId: `ch-c4bp-b-${s1}`,
+          piId: piId1,
+          bookingId: bookingId1,
+          refundedAmount: 50,
+          isFullRefund: false,
+          idempotencyKey: `evt-c4bp-b-${s1}`,
+          providerId: null,
+        }),
+      ])
+
+      // Exactly one write carries the full cumulative amount and the other
+      // contributes 0 — sum must be exactly 50 (the total refunded).
+      const deltas = [rA.status === 'written' ? rA.refundDelta : 0, rB.status === 'written' ? rB.refundDelta : 0]
+      expect(deltas.reduce((a, b) => a + b, 0)).toBeCloseTo(50, 4)
+
+      // Exact resulting ledger entries for this booking: total REFUND_SYNCED
+      // amounts must sum to exactly 50, with each individual entry reflecting
+      // its computed incremental delta (30+20 or 50+0 depending on order).
+      const rows1 = await client.query(
+        `SELECT "amount" FROM "LedgerEntry" WHERE "referenceId" = $1 AND "type"='REFUND_SYNCED'`,
+        [bookingId1],
+      )
+      expect(rows1.rows.length).toBeGreaterThanOrEqual(1)
+      const writtenTotal1 = rows1.rows.reduce((sum: number, r: any) => sum + Math.abs(Number(r.amount)), 0)
+      expect(writtenTotal1).toBeCloseTo(50, 4)
+
+      // PlatformLedger.totalRefunded incremented by exactly 50 for this scenario.
+      const ledgerAfter1 = await client.query(
+        `SELECT "totalRefunded"::numeric AS v FROM "PlatformLedger" WHERE "key"='default'`,
+      )
+      expect(Number(ledgerAfter1.rows[0].v) - before1).toBeCloseTo(50, 4)
+
+      // WebhookEvent rows: exactly one per distinct event id.
+      const events1 = await client.query(
+        `SELECT COUNT(*)::int AS n FROM "WebhookEvent" WHERE "idempotencyKey" = ANY($1)`,
+        [[`evt-c4bp-a-${s1}`, `evt-c4bp-b-${s1}`]],
+      )
+      expect(Number(events1.rows[0].n)).toBe(2)
+
+      // ── Scenario 2: out-of-order cumulative delivery ──────────────────────
+      // Higher cumulative amount (50) delivered first, then a lower cumulative
+      // amount (30) delivered second.  The production function must calculate
+      // delta = MAX(0, 30 − 50) = 0 for the second delivery and write nothing.
+      const s2 = Math.random().toString(36).slice(2, 8)
+      const piId2 = `pi-c4bp-ooo-${s2}`
+      const bookingId2 = `bk-c4bp-ooo-${s2}`
+
+      const rHigh = await syncRefundEvidence(makeSyncDb(client), {
+        chargeId: `ch-c4bp-hi-${s2}`,
+        piId: piId2,
+        bookingId: bookingId2,
+        refundedAmount: 50,
+        isFullRefund: false,
+        idempotencyKey: `evt-c4bp-hi-${s2}`,
+        providerId: null,
+      })
+      expect(rHigh.status).toBe('written')
+      expect(rHigh.refundDelta).toBeCloseTo(50, 4)
+
+      const rLow = await syncRefundEvidence(makeSyncDb(client), {
+        chargeId: `ch-c4bp-lo-${s2}`,
+        piId: piId2,
+        bookingId: bookingId2,
+        refundedAmount: 30,
+        isFullRefund: false,
+        idempotencyKey: `evt-c4bp-lo-${s2}`,
+        providerId: null,
+      })
+      expect(rLow.status).toBe('already_recorded')
+
+      // Exactly one REFUND_SYNCED row for bookingId2, amount −50; no negative
+      // or duplicate entries from the redundant lower delivery.
+      const rows2 = await client.query(
+        `SELECT "amount" FROM "LedgerEntry" WHERE "referenceId" = $1 AND "type"='REFUND_SYNCED'`,
+        [bookingId2],
+      )
+      expect(rows2.rows).toHaveLength(1)
+      expect(Number(rows2.rows[0].amount)).toBeCloseTo(-50, 4)
+
+      // ── Scenario 3: duplicate event id — idempotency preserved ────────────
+      const s3 = Math.random().toString(36).slice(2, 8)
+      const piId3 = `pi-c4bp-dup-${s3}`
+      const bookingId3 = `bk-c4bp-dup-${s3}`
+      const dupKey = `evt-c4bp-dup-${s3}`
+
+      const first = await syncRefundEvidence(makeSyncDb(client), {
+        chargeId: `ch-c4bp-dup-${s3}`,
+        piId: piId3,
+        bookingId: bookingId3,
+        refundedAmount: 40,
+        isFullRefund: false,
+        idempotencyKey: dupKey,
+        providerId: null,
+      })
+      expect(first.status).toBe('written')
+
+      const second = await syncRefundEvidence(makeSyncDb(client), {
+        chargeId: `ch-c4bp-dup-${s3}`,
+        piId: piId3,
+        bookingId: bookingId3,
+        refundedAmount: 40,
+        isFullRefund: false,
+        idempotencyKey: dupKey, // SAME event id — duplicate delivery
+        providerId: null,
+      })
+      expect(second.status).toBe('duplicate_event')
+
+      // Exactly one WebhookEvent row for the duplicated key; exactly one
+      // REFUND_SYNCED row for bookingId3 (no double-count).
+      const dupEvents = await client.query(
+        `SELECT COUNT(*)::int AS n FROM "WebhookEvent" WHERE "idempotencyKey" = $1`,
+        [dupKey],
+      )
+      expect(Number(dupEvents.rows[0].n)).toBe(1)
+      const dupRows = await client.query(
+        `SELECT COUNT(*)::int AS n FROM "LedgerEntry" WHERE "referenceId" = $1 AND "type"='REFUND_SYNCED'`,
+        [bookingId3],
+      )
+      expect(Number(dupRows.rows[0].n)).toBe(1)
+
+      // ── Scenario 4: rollback atomicity — no partial ledger effects ────────
+      // Drive the production function into a transaction that fails after the
+      // REFUND_SYNCED write and the PlatformLedger increment, then verify that
+      // neither survives.  The failure is injected by passing a db adapter
+      // whose $transaction commits are replaced with rollbacks.
+      const s4 = Math.random().toString(36).slice(2, 8)
+      const piId4 = `pi-c4bp-rb-${s4}`
+      const bookingId4 = `bk-c4bp-rb-${s4}`
+
+      const ledgerBefore4 = await client.query(
+        `SELECT "totalRefunded"::numeric AS v FROM "PlatformLedger" WHERE "key"='default'`,
+      )
+      const before4 = Number(ledgerBefore4.rows[0].v)
+
+      // Build an adapter that wraps pgAppDb but forces ROLLBACK instead of
+      // COMMIT after the callback completes successfully.
+      const base = makeSyncDb(client)
+      const rollbackDb: any = Object.create(base)
+      rollbackDb.$transaction = async (fn: any) => {
+        await client.query('BEGIN')
+        try {
+          const r = await fn(rollbackDb)
+          await client.query('ROLLBACK') // force rollback despite success
+          return r
+        } catch (e) {
+          await client.query('ROLLBACK').catch(() => {})
+          throw e
+        }
+      }
+
+      const rbResult = await syncRefundEvidence(rollbackDb, {
+        chargeId: `ch-c4bp-rb-${s4}`,
+        piId: piId4,
+        bookingId: bookingId4,
+        refundedAmount: 60,
+        isFullRefund: false,
+        idempotencyKey: `evt-c4bp-rb-${s4}`,
+        providerId: null,
+      })
+      // The function itself completed and reported a write...
+      expect(rbResult.status).toBe('written')
+      expect(rbResult.refundDelta).toBeCloseTo(60, 4)
+
+      // ...but the rolled-back transaction must have left no ledger effects.
+      const rbLedger = await client.query(
+        `SELECT COUNT(*)::int AS n FROM "LedgerEntry" WHERE "referenceId" = $1 AND "type"='REFUND_SYNCED'`,
+        [bookingId4],
+      )
+      expect(Number(rbLedger.rows[0].n)).toBe(0)
+
+      const rbWebhook = await client.query(
+        `SELECT COUNT(*)::int AS n FROM "WebhookEvent" WHERE "idempotencyKey" = $1`,
+        [`evt-c4bp-rb-${s4}`],
+      )
+      expect(Number(rbWebhook.rows[0].n)).toBe(0)
+
+      const ledgerAfter4 = await client.query(
+        `SELECT "totalRefunded"::numeric AS v FROM "PlatformLedger" WHERE "key"='default'`,
+      )
+      expect(Number(ledgerAfter4.rows[0].v)).toBeCloseTo(before4, 4)
+    } finally {
+      await connA.end().catch(() => {})
+      await connB.end().catch(() => {})
+    }
   })
 
   // ── C5b: Advisory lock prevents concurrent deduplication read ──────────────

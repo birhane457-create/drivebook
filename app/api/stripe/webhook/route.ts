@@ -3372,88 +3372,43 @@ async function handleChargeRefunded(
     return;
   }
 
-  // â”€â”€ ATOMIC REFUND SYNC â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  // All operations must succeed or fail together to maintain consistency
 
-  // Declare refundDelta outside transaction (needed for alert after transaction)
-  let refundDelta = 0;
+  // ── ATOMIC REFUND SYNC ─────────────────────────────────────────────────────
+  // Advisory-lock, deduplication and REFUND_SYNCED write are handled by
+  // syncRefundEvidence, which is the extracted, testable production function.
+  const { syncRefundEvidence } = await import('@/lib/services/refund-sync')
+  const syncResult = await syncRefundEvidence(prisma, {
+    chargeId,
+    piId,
+    bookingId,
+    refundedAmount,
+    isFullRefund,
+    idempotencyKey,
+    providerId: booking.providerId ?? null,
+  })
 
-  await withSerializableRetry(async () => {
-    await prisma.$transaction(async (tx) => {
-        // U-2: PI advisory lock — first statement in the transaction, before the
-        // deduplication read and the REFUND_SYNCED write.  This serializes the
-        // evidence commit against admission's hasLegacyRefundEvidenceForPaymentIntent
-        // recheck for the same PaymentIntent.
-        //
-        // READ COMMITTED isolation means each statement gets a fresh snapshot.
-        // When this handler waits for the lock and then proceeds, the subsequent
-        // deduplication findMany sees all rows committed by the prior lock holder.
-        //
-        // The lock is acquired through tx (transaction-scoped, pg_advisory_xact_lock)
-        // so it is released atomically when the transaction commits or rolls back.
-        const { acquirePaymentIntentProvenanceLock } =
-          await import('@/lib/core-financial/provenance-lock')
-        await acquirePaymentIntentProvenanceLock(tx, piId)
+  if (syncResult.status === 'duplicate_event') {
+    logger.info('✅ [REFUND SYNC] Duplicate webhook delivery; idempotency key already claimed', { idempotencyKey })
+    return
+  }
 
-        // Record webhook event inside transaction
-        await recordWebhookEvent(tx, idempotencyKey, 'charge.refunded', chargeId, {
-          bookingId,
-          piId,
-          refundedAmount,
-          isFullRefund,
-          bookingStatus: booking.status,
-        });
-    
-        // charge.amount_refunded is cumulative. Calculate only the amount not already
-        // represented locally, so multiple partial refunds cannot be double-counted.
-        const existingRefunds = await tx.ledgerEntry.findMany({
-          where: {
-            referenceId: bookingId,
-            type: { in: ['REFUND_ISSUED', 'REFUND_SYNCED', 'DISPUTE_LOST'] },
-          },
-          select: { amount: true },
-        });
-    
-        const alreadyRecordedRefund = existingRefunds.reduce(
-          (sum: number, entry: any) => sum + Math.abs(Number(entry.amount) || 0),
-          0
-        );
-    
-        refundDelta = Math.max(0, refundedAmount - alreadyRecordedRefund);
-    
-        if (refundDelta <= 0.000001) {
-          logger.info(`â„¹ï¸ [REFUND SYNC] Charge ${chargeId} already fully represented locally`);
-          return; // Exit transaction â€” nothing to do
-        }
-    
-        // Out-of-band refund â€” sync only the new refund amount.
-        await appendLedgerEntry({
-          type: 'REFUND_SYNCED',
-          amount: -refundDelta,
-          referenceId: bookingId,
-          referenceType: 'BOOKING',
-          providerId: booking.providerId ?? undefined,
-          description: `Out-of-band refund from Stripe Dashboard â€” $${refundedAmount.toFixed(2)} on charge ${chargeId}`,
-          metadata: { stripeChargeId: chargeId, piId, refundedAmount, refundDelta, isFullRefund },
-        }, tx);
-    
-        await incrementLedger({ totalRefunded: refundDelta }, tx);
-    
-        // Update booking status if it was CONFIRMED
+  const refundDelta = syncResult.status === 'written' ? syncResult.refundDelta : 0
+
+  if (refundDelta > 0.000001) {
+    // Update booking and transaction status — outside the advisory-locked
+    // transaction intentionally; these are idempotent status updates.
+    await withSerializableRetry(async () => {
+      await prisma.$transaction(async (tx) => {
         if (isFullRefund && (booking.status === 'CONFIRMED' || booking.status === 'PENDING_PAYMENT')) {
           await tx.booking.update({
             where: { id: bookingId },
             data: { status: 'CANCELLED' } as any,
-          });
+          })
         }
-    
-        // Update transaction record
         await tx.transaction.updateMany({
           where: { bookingId, status: 'SETTLED' },
           data: { status: 'REFUNDED', processedAt: new Date() },
-        });
-    
-        // Audit log
+        })
         try {
           await tx.auditLog.create({
             data: {
@@ -3465,14 +3420,15 @@ async function handleChargeRefunded(
               success: true,
               metadata: { stripeChargeId: chargeId, piId, refundedAmount, isFullRefund },
             },
-          });
+          })
         } catch (auditErr) {
           logger.error('[REFUND SYNC] Audit log failed', {
             error: auditErr instanceof Error ? auditErr.message : String(auditErr),
-          });
+          })
         }
-      }, READ_COMMITTED_TX);
-  }, { operationName: 'webhook-checkout-connect-account' });
+      }, { isolationLevel: 'ReadCommitted' as const, maxWait: 5000, timeout: 10000 })
+    }, { operationName: 'webhook-charge-refunded-status-update' })
+  }
 
   // Alert outside transaction (non-critical)
   void sendAlert({
