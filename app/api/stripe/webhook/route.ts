@@ -3378,7 +3378,9 @@ async function handleChargeRefunded(
   // increment AND the Booking/Transaction status updates all execute inside
   // syncRefundEvidence's single transaction.  A status-update failure rolls
   // back the financial writes and the WebhookEvent claim, so a Stripe retry
-  // reprocesses the event end-to-end.
+  // reprocesses the event end-to-end.  The AuditLog insertion runs
+  // best-effort after commit, outside the transaction; the non-critical
+  // alert also remains outside.
   const { syncRefundEvidence } = await import('@/lib/services/refund-sync')
   const syncResult = await syncRefundEvidence(prisma, {
     chargeId,

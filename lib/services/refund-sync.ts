@@ -14,8 +14,10 @@
  *      atomic with the financial writes so a status-update failure rolls
  *      back the ledger entry, the PlatformLedger increment AND the
  *      WebhookEvent idempotency claim, allowing Stripe retry to reprocess.
- *   8. AuditLog write — best-effort inside the same transaction (a failure
- *      is caught and logged, never rolling back the financial writes).
+ *
+ * After the transaction commits, the AuditLog insertion runs best-effort
+ * OUTSIDE the transaction: an AuditLog failure is logged with context and
+ * never rolls back or prevents the committed financial/status updates.
  *
  * Only the non-critical alert remains in the webhook handler, outside this
  * function.
@@ -26,7 +28,6 @@
 
 import { appendLedgerEntry, incrementLedger } from '@/lib/services/ledger-service'
 import { withSerializableRetry } from '@/lib/utils/transaction-retry'
-
 /** Options accepted by syncRefundEvidence. */
 export type RefundSyncInput = {
   /** The Stripe charge id — recorded in metadata but not used for dedup. */
@@ -190,33 +191,49 @@ export async function syncRefundEvidence(
         })
       }
 
-      // Step 8: AuditLog — best-effort inside the same transaction.
-      // A failure is caught and logged; it never rolls back the financial
-      // writes (unchanged from the original handler policy).
-      try {
-        await tx.auditLog.create({
-          data: {
-            action: 'REFUND_SYNCED',
-            actorId: 'STRIPE',
-            actorRole: 'SYSTEM',
-            targetType: 'BOOKING',
-            targetId: input.bookingId,
-            success: true,
-            metadata: {
-              stripeChargeId: input.chargeId,
-              piId: input.piId,
-              refundedAmount: input.refundedAmount,
-              isFullRefund: input.isFullRefund,
-            },
-          },
-        })
-      } catch {
-        // Best-effort: swallow, as the original handler did.
-      }
-
       result = { status: 'written', refundDelta }
     }, READ_COMMITTED_TX)
   }, { operationName: 'sync-refund-evidence' })
+
+  // Step 8: AuditLog — best-effort, AFTER the successful commit and outside
+  // the transaction.  An AuditLog failure must never roll back or prevent
+  // the committed financial and status updates; it is only logged with
+  // context so operations can investigate the missing audit trail.
+  if (result.status === 'written') {
+    try {
+      await db.auditLog.create({
+        data: {
+          action: 'REFUND_SYNCED',
+          actorId: 'STRIPE',
+          actorRole: 'SYSTEM',
+          targetType: 'BOOKING',
+          targetId: input.bookingId,
+          success: true,
+          metadata: {
+            stripeChargeId: input.chargeId,
+            piId: input.piId,
+            refundedAmount: input.refundedAmount,
+            refundDelta: result.refundDelta,
+            isFullRefund: input.isFullRefund,
+          },
+        },
+      })
+    } catch (auditErr: any) {
+      try {
+        const { logger } = await import('@/lib/logger')
+        logger.error('[REFUND SYNC] Audit log failed after committed refund sync', {
+          bookingId: input.bookingId,
+          piId: input.piId,
+          stripeChargeId: input.chargeId,
+          idempotencyKey: input.idempotencyKey,
+          refundDelta: result.refundDelta,
+          error: auditErr instanceof Error ? auditErr.message : String(auditErr),
+        })
+      } catch {
+        // Logging itself failed — nothing further can be done best-effort.
+      }
+    }
+  }
 
   return result
 }

@@ -3844,6 +3844,102 @@ suite('U-2 concurrency: admission lock order and webhook REFUND_SYNCED serializa
         [bookingId5],
       )
       expect(Number(txSettledLeft.rows[0].n)).toBe(0)
+
+      // ── Scenario 6: AuditLog insertion failure is best-effort ───────────────
+      // The AuditLog write runs AFTER the commit, outside the transaction.
+      // Forcing it to fail must not roll back or prevent anything: the
+      // production function still returns 'written', the financial writes and
+      // status updates stay committed, the WebhookEvent claim stays committed,
+      // and only the AuditLog row is absent.
+      const s6 = Math.random().toString(36).slice(2, 8)
+      const piId6 = `pi-c4bp-aud-${s6}`
+      const bookingId6 = `bk-c4bp-aud-${s6}`
+      const auditKey = `evt-c4bp-aud-${s6}`
+
+      // Seed status-update fixtures for this scenario.
+      await client.query(
+        `INSERT INTO "Booking" ("id","status") VALUES ($1,'CONFIRMED')`,
+        [bookingId6],
+      )
+      for (const tag of ['x', 'y']) {
+        await client.query(
+          `INSERT INTO "Transaction" ("id","providerId","type","amount","status","bookingId")
+           VALUES ($1,'prov','BOOKING_PAYMENT',100,'SETTLED',$2)`,
+          [`txn-c4bp-aud-${tag}-${s6}`, bookingId6],
+        )
+      }
+
+      const ledgerBefore6 = await client.query(
+        `SELECT "totalRefunded"::numeric AS v FROM "PlatformLedger" WHERE "key"='default'`,
+      )
+      const before6 = Number(ledgerBefore6.rows[0].v)
+
+      // Adapter whose auditLog.create throws — the audit write happens after
+      // commit, so this failure must be swallowed by the best-effort path.
+      // Mutate the makeSyncDb object directly so the production call sees it.
+      const auditFailDb = makeSyncDb(client)
+      auditFailDb.auditLog = {
+        async create() {
+          throw new Error('simulated audit-log insertion failure')
+        },
+      }
+
+      const audResult = await syncRefundEvidence(auditFailDb, {
+        chargeId: `ch-c4bp-aud-${s6}`,
+        piId: piId6,
+        bookingId: bookingId6,
+        refundedAmount: 45,
+        isFullRefund: true,
+        idempotencyKey: auditKey,
+        providerId: null,
+        applyStatusUpdates: true,
+        bookingCurrentStatus: 'CONFIRMED',
+      })
+
+      // The production function still reports success.
+      expect(audResult.status).toBe('written')
+      expect(audResult.refundDelta).toBeCloseTo(45, 4)
+
+      // Exactly one REFUND_SYNCED entry exists.
+      const audLedgerRows = await client.query(
+        `SELECT "amount" FROM "LedgerEntry" WHERE "referenceId" = $1 AND "type"='REFUND_SYNCED'`,
+        [bookingId6],
+      )
+      expect(audLedgerRows.rows).toHaveLength(1)
+      expect(Number(audLedgerRows.rows[0].amount)).toBeCloseTo(-45, 4)
+
+      // PlatformLedger incremented by exactly the correct amount.
+      const ledgerAfter6 = await client.query(
+        `SELECT "totalRefunded"::numeric AS v FROM "PlatformLedger" WHERE "key"='default'`,
+      )
+      expect(Number(ledgerAfter6.rows[0].v) - before6).toBeCloseTo(45, 4)
+
+      // Booking and Transaction status updates committed.
+      const audBooking = await client.query(
+        `SELECT "status" FROM "Booking" WHERE "id" = $1`,
+        [bookingId6],
+      )
+      expect(audBooking.rows[0].status).toBe('CANCELLED')
+      const audTxRefunded = await client.query(
+        `SELECT COUNT(*)::int AS n FROM "Transaction" WHERE "bookingId" = $1 AND "status" = 'REFUNDED'`,
+        [bookingId6],
+      )
+      expect(Number(audTxRefunded.rows[0].n)).toBe(2)
+
+      // WebhookEvent idempotency claim remains committed.
+      const audEvents = await client.query(
+        `SELECT COUNT(*)::int AS n FROM "WebhookEvent" WHERE "idempotencyKey" = $1`,
+        [auditKey],
+      )
+      expect(Number(audEvents.rows[0].n)).toBe(1)
+
+      // The AuditLog row is absent — the only effect of the forced failure.
+      const audAuditRows = await client.query(
+        `SELECT COUNT(*)::int AS n FROM "AuditLog"
+         WHERE "action" = 'REFUND_SYNCED' AND "targetId" = $1`,
+        [bookingId6],
+      )
+      expect(Number(audAuditRows.rows[0].n)).toBe(0)
     } finally {
       await connA.end().catch(() => {})
       await connB.end().catch(() => {})
